@@ -9,8 +9,9 @@
 - 完全抓不到磁力（所有 URL 都失敗）
 - 前一天還可以、今天突然全失敗
 
-> JavDB 抓取（`javdb_scraper.py`）不寫 `debug.log`，失敗原因只會出現在 UI 那一列的錯誤訊息；
-> 到 logs 目錄搜 `403` / `cloudflare` 找不到東西是正常的。
+> JavDB 抓取（`javdb_scraper.py`）每個網址會在 `debug.log` 留一行紀錄（logger 名稱 `javdb_scraper`）：
+> 成功是 `INFO ... -> HTTP 200 code=... magnets=N`，失敗是 `WARNING ... -> HTTP <狀態碼> location=<轉址目標>`。
+> 遇到 302 時看 `location=`：指向登入頁代表 `_jdb_session` 過期。紀錄不含 cookies 與網頁內容。
 
 ## 常見根因
 

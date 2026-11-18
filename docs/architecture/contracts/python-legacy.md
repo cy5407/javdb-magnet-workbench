@@ -47,7 +47,7 @@ Imports observed (current state):
 
 - `app_logging.py` — stdlib only. Used by `realdebrid.py` (`get_logger`), `sidecar/sidecar.py` (`setup_logging`, imported inside `main`), and the retired GUI. Lazy `setup_logging()` (no I/O at import time).
 - `rd_outcome_log.py` — stdlib only (`json`, `logging`, `os`, `re`, `datetime`). Used only by `sidecar/sidecar.py`. No I/O until `configure()`.
-- `javdb_scraper.py` — `requests`, `curl_cffi.requests` (optional), `bs4.BeautifulSoup`, `re`. No internal deps. **Zero `app_logging` / `realdebrid` / `tkinter` imports** — pure library.
+- `javdb_scraper.py` — `requests`, `curl_cffi.requests` (optional), `bs4.BeautifulSoup`, `re`, `logging`, `time`. No internal deps. **Zero `app_logging` / `realdebrid` / `tkinter` imports** — pure library; it only emits records on the stdlib logger `javdb_scraper` and leaves handlers to the caller.
 - `realdebrid.py` — `requests`; imports `app_logging.get_logger`.
 - `sidecar/sidecar.py` — top level: `from javdb_scraper import create_session, fetch_magnets, parse_size_gb` (M9; was `javdb_magnet_gui` pre-M9) and `import rd_outcome_log`; lazy: `from app_logging import setup_logging` (in `main`), `from realdebrid import RealDebrid, RealDebridError` (in `_rd_client` / RD handlers), `import requests` (shared RD session).
 - `legacy/javdb_magnet_gui.py` — historical: imports `tkinter`, `requests`, `curl_cffi.requests` (optional), `bs4`, optional `sv_ttk`, `app_logging.{setup_logging,get_logger,app_dir,get_log_file}`, `realdebrid.{RealDebrid,RealDebridError}`, `legacy._legacy_env.load_env`. Not imported by any production module.
@@ -584,16 +584,17 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ## 5. `javdb_scraper.py` (LIVE — M9 Phase 5-A)
 
-Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the two size/file-count parsers. Extracted verbatim from the retired Tk GUI in M9 Phase 5-A so the sidecar daemon can import it without dragging tkinter into the bundle. Zero `app_logging` / `realdebrid` / `tkinter` deps — pure library.
+Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the two size/file-count parsers. Extracted verbatim from the retired Tk GUI in M9 Phase 5-A so the sidecar daemon can import it without dragging tkinter into the bundle. Zero `app_logging` / `realdebrid` / `tkinter` deps — pure library. Emits one record per fetch on the stdlib logger `javdb_scraper`; the sidecar's `setup_logging` root handler routes it into `debug.log`.
 
 ### Module scope
 
 - `HAS_CURL_CFFI: bool` — set at import time after `try: from curl_cffi import requests as cffi_requests` (`cffi_requests = None` on `ImportError`). Falls back to vanilla `requests`.
 - `_SIZE_GB_RX`, `_SIZE_MB_RX`, `_FILE_COUNT_RX` — precompiled, bounded-quantifier regexes (`\d{1,12}(?:\.\d{1,12})?\s{0,4}GB|MB`, case-insensitive; `\d{1,9}\s{0,4}個文件`) so Sonar's super-linear-backtracking rule stays quiet.
-- No other globals. No file paths. No logger.
+- `logger = logging.getLogger("javdb_scraper")` — no handlers attached here.
+- No other globals. No file paths.
 - **Note**: `sys.stdout.reconfigure(...)` is NOT in this file (it's in `sidecar/sidecar.py` as a daemon-boundary responsibility).
 
-### `create_session() -> tuple[Session, str]`  *([javdb_scraper.py:28](../../../javdb_scraper.py#L28))*
+### `create_session() -> tuple[Session, str]`  *([javdb_scraper.py:33](../../../javdb_scraper.py#L33))*
 
 **Purpose**: Build an HTTP session with browser-impersonating headers, plus a label identifying which engine is in use.
 
@@ -607,7 +608,7 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 
 **Called by**: [`sidecar.py::cmd_fetch_javdb`](../../../sidecar/sidecar.py).
 
-### `parse_size_gb(size_str: str) -> float`  *([javdb_scraper.py:59](../../../javdb_scraper.py#L59))*
+### `parse_size_gb(size_str: str) -> float`  *([javdb_scraper.py:64](../../../javdb_scraper.py#L64))*
 
 **Purpose**: Parse `"5.67GB, 5個文件"` → `5.67`. Falls back through `MB / 1024`. Returns `0.0` on no-match.
 
@@ -615,20 +616,20 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 
 **Called by**: `sidecar/sidecar.py::_record_group_meta` (size rank for the outcome log); tests.
 
-### `parse_file_count(size_str: str) -> int`  *([javdb_scraper.py:70](../../../javdb_scraper.py#L70))*
+### `parse_file_count(size_str: str) -> int`  *([javdb_scraper.py:75](../../../javdb_scraper.py#L75))*
 
 **Purpose**: Parse `"5.67GB, 5個文件"` → `5`. Returns sentinel `999` on no-match (used as "many files; deprioritize").
 
 **Contract**: pure regex parse. Behavioral spec in `tests/test_core_logic.py::ParseFileCount` (4 cases). Not called by the sidecar.
 
-### `fetch_magnets(url: str, session, cookies: dict) -> dict`  *([javdb_scraper.py:78](../../../javdb_scraper.py#L78))*
+### `fetch_magnets(url: str, session, cookies: dict) -> dict`  *([javdb_scraper.py:83](../../../javdb_scraper.py#L83))*
 
 **Purpose**: Fetch a JavDB video page and parse the magnet panel + title + JAV code.
 
 **Contract**:
 - Params: `url`, `session` (returned by `create_session`), `cookies` dict.
 - Returns: `{"url", "code", "title", "magnets": [...], "error": ""}`. `magnets` items each have `name / size / tags / date / magnet`. A non-200 status returns `{"url", "error": "HTTP <code>", "code": "", "title": "", "magnets": []}` instead of raising (the sidecar maps an error containing `403` to `cloudflare_block`, anything else to `network`). Missing title → `"未知"`.
-- Side effects: **network** GET (`cookies=cookies`, timeout 30s, `allow_redirects=False`); no file I/O; no logging.
+- Side effects: **network** GET (`cookies=cookies`, timeout 30s, `allow_redirects=False`); no file I/O. Logging on `javdb_scraper`: success → `INFO "fetch <url> -> HTTP 200 code=<code> magnets=<n> (<s>s)"`; non-200 → `WARNING "fetch <url> -> HTTP <status> location=<Location header, max 200 chars> (<s>s)"`; exception from `session.get` → `WARNING "fetch <url> -> <ExceptionType> (<s>s)"` then re-raise. Never logs cookies, request headers, response body, or exception messages.
 - Raises: lets `requests`/`curl_cffi` exceptions propagate. The sidecar's `cmd_fetch_javdb` catches them in its own `try` and returns `network` / `fetch failed: <ExceptionType>`.
 
 **Calls**: `session.get`, `BeautifulSoup(html, "html.parser")`, soup `.find` / `.find_all` / `.select_one`.

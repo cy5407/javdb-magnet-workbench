@@ -8,7 +8,7 @@
 2. **過期或缺少 Cookie**：JavDB 需要合法的 Cloudflare Clear Clearance Cookie（`cf_clearance`）或登入 session cookie（`_jdb_session` 等）；若未帶 Cookie 或 Cookie 已失效，將收到 HTTP 403。
 
 ## 3. Evidence & Ground Truth Code
-- 位於 `javdb_scraper.py:28-46`：
+- 位於 `javdb_scraper.py:33-51`：
   ```python
   def create_session():
       headers = {

@@ -252,5 +252,80 @@ class CreateSessionTests(unittest.TestCase):
         )
 
 
+class FetchMagnetsLogging(unittest.TestCase):
+    def test_log_warning_on_302_redirect_with_location(self):
+        session = mock.MagicMock()
+        resp = _resp(302, "")
+        resp.headers = {"Location": "https://javdb.com/login"}
+        session.get.return_value = resp
+        with self.assertLogs("javdb_scraper", level="INFO") as cm:
+            result = fetch_magnets("https://javdb.com/v/x", session, {})
+        self.assertEqual(result["error"], "HTTP 302")
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("WARNING:javdb_scraper:", cm.output[0])
+        self.assertIn("HTTP 302", cm.output[0])
+        self.assertIn("https://javdb.com/login", cm.output[0])
+
+    def test_log_info_on_200_success(self):
+        session = mock.MagicMock()
+        resp = _resp(200, _SUCCESS_HTML)
+        resp.headers = {}
+        session.get.return_value = resp
+        with self.assertLogs("javdb_scraper", level="INFO") as cm:
+            result = fetch_magnets("https://javdb.com/v/x", session, {})
+        self.assertEqual(result["error"], "")
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("INFO:javdb_scraper:", cm.output[0])
+        self.assertIn("HTTP 200", cm.output[0])
+        self.assertIn("SNOS-192", cm.output[0])
+        self.assertIn("magnets=2", cm.output[0])
+
+    def test_log_warning_on_exception_without_error_message(self):
+        session = mock.MagicMock()
+        session.get.side_effect = TimeoutError("secret-detail")
+        with self.assertLogs("javdb_scraper", level="INFO") as cm:
+            with self.assertRaises(TimeoutError):
+                fetch_magnets("https://javdb.com/v/x", session, {})
+        self.assertEqual(len(cm.output), 1)
+        self.assertIn("WARNING:javdb_scraper:", cm.output[0])
+        self.assertIn("TimeoutError", cm.output[0])
+        self.assertNotIn("secret-detail", cm.output[0])
+
+    def test_logs_do_not_contain_cookies(self):
+        cookies = {"_jdb_session": "COOKIEVALUE123"}
+        session = mock.MagicMock()
+
+        # 200 success
+        resp200 = _resp(200, _SUCCESS_HTML)
+        resp200.headers = {}
+        session.get.return_value = resp200
+        with self.assertLogs("javdb_scraper", level="INFO") as cm200:
+            fetch_magnets("https://javdb.com/v/x", session, cookies)
+        for line in cm200.output:
+            self.assertNotIn("COOKIEVALUE123", line)
+
+        # 302 redirect
+        resp302 = _resp(302, "")
+        resp302.headers = {"Location": "https://javdb.com/login"}
+        session.get.return_value = resp302
+        with self.assertLogs("javdb_scraper", level="INFO") as cm302:
+            fetch_magnets("https://javdb.com/v/x", session, cookies)
+        for line in cm302.output:
+            self.assertNotIn("COOKIEVALUE123", line)
+
+    def test_log_location_truncated_to_200_chars(self):
+        session = mock.MagicMock()
+        resp = _resp(302, "")
+        long_loc = "https://javdb.com/redirect?" + ("a" * 250)
+        resp.headers = {"Location": long_loc}
+        session.get.return_value = resp
+        with self.assertLogs("javdb_scraper", level="INFO") as cm:
+            fetch_magnets("https://javdb.com/v/x", session, {})
+        self.assertEqual(len(cm.output), 1)
+        expected_loc = long_loc[:200]
+        self.assertIn(f"location={expected_loc}", cm.output[0])
+        self.assertNotIn(long_loc, cm.output[0])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

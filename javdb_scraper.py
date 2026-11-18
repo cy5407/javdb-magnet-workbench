@@ -1,8 +1,9 @@
 """JavDB 抓取核心：HTTP session + magnet 解析 + size/count parsers.
 
 從 javdb_magnet_gui.py 抽出，讓 sidecar/sidecar.py 與測試不必 import
-整個 1494-line Tkinter GUI 檔案。本模組沒有 logging / app_logging /
-realdebrid / tkinter 依賴，可被 PyInstaller 乾淨打包進 sidecar.exe
+整個 1494-line Tkinter GUI 檔案。本模組沒有 app_logging / realdebrid /
+tkinter 依賴，只用 stdlib logging（logger 名稱 `javdb_scraper`），
+由呼叫端決定 handler，可被 PyInstaller 乾淨打包進 sidecar.exe
 而不會把 Tk 拖進來。
 
 Source-of-truth note:
@@ -12,7 +13,9 @@ Source-of-truth note:
   的責任，本檔是純 library。
 """
 
+import logging
 import re
+import time
 
 try:
     from curl_cffi import requests as cffi_requests
@@ -23,6 +26,8 @@ except ImportError:  # pragma: no cover — env-dependent fallback (curl_cffi mi
 
 import requests
 from bs4 import BeautifulSoup
+
+logger = logging.getLogger("javdb_scraper")
 
 
 def create_session():
@@ -76,8 +81,18 @@ def parse_file_count(size_str: str) -> int:
 
 
 def fetch_magnets(url: str, session, cookies: dict) -> dict:
-    resp = session.get(url, cookies=cookies, timeout=30, allow_redirects=False)
+    start = time.monotonic()
+    try:
+        resp = session.get(url, cookies=cookies, timeout=30, allow_redirects=False)
+    except Exception as e:
+        elapsed = time.monotonic() - start
+        logger.warning("fetch %s -> %s (%.1fs)", url, type(e).__name__, elapsed)
+        raise
+
+    elapsed = time.monotonic() - start
     if resp.status_code != 200:
+        location = str(resp.headers.get("Location", "") or "")[:200]
+        logger.warning("fetch %s -> HTTP %d location=%s (%.1fs)", url, resp.status_code, location, elapsed)
         return {"url": url, "error": f"HTTP {resp.status_code}", "code": "", "title": "", "magnets": []}
 
     soup = BeautifulSoup(resp.text, "html.parser")
@@ -122,4 +137,5 @@ def fetch_magnets(url: str, session, cookies: dict) -> dict:
             date = date_tag.text.strip()
         magnets.append({"name": name, "size": meta, "tags": tags, "date": date, "magnet": magnet_url})
 
+    logger.info("fetch %s -> HTTP 200 code=%s magnets=%d (%.1fs)", url, code, len(magnets), elapsed)
     return {"url": url, "code": code, "title": title, "magnets": magnets, "error": ""}

@@ -43,7 +43,7 @@ Code that actually executes when an end-user runs `javdbmagnet.exe` and clicks s
 | Frontend lib | `app/src/main.ts`, `app/src/lib/{magnetUtils,rdPriority,rdSender,scraper,settingsValidation,errText,flashAction,types}.ts` | [`contracts/frontend-lib.md`](contracts/frontend-lib.md) |
 | Frontend UI monolith | `app/src/App.svelte` | [`contracts/app-svelte.md`](contracts/app-svelte.md) |
 | Sidecar runtime daemon | `sidecar/sidecar.py` | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) |
-| JavDB scraper library | `javdb_scraper.py` (M9; imported by sidecar daemon + tests; pure HTTP+parse, zero Tk/app_logging deps) | [`contracts/python-legacy.md`](contracts/python-legacy.md) §`javdb_scraper.py` |
+| JavDB scraper library | `javdb_scraper.py` (M9; imported by sidecar daemon + tests; pure HTTP+parse, zero Tk/app_logging deps; stdlib logger `javdb_scraper` only) | [`contracts/python-legacy.md`](contracts/python-legacy.md) §`javdb_scraper.py` |
 | RD client + logging helpers | `realdebrid.py`, `app_logging.py` (imported by sidecar daemon) | [`contracts/python-legacy.md`](contracts/python-legacy.md) |
 | RD outcome log | `rd_outcome_log.py` (imported by sidecar daemon; appends `rd_outcomes.jsonl` next to `debug.log`) | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) §1 + [spec](../specs/2026-08-01-rd-outcome-log.md) |
 
