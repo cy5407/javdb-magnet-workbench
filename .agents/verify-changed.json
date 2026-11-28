@@ -1,0 +1,71 @@
+{
+  "version": 1,
+  "project": "javdb-magnet-workbench",
+  "commands": {
+    "py-sidecar": {
+      "argv": ["{python}", "-m", "pytest", "tests/test_sidecar_protocol.py", "tests/test_sidecar_settings.py", "-q"],
+      "cwd": ".",
+      "order": 100
+    },
+    "py-scraper": {
+      "argv": ["{python}", "-m", "pytest", "tests/test_javdb_scraper_fetch.py", "tests/test_core_logic.py", "-q"],
+      "cwd": ".",
+      "order": 110
+    },
+    "py-realdebrid": {
+      "argv": ["{python}", "-m", "pytest", "tests/test_realdebrid_request.py", "tests/test_realdebrid_logging.py", "tests/test_rd_outcome_log.py", "-q"],
+      "cwd": ".",
+      "order": 120
+    },
+    "py-logging": {
+      "argv": ["{python}", "-m", "pytest", "tests/test_app_logging.py", "-q"],
+      "cwd": ".",
+      "order": 130
+    },
+    "py-test-file:{slug}": {
+      "argv": ["{python}", "-m", "pytest", "{path}", "-q"],
+      "cwd": ".",
+      "order": 140
+    },
+    "py-all": {
+      "argv": ["{python}", "-m", "pytest", "tests", "-q"],
+      "cwd": ".",
+      "order": 150
+    },
+    "gui-typecheck": {
+      "argv": ["{npm}", "run", "check"],
+      "cwd": "app",
+      "order": 200
+    },
+    "tauri-check": {
+      "argv": ["cargo", "check"],
+      "cwd": "app/src-tauri",
+      "order": 210
+    }
+  },
+  "rules": [
+    { "pattern": "^sidecar/", "run": ["py-sidecar"] },
+    { "pattern": "^javdb_scraper\\.py$", "run": ["py-scraper"] },
+    { "pattern": "^(realdebrid|rd_outcome_log)\\.py$", "run": ["py-realdebrid"] },
+    { "pattern": "^app_logging\\.py$", "run": ["py-logging"] },
+    { "pattern": "^tests/test_.*\\.py$", "run": ["py-test-file:{slug}"] },
+    { "pattern": "^scripts/.*\\.py$", "run": ["py-all"] },
+    { "pattern": "^app/src/", "run": ["gui-typecheck"] },
+    { "pattern": "^app/src-tauri/", "run": ["tauri-check"] }
+  ],
+  "subsumptions": [
+    { "when": "py-all", "drops": "^py-(sidecar|scraper|realdebrid|logging|test-file:)" }
+  ],
+  "fallback": {
+    "doc_suffixes": [".md", ".txt", ".json"],
+    "code_suffixes": [".py", ".rs", ".ts", ".js", ".svelte", ".ps1"],
+    "skip_patterns": ["^docs/", "^\\.agents/wiki/"]
+  },
+  "full_gate": {
+    "commands": [
+      "pytest tests -q",
+      "npm --prefix app run check",
+      "cargo test --manifest-path app/src-tauri/Cargo.toml"
+    ]
+  }
+}
