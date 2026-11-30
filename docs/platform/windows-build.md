@@ -154,8 +154,8 @@ runner 預設不啟用 SAC。repo 目前只有 `sonarcloud.yml`，需要另外�
 
 | 檔案 | 狀態 |
 |---|---|
-| `javdbmagnet.exe`（root，有進 git） | 0.3.1，`build-release.ps1` 從 `b6857c6` 建出（2026-10-15） |
-| `sidecar.exe`（root，有進 git） | 同一次建置的 release sidecar（24.8 MB）。之前那份 60.8 MB 是 2026-06 的 spike 建置，落後約 1000 行 Python 變更 |
+| `javdbmagnet.exe`（root，有進 git） | 0.3.1，`build-release.ps1` 從 `aafb0ff` 建出（2026-11-30） |
+| `sidecar.exe`（root，有進 git） | 同一次建置的 release sidecar（38.1 MB） |
 | `app/src-tauri/binaries/sidecar-*.exe` | 未進 git，建置時重建 |
 
 這兩個 exe 只是「上一次發布」的快照：root 下的版本對應 commit 寫在同一個 commit
