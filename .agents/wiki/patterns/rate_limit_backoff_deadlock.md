@@ -10,7 +10,7 @@
 ## 3. Evidence & Ground Truth Code
 
 ### 3.1 429 退避限制與重試預算（Verbatim Code）
-- 位於 `realdebrid.py:20` 與 `realdebrid.py:118-136`：
+- 位於 `realdebrid.py:23` 與 `realdebrid.py:121-139`：
   ```python
   MAX_RETRY_AFTER_SECONDS = 10
 
@@ -36,12 +36,12 @@
   ```
 
 ### 3.2 邊界常數定義
-- 位於 `sidecar/sidecar.py:67-68`：
+- 位於 `sidecar/sidecar.py:73-74`：
   ```python
   MIN_RD_CACHE_WAIT_SECS = 5
   MAX_RD_CACHE_WAIT_SECS = 300
   ```
-- `cmd_rd_send_magnet` 內部計算 deadline（`sidecar/sidecar.py:1117`）：
+- `cmd_rd_send_magnet` 內部計算 deadline（`sidecar/sidecar.py:1154`）：
   ```python
   deadline = time.monotonic() + cache_wait + 75.0
   ```

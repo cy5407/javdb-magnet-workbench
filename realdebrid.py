@@ -3,9 +3,11 @@
 文件：https://api.real-debrid.com/
 """
 
+import re
 import time
 from pathlib import Path
 from typing import Callable, Optional
+from urllib.parse import parse_qs, urlparse
 
 import requests
 
@@ -15,6 +17,7 @@ logger = get_logger(__name__)
 
 API_BASE = "https://api.real-debrid.com/rest/1.0"
 VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".webm"}
+_CODE_RX = re.compile(r"\b([A-Za-z]{2,6})[-_]?(\d{3,5})\b")
 
 
 MAX_RETRY_AFTER_SECONDS = 10
@@ -212,8 +215,6 @@ class RealDebrid:
     @staticmethod
     def _extract_code(magnet: str) -> str | None:
         """從磁力的 dn= 參數抽出 JAV 番號（如 SNOS-192, IPZZ-851）"""
-        import re as _re
-        from urllib.parse import parse_qs, urlparse
         if not magnet:
             return None
         # urlparse + parse_qs 取代 r"dn=([^&]+)" — 那種 unbounded [^&]+ 會被
@@ -225,7 +226,7 @@ class RealDebrid:
             return None
         name = values[0]
         # 比對 ABCD-1234 / ABCDEF-12345 等格式（2-6 字母 + 3-5 數字）
-        code_match = _re.search(r"\b([A-Za-z]{2,6})[-_]?(\d{3,5})\b", name)
+        code_match = _CODE_RX.search(name)
         if code_match:
             return f"{code_match.group(1).upper()}-{code_match.group(2)}"
         return None

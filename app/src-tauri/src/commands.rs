@@ -148,11 +148,7 @@ pub async fn forget_magnets(
     };
     let resp = sidecar.request("forget_magnets", payload).await?;
     ensure_ok(&resp)?;
-    Ok(resp
-        .get("forgot")
-        .or_else(|| resp.get("forgotten"))
-        .and_then(|n| n.as_u64())
-        .unwrap_or(0))
+    Ok(resp.get("forgot").and_then(|n| n.as_u64()).unwrap_or(0))
 }
 
 #[tauri::command]

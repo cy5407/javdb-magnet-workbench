@@ -482,7 +482,7 @@ DTO.
 
 **Contract**:
 - Params: `handle_ids` — list of ids or `None` for "all".
-- Returns: number of handles dropped. Compatible with two field names: `forgot` or `forgotten` ([commands.rs:152-153](app/src-tauri/src/commands.rs:152)); the sidecar currently replies with `forgot`. Missing → `0`.
+- Returns: number of handles dropped (`resp.get("forgot")`, missing → `0`).
 - Errors: transport errors propagate; calls `ensure_ok` so sidecar error envelopes propagate as `Err(code)`.
 - Async: yes.
 - Authorization: requires sidecar.
@@ -1780,16 +1780,17 @@ Uses an absolute path so the plugin doesn't resolve under its default `BaseDirec
 
 ## 3.10 `sidecar_manager.rs`
 
-### `pub struct SidecarManager { inner: Arc<Mutex<SidecarInner>> }`  *(sidecar_manager.rs:59)*
+### `pub struct SidecarManager { inner: Arc<Mutex<SidecarInner>> }`  *(sidecar_manager.rs:64)*
 
-Managed in `tauri::State` for the app's lifetime. The `Arc<Mutex<_>>` (`tauri::async_runtime::Mutex`) serializes all requests to the single Python subprocess.
+Managed in `tauri::State` for the app's lifetime. The `Arc<Mutex<_>>` (`tauri::async_runtime::Mutex`) is held **only** while allocating `request_id`, inserting the per-request `oneshot::Sender` into `pending`, and writing the JSON line to stdin — never across the network/RPC round-trip — so concurrent callers (such as high-concurrency `fetch_javdb`) multiplex over the single Python subprocess in parallel.
 
-### `struct SidecarInner { child: Option<CommandChild>, line_rx: mpsc::UnboundedReceiver<String>, request_counter: u64, dead: Option<String> }`  *(sidecar_manager.rs:63)*
+### `struct SidecarInner { child: Option<CommandChild>, pending: HashMap<String, oneshot::Sender<Result<Value, String>>>, request_counter: u64, dead: Option<String> }`  *(sidecar_manager.rs:68)*
 
-Private. `child.write(...)` is the stdin sender. `line_rx` is the receiving end of an unbounded mpsc channel — a background task drains the plugin-shell event stream and pushes complete newline-delimited lines here. `request_counter` produces monotonic `r-N` IDs. `dead` holds the permanent failure reason once set.
+Private. `child.write(...)` is the stdin sender. `pending` maps each in-flight `request_id` (`"r-N"`) to its waiting `oneshot::Sender`; the background reader task drains `CommandEvent::Stdout` chunks via `drain_line` and routes each completed JSON line via `dispatch_stdout_line` to its matching waiter (supporting out-of-order concurrent replies). `dead` holds the permanent failure reason once set.
 
-- `fn mark_dead(&mut self, reason: String) -> String` *(sidecar_manager.rs:73)* — best-effort `child.kill()` (takes the child), records `dead = Some(reason)`, returns `reason`.
-- `impl Drop for SidecarInner` *(sidecar_manager.rs:82)* — kills the child if still held.
+- `fn mark_dead(&mut self, reason: String) -> String` *(sidecar_manager.rs:79)* — best-effort `child.kill()` (takes the child), records `dead = Some(reason)`, drains `pending` waking every in-flight waiter with `Err(reason)`, and returns `reason`.
+- `fn dispatch_stdout_line(inner: &mut SidecarInner, response_line: &str) -> bool` *(sidecar_manager.rs:93)* — parses one stdout JSON line and resolves `inner.pending.remove(request_id)`; parse failure or unknown `request_id` calls `mark_dead` and returns `false`.
+- `impl Drop for SidecarInner` *(sidecar_manager.rs:114)* — kills the child if still held.
 
 ### `pub(crate) fn SidecarManager::dead_for_tests(reason: &str) -> Self`  *(sidecar_manager.rs:93)*
 
@@ -1832,7 +1833,7 @@ Private. `child.write(...)` is the stdin sender. `line_rx` is the receiving end 
 - Returns: `Ok(SidecarManager)` once both `hello` (with `{"protocol_version": 1}`) and `handshake` (`{"cookies", "rd_token", "settings", "paths"}`) returned `ok: true`.
 - Side effects:
   - Spawns a child process via `tauri-plugin-shell`, passing `paths.log_dir` as `JAVDB_LOG_DIR` in the child environment. The command is built by `sidecar_command(app, &paths)` (resolve `sidecar` + `.envs(sidecar_env(&paths))`), re-exported `#[doc(hidden)]` from lib.rs solely so the integration test `tests/sidecar_command.rs` can inspect it through tauri's MockRuntime without spawning. On MSVC, build.rs embeds the Common Controls v6 manifest into test targets only (`cargo:rustc-link-arg-tests`) so that test exe can load; see docs/platform/windows-build.md §3. The value is forwarded as-is and `app_logging` `.strip()`s it, so leading/trailing whitespace is never part of the effective log path; a missing, non-string or whitespace-only `log_dir` sets nothing, leaving the sidecar's own fallback (`%LOCALAPPDATA%\JavDBMagnet\logs` → console-only). The handshake `paths.log_dir` field alone does not reach logging: the sidecar configures logging before reading the handshake.
-  - Spawns a tokio task that lives until the child terminates: parses `CommandEvent::Stdout` chunks into lines via `drain_line` and pushes to the unbounded channel. `CommandEvent::Stderr` is **silently dropped** ([sidecar_manager.rs:231-235](app/src-tauri/src/sidecar_manager.rs:231)); the comment says M6 will wire stderr to the log file. `CommandEvent::Terminated` ends the task.
+  - Spawns a tokio task that lives until the child terminates: parses `CommandEvent::Stdout` chunks into lines via `drain_line` and dispatches each line under `reader_inner.lock()` via `dispatch_stdout_line`. `CommandEvent::Stderr` is **silently dropped**; `CommandEvent::Terminated` exits the loop and calls `mark_dead("sidecar closed before response")` if not already dead.
   - Writes 2 JSON lines on stdin during construction.
 - Errors:
   - `Err("sidecar resolve failed: ...")` / `Err("sidecar spawn failed: ...")` from plugin-shell.
@@ -1843,34 +1844,30 @@ Private. `child.write(...)` is the stdin sender. `line_rx` is the receiving end 
 - Authorization: this is the bootstrap.
 
 **Calls**:
-- `sidecar_command(app, &paths)` → [sidecar_manager.rs:179](app/src-tauri/src/sidecar_manager.rs:179) → `tauri_plugin_shell::ShellExt::sidecar`.
+- `sidecar_command(app, &paths)` → [sidecar_manager.rs:210](app/src-tauri/src/sidecar_manager.rs:210) → `tauri_plugin_shell::ShellExt::sidecar`.
 - `Command::spawn` from plugin-shell.
-- `tauri::async_runtime::spawn` for the line-reader task.
-- `tokio::sync::mpsc::unbounded_channel`.
-- `self.request("hello", ...)`, `self.request("handshake", ...)` → [sidecar_manager.rs:271](app/src-tauri/src/sidecar_manager.rs:271).
-- `require_ok(&resp, ...)` → [sidecar_manager.rs:346](app/src-tauri/src/sidecar_manager.rs:346).
+- `tauri::async_runtime::spawn` for the stdout dispatcher task (`drain_line` + `dispatch_stdout_line`).
+- `self.request("hello", ...)`, `self.request("handshake", ...)` → [sidecar_manager.rs:308](app/src-tauri/src/sidecar_manager.rs:308).
+- `require_ok(&resp, ...)` → [sidecar_manager.rs:385](app/src-tauri/src/sidecar_manager.rs:385).
 
 **Called by**: `lib::run` setup ([lib.rs:407-415](app/src-tauri/src/lib.rs:407)).
 
 ---
 
-### `pub async fn SidecarManager::request(&self, cmd: &str, body: Value) -> Result<Value, String>`  *(sidecar_manager.rs:271)*
+### `pub async fn SidecarManager::request(&self, cmd: &str, body: Value) -> Result<Value, String>`  *(sidecar_manager.rs:308)*
 
-**Purpose**: Send one JSON-line request to the sidecar and await one JSON-line response, bounded by a per-command timeout. The core RPC primitive.
+**Purpose**: Send one JSON-line request to the sidecar and await its `request_id`-matched JSON-line response concurrently, bounded by a per-command timeout. The core multiplexed RPC primitive.
 
 **Contract**:
 - Params:
   - `cmd` — the `cmd` field injected into the outgoing object.
   - `body` — must be a JSON object or `Value::Null`. Other shapes are rejected.
-- Returns: parsed `Value` of the response line (no `ok` check — callers do that).
+- Returns: parsed `Value` of the matching response line (no `ok` check — callers do that).
 - Side effects:
   - `timeout_for(cmd, &body)` runs **before** locking or sending; a validation error means nothing reaches the sidecar.
-  - Acquires `self.inner.lock().await` — **all requests are globally serialized**. (See concurrency model header comment.)
-  - Fails fast if the manager is already dead.
-  - Increments `request_counter`; constructs `request_id = "r-N"`.
-  - Writes `<serialized line>\n` to the child's stdin.
-  - Reads one line from `line_rx` under `tokio::time::timeout`.
-  - On stdin-write failure, missing child, timeout, EOF, parse failure or `request_id` mismatch: `mark_dead` (kills the child) — the manager stays dead for the rest of the process.
+  - Briefly acquires `self.inner.lock().await` ONLY to check `dead`, allocate `request_id = "r-N"`, register a `tokio::sync::oneshot` waiter in `pending`, and write `<serialized line>\n` to stdin; releases the mutex before awaiting the reply so concurrent requests run in parallel.
+  - Awaits the `oneshot::Receiver` under `tokio::time::timeout`.
+  - On stdin-write failure, missing child, timeout, EOF, parse failure, or unexpected `request_id`: `mark_dead` (kills the child and fails all pending waiters) — the manager stays dead for the rest of the process.
 - Errors:
   - `timeout_for` validation errors (only `rd_send_magnet`).
   - `Err("sidecar is dead: <reason>")` once dead.
@@ -1878,20 +1875,17 @@ Private. `child.write(...)` is the stdin sender. `line_rx` is the receiving end 
   - `Err("serialize failed: ...")` from `serde_json::to_string`.
   - `Err("child handle missing")` / `Err("stdin write failed: ...")` from `CommandChild::write` (marks dead).
   - `Err("sidecar request '<cmd>' timed out after <N>s; restart the app to recover")` (marks dead).
-  - `Err("sidecar closed before response")` if the line channel returned `None` (the bg task exited; marks dead).
-  - `Err("response parse failed: ...")` if the line isn't valid JSON (marks dead).
-  - `Err("request_id mismatch: expected r-N, got ...")` if the sidecar returns the wrong correlation id (marks dead).
-- Async: yes; awaits both the mutex and the channel.
+  - `Err("sidecar closed before response")` if stdout closed / reader task exited before reply (marks dead).
+  - `Err("response parse failed: ...")` if a stdout line isn't valid JSON (marks dead).
+  - `Err("unexpected request_id: ...")` if stdout carries an unknown correlation id (marks dead).
+- Async: yes; awaits the brief lock for stdin write, then awaits its own `oneshot` channel without holding the mutex.
 - Authorization: requires the sidecar to be alive.
 
 **Calls**:
-- `timeout_for` → [sidecar_manager.rs:118](app/src-tauri/src/sidecar_manager.rs:118).
-- `Mutex::lock`.
-- `serde_json::to_string`.
-- `CommandChild::write`.
-- `tokio::time::timeout` + `mpsc::UnboundedReceiver::recv`.
-- `serde_json::from_str`.
-- `SidecarInner::mark_dead` → [sidecar_manager.rs:73](app/src-tauri/src/sidecar_manager.rs:73).
+- `timeout_for` → [sidecar_manager.rs:149](app/src-tauri/src/sidecar_manager.rs:149).
+- `Mutex::lock`, `oneshot::channel`, `serde_json::to_string`, `CommandChild::write`.
+- `tokio::time::timeout` + `oneshot::Receiver`.
+- `SidecarInner::mark_dead` → [sidecar_manager.rs:79](app/src-tauri/src/sidecar_manager.rs:79).
 
 **Called by**:
 - `spawn_and_handshake` (twice — hello + handshake).

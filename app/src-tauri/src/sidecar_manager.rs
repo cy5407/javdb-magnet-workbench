@@ -1,11 +1,15 @@
 //! Long-running Python sidecar daemon manager.
 //!
 //! Bridges the Tauri plugin-shell `Receiver<CommandEvent>` event stream to a
-//! request/response API: each public method writes one JSON line to the
-//! daemon's stdin and awaits the next JSON line on stdout.
+//! multiplexed async request/response API: each public `request()` writes one
+//! JSON line carrying a unique `request_id` to the daemon's stdin, registers a
+//! per-request `oneshot` waiter, releases the mutex, and awaits its matching
+//! response line from stdout.
 //!
-//! Concurrency: a single `tokio::sync::Mutex` serializes all requests; the
-//! daemon's dispatch loop is itself single-threaded synchronous (M3 contract).
+//! Concurrency: a short-lived `tokio::sync::Mutex` protects only stdin writes,
+//! `request_id` allocation, and the `pending` waiter map — never the network
+//! round-trip — so concurrent callers (e.g. high-concurrency `fetch_javdb`) run
+//! in parallel across the Python sidecar's worker pool.
 //!
 //! Liveness (M9 Phase 8-A1, refined post-merge hotfix):
 //! each `request()` is bounded by a per-command timeout. Most commands use
@@ -18,10 +22,11 @@
 //! values are rejected, not clamped).
 //!
 //! On timeout, EOF, or any protocol-corruption error (parse failure,
-//! request_id mismatch) the manager transitions to a permanent dead state
-//! via `mark_dead`; every subsequent call fails fast and the user must
-//! restart the app. No auto-respawn, no cancel-bypass.
+//! unexpected `request_id`) the manager transitions to a permanent dead state
+//! via `mark_dead`, waking all pending waiters with the error; every
+//! subsequent call fails fast and the user must restart the app.
 
+use std::collections::HashMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -29,7 +34,7 @@ use serde_json::{json, Value};
 use tauri::{async_runtime::Mutex, AppHandle, Runtime};
 use tauri_plugin_shell::process::{Command, CommandChild, CommandEvent};
 use tauri_plugin_shell::ShellExt;
-use tokio::sync::mpsc;
+use tokio::sync::oneshot;
 
 const PROTOCOL_VERSION: u32 = 1;
 
@@ -62,20 +67,47 @@ pub struct SidecarManager {
 
 struct SidecarInner {
     child: Option<CommandChild>,
-    line_rx: mpsc::UnboundedReceiver<String>,
+    pending: HashMap<String, oneshot::Sender<Result<Value, String>>>,
     request_counter: u64,
     dead: Option<String>,
 }
 
 impl SidecarInner {
-    /// Best-effort kill child + persist failure reason. Returns `reason` so
-    /// callers can write `return Err(inner.mark_dead(...))` in one line.
+    /// Best-effort kill child, persist failure reason, and fail all pending
+    /// waiters immediately. Returns `reason` so callers can write
+    /// `return Err(inner.mark_dead(...))` in one line.
     fn mark_dead(&mut self, reason: String) -> String {
         if let Some(child) = self.child.take() {
             let _ = child.kill();
         }
         self.dead = Some(reason.clone());
+        for (_id, tx) in self.pending.drain() {
+            let _ = tx.send(Err(reason.clone()));
+        }
         reason
+    }
+}
+
+/// Route one complete stdout JSON line to its matching pending waiter.
+/// Returns `false` if protocol corruption caused the sidecar to be marked dead.
+fn dispatch_stdout_line(inner: &mut SidecarInner, response_line: &str) -> bool {
+    let resp: Value = match serde_json::from_str(response_line) {
+        Ok(v) => v,
+        Err(e) => {
+            inner.mark_dead(format!("response parse failed: {e}"));
+            return false;
+        }
+    };
+    let resp_id = resp.get("request_id").and_then(|v| v.as_str());
+    match resp_id.and_then(|id| inner.pending.remove(id)) {
+        Some(tx) => {
+            let _ = tx.send(Ok(resp));
+            true
+        }
+        None => {
+            inner.mark_dead(format!("unexpected request_id: {resp_id:?}"));
+            false
+        }
     }
 }
 
@@ -91,11 +123,10 @@ impl SidecarManager {
     /// with `sidecar is dead: <reason>` and nothing is spawned. Lets command
     /// bodies be tested for whether they reach the sidecar at all.
     pub(crate) fn dead_for_tests(reason: &str) -> Self {
-        let (_tx, line_rx) = mpsc::unbounded_channel::<String>();
         Self {
             inner: Arc::new(Mutex::new(SidecarInner {
                 child: None,
-                line_rx,
+                pending: HashMap::new(),
                 request_counter: 0,
                 dead: Some(reason.to_string()),
             })),
@@ -213,9 +244,16 @@ impl SidecarManager {
             .spawn()
             .map_err(|e| format!("sidecar spawn failed: {e}"))?;
 
-        // Background task: drain stdout chunks, accumulate, emit complete
-        // newline-delimited lines into a tokio mpsc channel.
-        let (line_tx, line_rx) = mpsc::unbounded_channel::<String>();
+        let inner = Arc::new(Mutex::new(SidecarInner {
+            child: Some(child),
+            pending: HashMap::new(),
+            request_counter: 0,
+            dead: None,
+        }));
+
+        // Background task: drain stdout chunks, assemble newline-delimited
+        // JSON lines, and resolve each waiting `oneshot` by `request_id`.
+        let reader_inner = Arc::clone(&inner);
         tauri::async_runtime::spawn(async move {
             let mut buffer: Vec<u8> = Vec::new();
             while let Some(event) = rx.recv().await {
@@ -223,30 +261,27 @@ impl SidecarManager {
                     CommandEvent::Stdout(bytes) => {
                         buffer.extend_from_slice(&bytes);
                         while let Some(line) = drain_line(&mut buffer) {
-                            if line_tx.send(line).is_err() {
+                            let mut guard = reader_inner.lock().await;
+                            if !dispatch_stdout_line(&mut guard, &line) {
                                 return;
                             }
                         }
                     }
                     CommandEvent::Stderr(_) => {
                         // Per spec §5.3 stderr never carries cookies / token /
-                        // full magnet, but we still don't forward it to the
-                        // frontend. M6 wires log forwarding to the file.
+                        // full magnet, and is never forwarded to the frontend.
                     }
-                    CommandEvent::Terminated(_) => return,
+                    CommandEvent::Terminated(_) => break,
                     _ => {}
                 }
             }
+            let mut guard = reader_inner.lock().await;
+            if guard.dead.is_none() {
+                guard.mark_dead("sidecar closed before response".to_string());
+            }
         });
 
-        let manager = Self {
-            inner: Arc::new(Mutex::new(SidecarInner {
-                child: Some(child),
-                line_rx,
-                request_counter: 0,
-                dead: None,
-            })),
-        };
+        let manager = Self { inner };
 
         // hello
         let hello = manager
@@ -267,7 +302,9 @@ impl SidecarManager {
         Ok(manager)
     }
 
-    /// Send one JSON-line request, await one JSON-line response.
+    /// Send one JSON-line request, await its `request_id`-matched response.
+    /// Does not hold the mutex during the sidecar round-trip so concurrent
+    /// callers execute in parallel.
     pub async fn request(&self, cmd: &str, body: Value) -> Result<Value, String> {
         // Compute the per-command timeout BEFORE acquiring the lock or
         // sending anything to the sidecar. If validation fails we must
@@ -275,62 +312,64 @@ impl SidecarManager {
         // could be added without the caller getting back the id).
         let timeout_secs = timeout_for(cmd, &body)?;
 
-        let mut inner = self.inner.lock().await;
-        if let Some(reason) = &inner.dead {
-            return Err(format!("sidecar is dead: {reason}"));
-        }
-        inner.request_counter += 1;
-        let req_id = format!("r-{}", inner.request_counter);
+        let (req_id, rx) = {
+            let mut inner = self.inner.lock().await;
+            if let Some(reason) = &inner.dead {
+                return Err(format!("sidecar is dead: {reason}"));
+            }
+            inner.request_counter += 1;
+            let req_id = format!("r-{}", inner.request_counter);
 
-        let mut obj = match body {
-            Value::Object(map) => map,
-            Value::Null => Default::default(),
-            other => return Err(format!("request body must be a JSON object or null, got {other}")),
+            let mut obj = match body {
+                Value::Object(map) => map,
+                Value::Null => Default::default(),
+                other => return Err(format!("request body must be a JSON object or null, got {other}")),
+            };
+            obj.insert("cmd".to_string(), Value::String(cmd.to_string()));
+            obj.insert("request_id".to_string(), Value::String(req_id.clone()));
+
+            let line = serde_json::to_string(&Value::Object(obj))
+                .map_err(|e| format!("serialize failed: {e}"))?;
+            let mut bytes = line.into_bytes();
+            bytes.push(b'\n');
+
+            let (tx, rx) = oneshot::channel();
+            // Register before writing stdin so an immediate response cannot beat insertion.
+            inner.pending.insert(req_id.clone(), tx);
+
+            let write_result = match inner.child.as_mut() {
+                Some(child) => child.write(&bytes),
+                None => {
+                    inner.pending.remove(&req_id);
+                    return Err(inner.mark_dead("child handle missing".to_string()));
+                }
+            };
+            if let Err(e) = write_result {
+                inner.pending.remove(&req_id);
+                return Err(inner.mark_dead(format!("stdin write failed: {e}")));
+            }
+            (req_id, rx)
         };
-        obj.insert("cmd".to_string(), Value::String(cmd.to_string()));
-        obj.insert("request_id".to_string(), Value::String(req_id.clone()));
-
-        let line = serde_json::to_string(&Value::Object(obj))
-            .map_err(|e| format!("serialize failed: {e}"))?;
-        let mut bytes = line.into_bytes();
-        bytes.push(b'\n');
-
-        let write_result = match inner.child.as_mut() {
-            Some(child) => child.write(&bytes),
-            None => return Err(inner.mark_dead("child handle missing".to_string())),
-        };
-        if let Err(e) = write_result {
-            return Err(inner.mark_dead(format!("stdin write failed: {e}")));
-        }
-
-        let recv = tokio::time::timeout(
-            Duration::from_secs(timeout_secs),
-            inner.line_rx.recv(),
-        )
-        .await;
 
         // Any terminal failure here is treated as protocol-corruption: kill
-        // the child and stay dead so subsequent calls fail fast (vs. queueing
-        // behind a mutex held by a hung await, or desync'ing the line stream).
-        let response_line = match recv {
-            Err(_elapsed) => return Err(inner.mark_dead(timeout_error(cmd, timeout_secs))),
-            Ok(None) => return Err(inner.mark_dead("sidecar closed before response".to_string())),
-            Ok(Some(line)) => line,
-        };
-
-        let resp: Value = match serde_json::from_str(&response_line) {
-            Ok(v) => v,
-            Err(e) => return Err(inner.mark_dead(format!("response parse failed: {e}"))),
-        };
-
-        let resp_id = resp.get("request_id").and_then(|v| v.as_str());
-        if resp_id != Some(req_id.as_str()) {
-            return Err(inner.mark_dead(format!(
-                "request_id mismatch: expected {req_id}, got {resp_id:?}"
-            )));
+        // the child and fail all in-flight waiters fast.
+        match tokio::time::timeout(Duration::from_secs(timeout_secs), rx).await {
+            Err(_elapsed) => {
+                let mut inner = self.inner.lock().await;
+                inner.pending.remove(&req_id);
+                Err(inner.mark_dead(timeout_error(cmd, timeout_secs)))
+            }
+            Ok(Ok(Ok(resp))) => Ok(resp),
+            Ok(Ok(Err(reason))) => Err(reason),
+            Ok(Err(_closed)) => {
+                let inner = self.inner.lock().await;
+                let reason = inner
+                    .dead
+                    .clone()
+                    .unwrap_or_else(|| "sidecar closed before response".to_string());
+                Err(reason)
+            }
         }
-
-        Ok(resp)
     }
 }
 
@@ -358,10 +397,9 @@ mod tests {
 
     #[test]
     fn mark_dead_records_reason_and_is_idempotent() {
-        let (_tx, line_rx) = mpsc::unbounded_channel::<String>();
         let mut inner = SidecarInner {
             child: None, // can't construct a real CommandChild in unit test
-            line_rx,
+            pending: HashMap::new(),
             request_counter: 0,
             dead: None,
         };
@@ -372,6 +410,149 @@ mod tests {
         let returned2 = inner.mark_dead("again".to_string());
         assert_eq!(returned2, "again");
         assert_eq!(inner.dead.as_deref(), Some("again"));
+    }
+
+    #[test]
+    fn dispatch_stdout_line_routes_out_of_order_multiplexed_responses() {
+        let mut inner = SidecarInner {
+            child: None,
+            pending: HashMap::new(),
+            request_counter: 2,
+            dead: None,
+        };
+        let (tx1, mut rx1) = oneshot::channel();
+        let (tx2, mut rx2) = oneshot::channel();
+        inner.pending.insert("r-1".to_string(), tx1);
+        inner.pending.insert("r-2".to_string(), tx2);
+
+        // r-2 completes before r-1 (concurrent out-of-order reply)
+        assert!(dispatch_stdout_line(&mut inner, r#"{"ok":true,"request_id":"r-2","v":2}"#));
+        assert!(dispatch_stdout_line(&mut inner, r#"{"ok":true,"request_id":"r-1","v":1}"#));
+        assert!(inner.pending.is_empty());
+        assert!(inner.dead.is_none());
+        assert_eq!(rx2.try_recv().unwrap().unwrap()["v"], json!(2));
+        assert_eq!(rx1.try_recv().unwrap().unwrap()["v"], json!(1));
+    }
+
+    #[test]
+    fn dispatch_stdout_line_corrupt_json_marks_dead_and_fails_all_waiters() {
+        let mut inner = SidecarInner {
+            child: None,
+            pending: HashMap::new(),
+            request_counter: 2,
+            dead: None,
+        };
+        let (tx1, mut rx1) = oneshot::channel();
+        let (tx2, mut rx2) = oneshot::channel();
+        inner.pending.insert("r-1".to_string(), tx1);
+        inner.pending.insert("r-2".to_string(), tx2);
+
+        assert!(!dispatch_stdout_line(&mut inner, "not-json"));
+        assert!(inner.dead.as_deref().unwrap().contains("response parse failed"));
+        assert!(inner.pending.is_empty());
+        assert!(rx1.try_recv().unwrap().is_err());
+        assert!(rx2.try_recv().unwrap().is_err());
+    }
+
+    #[test]
+    fn dispatch_stdout_line_unknown_request_id_marks_dead_and_fails_all_waiters() {
+        let mut inner = SidecarInner {
+            child: None,
+            pending: HashMap::new(),
+            request_counter: 1,
+            dead: None,
+        };
+        let (tx1, mut rx1) = oneshot::channel();
+        inner.pending.insert("r-1".to_string(), tx1);
+
+        assert!(!dispatch_stdout_line(&mut inner, r#"{"ok":true,"request_id":"r-999"}"#));
+        assert!(inner.dead.as_deref().unwrap().contains("unexpected request_id"));
+        assert!(inner.pending.is_empty());
+        assert!(rx1.try_recv().unwrap().is_err());
+    }
+
+    #[tokio::test]
+    async fn multiplexed_chunked_stdout_resolves_concurrent_waiters_out_of_order() {
+        let inner = Arc::new(Mutex::new(SidecarInner {
+            child: None,
+            pending: HashMap::new(),
+            request_counter: 0,
+            dead: None,
+        }));
+
+        // Register 8 concurrent async waiters
+        let mut handles = Vec::new();
+        for i in 1..=8u64 {
+            let req_id = format!("r-{i}");
+            let (tx, rx) = oneshot::channel();
+            {
+                let mut guard = inner.lock().await;
+                guard.pending.insert(req_id, tx);
+            }
+            handles.push(tokio::spawn(async move {
+                let resp = rx.await.expect("oneshot not dropped").expect("ok resp");
+                (i, resp["idx"].as_u64().unwrap())
+            }));
+        }
+
+        // Feed reverse-ordered JSON lines split arbitrarily across byte chunks
+        // (including CRLF and mid-token splits) through drain_line + dispatch_stdout_line.
+        let mut wire = Vec::new();
+        for i in (1..=8u64).rev() {
+            wire.extend_from_slice(
+                format!(r#"{{"ok":true,"request_id":"r-{i}","idx":{i}}}"#).as_bytes(),
+            );
+            if i % 2 == 0 {
+                wire.extend_from_slice(b"\r\n");
+            } else {
+                wire.push(b'\n');
+            }
+        }
+
+        let mut buf = Vec::new();
+        for chunk in wire.chunks(11) {
+            buf.extend_from_slice(chunk);
+            while let Some(line) = drain_line(&mut buf) {
+                let mut guard = inner.lock().await;
+                assert!(dispatch_stdout_line(&mut guard, &line));
+            }
+        }
+        assert!(buf.is_empty());
+
+        for h in handles {
+            let (expected, actual) = h.await.unwrap();
+            assert_eq!(actual, expected);
+        }
+        let guard = inner.lock().await;
+        assert!(guard.pending.is_empty());
+        assert!(guard.dead.is_none());
+    }
+
+    #[tokio::test]
+    async fn mark_dead_wakes_all_concurrent_async_waiters_immediately() {
+        let inner = Arc::new(Mutex::new(SidecarInner {
+            child: None,
+            pending: HashMap::new(),
+            request_counter: 0,
+            dead: None,
+        }));
+
+        let mut handles = Vec::new();
+        for i in 1..=6u64 {
+            let (tx, rx) = oneshot::channel();
+            inner.lock().await.pending.insert(format!("r-{i}"), tx);
+            handles.push(tokio::spawn(async move { rx.await.unwrap() }));
+        }
+
+        {
+            let mut guard = inner.lock().await;
+            guard.mark_dead("sidecar closed before response".to_string());
+        }
+
+        for h in handles {
+            let err = h.await.unwrap().unwrap_err();
+            assert_eq!(err, "sidecar closed before response");
+        }
     }
 
     #[test]

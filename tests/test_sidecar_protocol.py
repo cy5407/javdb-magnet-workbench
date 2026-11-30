@@ -559,6 +559,28 @@ class FetchJavdb(unittest.TestCase):
         self.assertEqual(resp["error"]["code"], "network")
         self.assertIn("HTTP 500", resp["error"]["message"])
 
+    def test_fetch_429_propagates_and_caps_retry_after_in_network_error(self):
+        for raw_ra, expected_suffix in [
+            (5.0, "(Retry-After: 5s)"),
+            (2.5, "(Retry-After: 2.5s)"),
+            (9999.0, "(Retry-After: 60s)"),
+        ]:
+            with self.subTest(raw_ra=raw_ra):
+                with mock.patch.object(sd, "create_session",
+                                       return_value=(mock.MagicMock(), "mock_engine")), \
+                     mock.patch.object(sd, "fetch_magnets") as mock_fetch:
+                    mock_fetch.return_value = {
+                        "url": "https://javdb.com/v/x",
+                        "code": "", "title": "", "error": "HTTP 429",
+                        "retry_after": raw_ra,
+                        "magnets": [],
+                    }
+                    resp = _call(self.state, {"cmd": "fetch_javdb", "request_id": "r1",
+                                              "url": "https://javdb.com/v/x"})
+                self.assertFalse(resp["ok"])
+                self.assertEqual(resp["error"]["code"], "network")
+                self.assertEqual(resp["error"]["message"], f"HTTP 429 {expected_suffix}")
+
     def test_fetch_javdb_drops_non_magnet_href(self):
         with mock.patch.object(sd, "create_session",
                                return_value=(mock.MagicMock(), "mock_engine")), \
@@ -2144,6 +2166,187 @@ class EmitBrokenPipe(unittest.TestCase):
         mock_stdout.flush.side_effect = err
         with self.assertRaises(OSError):
             sd._emit(mock_stdout, {"ok": True})
+
+
+class ConcurrentDaemonAndJavDBPooling(unittest.TestCase):
+    """Verify multiplexed concurrent fetch_javdb, pooled session reuse,
+    cookie-change invalidation, and causal barrier ordering in run_daemon."""
+
+    def test_run_daemon_executes_fetch_javdb_concurrently_and_preserves_barrier(self):
+        import threading
+
+        barrier = threading.Barrier(3, timeout=2.0)
+
+        def fake_fetch(url, session, cookies):
+            barrier.wait()
+            suffix = url.rsplit("/", 1)[-1]
+            return {
+                "url": url,
+                "code": f"CODE-{suffix}",
+                "title": f"T-{suffix}",
+                "magnets": [
+                    {
+                        "name": f"n-{suffix}",
+                        "size": "1GB",
+                        "tags": [],
+                        "date": "2026-06-01",
+                        "magnet": f"magnet:?xt=urn:btih:{suffix.zfill(40)}",
+                    }
+                ],
+                "error": "",
+            }
+
+        lines = [
+            json.dumps({"cmd": "handshake", "request_id": "r0", "cookies": "a=1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "r1", "url": "https://javdb.com/v/a1", "batch_id": "b1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "r2", "url": "https://javdb.com/v/a2", "batch_id": "b1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "r3", "url": "https://javdb.com/v/a3", "batch_id": "b1"}),
+            # Barrier command: must wait for r1..r3 to finish before forgetting handles
+            json.dumps({"cmd": "forget_magnets", "request_id": "r4"}),
+            json.dumps({"cmd": "shutdown", "request_id": "r5"}),
+        ]
+        stdin = io.StringIO("\n".join(lines) + "\n")
+        stdout = io.StringIO()
+
+        created_sessions = []
+
+        def fake_create():
+            s = mock.MagicMock()
+            created_sessions.append(s)
+            return s, "curl_cffi"
+
+        with mock.patch.object(sd, "create_session", side_effect=fake_create), \
+             mock.patch.object(sd, "fetch_magnets", side_effect=fake_fetch):
+            sd.run_daemon(stdin, stdout)
+
+        responses = [json.loads(ln) for ln in stdout.getvalue().splitlines() if ln.strip()]
+        by_id = {r["request_id"]: r for r in responses}
+        self.assertEqual(set(by_id.keys()), {"r0", "r1", "r2", "r3", "r4", "r5"})
+        for rid in ("r1", "r2", "r3"):
+            self.assertTrue(by_id[rid]["ok"])
+            self.assertEqual(by_id[rid]["result"]["magnet_count"], 1)
+        # Causal barrier: all 3 handles existed when forget_magnets ran
+        self.assertEqual(by_id["r4"]["forgot"], 3)
+        # Every pooled session closed on shutdown
+        self.assertGreaterEqual(len(created_sessions), 1)
+        for s in created_sessions:
+            s.close.assert_called_once()
+
+    def test_run_daemon_reuses_pooled_session_and_resets_on_set_cookies(self):
+        created_sessions = []
+
+        def fake_create():
+            s = mock.MagicMock()
+            created_sessions.append(s)
+            return s, "curl_cffi"
+
+        def fake_fetch(url, session, cookies):
+            return {"url": url, "code": "X", "title": "T", "magnets": [], "error": ""}
+
+        # Use a ping between fetches so each fetch settles before the next starts
+        # and reuses the exact same pooled session until set_cookies invalidates it.
+        lines = [
+            json.dumps({"cmd": "handshake", "request_id": "r0", "cookies": "c=1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "r1", "url": "https://javdb.com/v/1", "batch_id": "b1"}),
+            json.dumps({"cmd": "ping", "request_id": "p1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "r2", "url": "https://javdb.com/v/2", "batch_id": "b1"}),
+            json.dumps({"cmd": "set_cookies", "request_id": "c1", "cookies": "c=2"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "r3", "url": "https://javdb.com/v/3", "batch_id": "b1"}),
+            json.dumps({"cmd": "shutdown", "request_id": "s1"}),
+        ]
+        stdin = io.StringIO("\n".join(lines) + "\n")
+        stdout = io.StringIO()
+
+        with mock.patch.object(sd, "create_session", side_effect=fake_create), \
+             mock.patch.object(sd, "fetch_magnets", side_effect=fake_fetch):
+            sd.run_daemon(stdin, stdout)
+
+        # r1 and r2 reused session[0]; set_cookies closed session[0]; r3 created session[1]
+        self.assertEqual(len(created_sessions), 2)
+        created_sessions[0].close.assert_called_once()
+        created_sessions[1].close.assert_called_once()
+
+    def test_run_daemon_evicts_pooled_session_on_403(self):
+        created_sessions = []
+
+        def fake_create():
+            s = mock.MagicMock()
+            created_sessions.append(s)
+            return s, "curl_cffi"
+
+        def fake_fetch(url, session, cookies):
+            if url.endswith("/blocked"):
+                return {"url": url, "code": "", "title": "", "magnets": [], "error": "HTTP 403"}
+            return {"url": url, "code": "OK-1", "title": "T", "magnets": [], "error": ""}
+
+        lines = [
+            json.dumps({"cmd": "handshake", "request_id": "r0", "cookies": "c=1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "r1", "url": "https://javdb.com/v/blocked", "batch_id": "b1"}),
+            json.dumps({"cmd": "ping", "request_id": "p1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "r2", "url": "https://javdb.com/v/ok", "batch_id": "b1"}),
+            json.dumps({"cmd": "shutdown", "request_id": "s1"}),
+        ]
+        stdin = io.StringIO("\n".join(lines) + "\n")
+        stdout = io.StringIO()
+
+        with mock.patch.object(sd, "create_session", side_effect=fake_create), \
+             mock.patch.object(sd, "fetch_magnets", side_effect=fake_fetch):
+            sd.run_daemon(stdin, stdout)
+
+        responses = {r["request_id"]: r for r in (json.loads(ln) for ln in stdout.getvalue().splitlines() if ln.strip())}
+        self.assertFalse(responses["r1"]["ok"])
+        self.assertEqual(responses["r1"]["error"]["code"], "cloudflare_block")
+        self.assertTrue(responses["r2"]["ok"])
+        # r1 hit 403 -> session[0] evicted; r2 created fresh session[1]
+        self.assertEqual(len(created_sessions), 2)
+        created_sessions[0].close.assert_called_once()
+        created_sessions[1].close.assert_called_once()
+
+    def test_real_subprocess_pipelined_multiplexed_framing_and_barrier(self):
+        import subprocess
+
+        sidecar_path = ROOT / "sidecar" / "sidecar.py"
+        cmds = [
+            {"cmd": "hello", "request_id": "h0", "protocol_version": sd.PROTOCOL_VERSION},
+            {"cmd": "handshake", "request_id": "hs0", "cookies": "a=1"},
+        ]
+        # Pipeline 10 concurrent fetch_javdb requests (fast-rejected non-javdb hosts
+        # so zero real network traffic is sent while exercising real worker threads +
+        # stdout emit_lock framing over OS pipes) followed by a barrier ping & shutdown.
+        for i in range(10):
+            cmds.append({
+                "cmd": "fetch_javdb",
+                "request_id": f"f-{i}",
+                "url": f"https://example.invalid/v/{i}",
+                "batch_id": "b-subproc",
+            })
+        cmds.append({"cmd": "ping", "request_id": "p-barrier"})
+        cmds.append({"cmd": "shutdown", "request_id": "s-end"})
+
+        payload = "\n".join(json.dumps(c) for c in cmds) + "\n"
+        proc = subprocess.run(
+            [sys.executable, str(sidecar_path), "--daemon"],
+            input=payload,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(proc.returncode, 0, msg=f"stderr={proc.stderr!r}")
+        lines = [ln for ln in proc.stdout.splitlines() if ln.strip()]
+        self.assertEqual(len(lines), len(cmds))
+        parsed = [json.loads(ln) for ln in lines]
+        by_id = {r["request_id"]: r for r in parsed}
+        self.assertTrue(by_id["h0"]["ok"])
+        self.assertTrue(by_id["hs0"]["ok"])
+        for i in range(10):
+            r = by_id[f"f-{i}"]
+            self.assertFalse(r["ok"])
+            self.assertEqual(r["error"]["code"], "bad_request")
+        # Barrier ordering: ping and shutdown MUST appear AFTER all 10 fetch_javdb replies
+        ids_in_order = [r["request_id"] for r in parsed]
+        self.assertEqual(ids_in_order[-2:], ["p-barrier", "s-end"])
 
 
 class MainCli(unittest.TestCase):

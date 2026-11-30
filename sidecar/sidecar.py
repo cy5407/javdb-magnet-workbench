@@ -24,10 +24,13 @@ caller controls log_dir via the JAVDB_LOG_DIR environment variable.
 """
 
 import argparse
+import concurrent.futures
 import errno
 import json
+import math
 import re
 import sys
+import threading
 import time
 import urllib.parse
 import uuid
@@ -45,11 +48,14 @@ if str(ROOT) not in sys.path:  # pragma: no cover — module-init path tweak, ru
 if sys.stdout and hasattr(sys.stdout, "reconfigure"):
     sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-from javdb_scraper import create_session, fetch_magnets, parse_size_gb  # noqa: E402
+from javdb_scraper import JavDBSessionPool, create_session, fetch_magnets, parse_size_gb  # noqa: E402
 import rd_outcome_log  # noqa: E402
 
 PROTOCOL_VERSION = 1
 SIDECAR_VERSION = "0.1.0"
+_MAX_SIDECAR_WORKERS = 12
+_CONCURRENT_COMMANDS = frozenset({"fetch_javdb"})
+MAX_FETCH_RETRY_AFTER_SECONDS = 60.0
 
 # Per-call input limits to prevent attacker-controlled HTML / IPC payloads
 # from ballooning state.magnets. Numbers calibrated to comfortably exceed
@@ -214,6 +220,8 @@ class DaemonState:
         self.fetch_seq = 0
         self.start_time = time.time()
         self.rd_session = None
+        self.javdb_pool: Optional[JavDBSessionPool] = None
+        self.lock = threading.RLock()
 
 
 # ---------------------------------------------------------------------------
@@ -269,10 +277,10 @@ _HANDSHAKE_TOKEN_WARNING = {
 
 def cmd_handshake(state: DaemonState, req: dict) -> dict:
     cookies_raw = req.get("cookies")
-    if isinstance(cookies_raw, str):
-        state.cookies = parse_cookie_string(cookies_raw)
-    else:
-        state.cookies = {}
+    new_cookies = parse_cookie_string(cookies_raw) if isinstance(cookies_raw, str) else {}
+    if state.cookies != new_cookies:
+        _close_javdb_pool(state)
+    state.cookies = new_cookies
 
     # Defensive ordering (F-04): `rd_token` MUST be validated before storing.
     # Passing a non-string or non-conforming token falls back to "" + warning.
@@ -343,8 +351,6 @@ def _magnet_dedupe_key(full: str) -> str:
         if hash_hex and all(c in _HEX_CHARS for c in hash_hex):
             return "btih:" + hash_hex
     return "raw:" + stripped if stripped else ""
-
-
 
 
 def _intern_magnet(state: DaemonState, full: str) -> tuple[str, bool]:
@@ -557,10 +563,13 @@ def cmd_fetch_javdb(state: DaemonState, req: dict) -> dict:
         return _err(req, batch_err[0], batch_err[1])
     assert isinstance(batch_id, str)
 
-    # The frontend has already replaced its web groups by the time this RPC is
-    # made. Reset ownership before URL validation as well as before network I/O:
-    # an allowlist rejection is still a settled first row of the new batch.
-    _begin_scrape_meta_batch(state, batch_id)
+    with state.lock:
+        # The frontend has already replaced its web groups by the time this RPC is
+        # made. Reset ownership before URL validation as well as before network I/O:
+        # an allowlist rejection is still a settled first row of the new batch.
+        _begin_scrape_meta_batch(state, batch_id)
+        cookies = dict(state.cookies)
+        pool = state.javdb_pool
 
     url_err = _validate_javdb_url(url)
     if url_err is not None:
@@ -568,12 +577,27 @@ def cmd_fetch_javdb(state: DaemonState, req: dict) -> dict:
     assert isinstance(url, str)
 
     try:
-        session, engine = create_session()
-        try:
-            result = fetch_magnets(url, session, state.cookies)
-        finally:
-            if hasattr(session, "close"):
-                session.close()
+        if pool is not None:
+            session, engine, gen = pool.acquire()
+            broken = False
+            try:
+                result = fetch_magnets(url, session, cookies)
+                if "403" in (result.get("error", "") or ""):
+                    # Evict Cloudflare-flagged TLS/HTTP2 session instead of
+                    # returning it to the top of the LIFO pool.
+                    broken = True
+            except Exception:
+                broken = True
+                raise
+            finally:
+                pool.release(session, engine, gen, broken=broken)
+        else:
+            session, engine = create_session()
+            try:
+                result = fetch_magnets(url, session, cookies)
+            finally:
+                if hasattr(session, "close"):
+                    session.close()
     except Exception as e:
         # Redact: never echo exception message; type only.
         return _err(req, "network", f"fetch failed: {type(e).__name__}")
@@ -583,17 +607,26 @@ def cmd_fetch_javdb(state: DaemonState, req: dict) -> dict:
         if "403" in error:
             return _err(req, "cloudflare_block",
                         "JavDB returned 403 / challenge")
+        retry_after = result.get("retry_after")
+        if (
+            isinstance(retry_after, (int, float))
+            and not isinstance(retry_after, bool)
+            and math.isfinite(retry_after)
+            and retry_after >= 0
+        ):
+            capped = round(min(float(retry_after), MAX_FETCH_RETRY_AFTER_SECONDS), 2)
+            return _err(req, "network", f"{error} (Retry-After: {capped:g}s)")
         return _err(req, "network", error)
 
-    magnets_out = _process_scraped_magnets(state, result.get("magnets", []) or [])
-
-    state.fetch_seq += 1
-    _record_group_meta(
-        state,
-        result.get("code", "") or "",
-        magnets_out,
-        batch_id=batch_id,
-    )
+    with state.lock:
+        magnets_out = _process_scraped_magnets(state, result.get("magnets", []) or [])
+        state.fetch_seq += 1
+        _record_group_meta(
+            state,
+            result.get("code", "") or "",
+            magnets_out,
+            batch_id=batch_id,
+        )
 
     return _ok(req, {
         "result": {
@@ -766,22 +799,26 @@ def cmd_set_cookies(state: DaemonState, req: dict) -> dict:
         return _err(req, "bad_request", "handshake required before set_cookies")
     cookies = req.get("cookies")
     if cookies is None:
+        _close_javdb_pool(state)
         state.cookies = {}
         return _ok(req, {"set": False})
     if not isinstance(cookies, str):
         return _err(req, "bad_request", "cookies must be a string when provided")
     if not cookies.strip():
+        _close_javdb_pool(state)
         state.cookies = {}
         return _ok(req, {"set": False})
-    state.cookies = parse_cookie_string(cookies)
+    new_cookies = parse_cookie_string(cookies)
+    if state.cookies != new_cookies:
+        _close_javdb_pool(state)
+    state.cookies = new_cookies
     return _ok(req, {"set": bool(state.cookies)})
 
 
 def cmd_cancel(state: DaemonState, req: dict) -> dict:
-    # M3 sidecar processes commands synchronously; nothing is "in flight"
-    # that an out-of-band cancel could interrupt. Acknowledge so the Rust
-    # caller's protocol-level cancel path does not error. Real cancellation
-    # arrives with a future async-aware refactor.
+    # `run_daemon` drains in-flight concurrent fetches before dispatching
+    # barrier commands like `cancel`. Acknowledge so the Rust caller's
+    # protocol-level cancel path succeeds without error.
     return _ok(req)
 
 
@@ -1249,6 +1286,15 @@ def cmd_rd_check_pending(state: DaemonState, req: dict) -> dict:
     })
 
 
+def _close_javdb_pool(state: DaemonState) -> None:
+    pool = getattr(state, "javdb_pool", None)
+    if pool is not None:
+        try:
+            pool.close_all()
+        except Exception:
+            pass
+
+
 def _close_rd_session(state: DaemonState) -> None:
     session = getattr(state, "rd_session", None)
     if session is not None:
@@ -1264,6 +1310,7 @@ def _close_rd_session(state: DaemonState) -> None:
 
 def cmd_shutdown(state: DaemonState, req: dict) -> dict:
     _close_rd_session(state)
+    _close_javdb_pool(state)
     return _ok(req)
 
 
@@ -1322,13 +1369,43 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
                state: DaemonState | None = None) -> None:
     """Read JSON lines from `stdin`, write JSON-line responses to `stdout`.
 
-    Returns on `shutdown` command or stdin EOF. Errors are emitted as JSON
-    envelopes on `stdout`, not signalled through the return value — the
-    caller treats every normal exit as success (exit code 0).
+    `fetch_javdb` commands are dispatched concurrently on a bounded worker pool
+    (reusing pooled HTTP/2 sessions via `state.javdb_pool`) so multiplexed
+    callers can scrape at high concurrency. State-mutating / barrier commands
+    drain in-flight work before running synchronously so causal ordering is
+    strictly preserved. Returns on `shutdown` command or stdin EOF.
     """
     state = state or DaemonState()
+    owns_pool = state.javdb_pool is None
+    if owns_pool:
+        state.javdb_pool = JavDBSessionPool(
+            max_size=_MAX_SIDECAR_WORKERS,
+            factory=lambda: create_session(),
+        )
+    emit_lock = threading.Lock()
+    pipe_broken = threading.Event()
+    in_flight: set[concurrent.futures.Future] = set()
+
+    def _safe_emit(obj: dict) -> None:
+        with emit_lock:
+            _emit(stdout, obj)
+
+    def _run_worker(req: dict) -> None:
+        resp = dispatch(state, req)
+        try:
+            _safe_emit(resp)
+        except SystemExit:
+            pipe_broken.set()
+
+    def _drain_in_flight() -> None:
+        if not in_flight:
+            return
+        concurrent.futures.wait(in_flight)
+        in_flight.clear()
+
+    executor = concurrent.futures.ThreadPoolExecutor(max_workers=_MAX_SIDECAR_WORKERS)
     try:
-        while True:
+        while not pipe_broken.is_set():
             line = stdin.readline()
             if not line:
                 return
@@ -1339,7 +1416,8 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
             try:
                 req = json.loads(line)
             except json.JSONDecodeError:
-                _emit(stdout, {
+                _drain_in_flight()
+                _safe_emit({
                     "ok": False,
                     "request_id": None,
                     "error": {"code": "bad_request",
@@ -1349,7 +1427,8 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
                 continue
 
             if not isinstance(req, dict):
-                _emit(stdout, {
+                _drain_in_flight()
+                _safe_emit({
                     "ok": False,
                     "request_id": None,
                     "error": {"code": "bad_request",
@@ -1358,13 +1437,27 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
                 })
                 continue
 
-            is_shutdown = req.get("cmd") == "shutdown"
+            cmd = req.get("cmd")
+            if isinstance(cmd, str) and cmd in _CONCURRENT_COMMANDS:
+                done = {f for f in in_flight if f.done()}
+                if done:
+                    in_flight.difference_update(done)
+                in_flight.add(executor.submit(_run_worker, req))
+                continue
+
+            _drain_in_flight()
+            is_shutdown = cmd == "shutdown"
             resp = dispatch(state, req)
-            _emit(stdout, resp)
+            _safe_emit(resp)
             if is_shutdown:
                 return
     finally:
+        _drain_in_flight()
+        executor.shutdown(wait=True)
         _close_rd_session(state)
+        _close_javdb_pool(state)
+        if owns_pool:
+            state.javdb_pool = None
 
 
 # ---------------------------------------------------------------------------

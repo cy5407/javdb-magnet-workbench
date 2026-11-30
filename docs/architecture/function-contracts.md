@@ -165,25 +165,26 @@ App.svelte::onMount                              (app/src/App.svelte:230)
 ### Flow 2 — Scrape JavDB URLs
 
 ```
-App.svelte::startScrape (click "開始擷取")       (app/src/App.svelte:322)
+App.svelte::startScrape (click "開始擷取")       (app/src/App.svelte)
 ├── invoke('forget_magnets', { handleIds: staleIds }) — release replaced web-group handles
-└── lib/scraper.ts::scrapeBatch                  (app/src/lib/scraper.ts:231)
-    │   AbortSignal checked between urls; random delay + rate-limit retry
-    └── for each url:
+└── lib/scraper.ts::scrapeBatch                  (app/src/lib/scraper.ts)
+    │   AIMD concurrent worker pool (default 8 workers, 60-180ms stagger, shared 403/429/503 cooldown
+    │   honoring server Retry-After up to 60s, epoch-coalesced concurrency halving, abort-aware sleep,
+    │   429/503 retry, no 403 retry, sustained 3x consecutive-403 Cloudflare circuit breaker)
+    └── concurrently per url:
         ├── invoke('fetch_javdb', { url, batchId }) → commands::fetch_javdb (commands.rs:36)
         │   └── SidecarManager::request          (sidecar_manager.rs)
-        │       ├── write JSON line to sidecar stdin
-        │       └── await line on stdout channel
+        │       ├── briefly lock mutex → write JSON line to stdin + register oneshot by request_id
+        │       └── await request_id-matched oneshot response without holding mutex
         │       ↓ over the pipe to sidecar.exe
         │       PyInstaller bundle entry:
-        │           sidecar/sidecar.py::cmd_fetch_javdb   (contracts/sidecar-runtime.md)
-        │           └── javdb_scraper::create_session   (javdb_scraper.py)   [M9: was javdb_magnet_gui]
-        │           └── javdb_scraper::fetch_magnets    (javdb_scraper.py)
-        │                 ├── curl_cffi.requests (Chrome-124 impersonation)
-        │                 └── BeautifulSoup parse → list[magnet dict]
-        │           └── intern full magnets → handle_id + redacted magnet
-        ├── onProgress({ index, total, group })
-        └── App.svelte: applyScrapeProgressForRun → groups[index-1] updated
+        │           sidecar/sidecar.py::run_daemon (ThreadPoolExecutor max_workers=12)
+        │           └── cmd_fetch_javdb          (contracts/sidecar-runtime.md)
+        │               ├── state.javdb_pool (JavDBSessionPool keep-alive reuse; evict on 403/error)
+        │               ├── javdb_scraper::fetch_magnets (curl_cffi Chrome-124 + streaming _JavDBHTMLParser)
+        │               └── intern full magnets under state.lock → handle_id + redacted magnet
+        ├── onProgress({ index, done, total, group })
+        └── App.svelte: applyScrapeProgressForRun → groups[index-1] updated (O(1) selection sync)
 ```
 
 `batchId` is stable across every URL and rate-limit retry in one `scrapeBatch` call, then

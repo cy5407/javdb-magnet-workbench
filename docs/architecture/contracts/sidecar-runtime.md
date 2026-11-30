@@ -425,7 +425,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 - Returns: success with `result: {engine, url, code, title, magnet_count, magnets: [{handle_id, name, size, tags, date, magnet_redacted}]}`
   (`engine` is whatever `create_session` reported: `"curl_cffi"` or `"requests"`); or errors
   `bad_request` (handshake / `batch_id` / URL), `cloudflare_block` (scraper `error` contains `"403"`),
-  `network` (`fetch failed: <ExceptionType>` on exception, otherwise the scraper's `error` string, e.g. `HTTP 404`).
+  `network` (`fetch failed: <ExceptionType>` on exception, otherwise the scraper's `error` string, e.g. `HTTP 404`, or `HTTP 429 (Retry-After: <n>s)` capped at `MAX_FETCH_RETRY_AFTER_SECONDS = 60.0` when `retry_after` is present on 429/503).
 - Preconditions: `state.handshake_done` must be true.
 - Side effects: creates (and closes) an HTTP session, performs network I/O, may add handles to
   `state.magnets` / `state.magnet_to_handle`, increments `state.fetch_seq`, and records
@@ -730,21 +730,22 @@ RD error codes (constants at [sidecar.py:802-811](../../../sidecar/sidecar.py#L8
 
 **Called by**: `run_daemon`.
 
-### `run_daemon(stdin: IO[str], stdout: IO[str], state: DaemonState | None = None) -> None` ([sidecar.py:1321](../../../sidecar/sidecar.py#L1321))
+### `run_daemon(stdin: IO[str], stdout: IO[str], state: DaemonState | None = None) -> None` ([sidecar.py:1357](../../../sidecar/sidecar.py#L1357))
 
-**Purpose**: Main JSON-lines read/dispatch/write loop.
+**Purpose**: Main JSON-lines read/dispatch/write loop with bounded concurrent worker pool for `fetch_javdb`.
 
 **Contract**:
 - Params: text input/output streams; optional injected state for tests.
 - Returns: `None` after the loop exits cleanly — either on stdin EOF or after acknowledging `shutdown`. The CLI entry maps this to exit code 0; there is no other terminal state.
+- Concurrency & causal ordering:
+  - Allocates a shared `state.javdb_pool = JavDBSessionPool(max_size=_MAX_SIDECAR_WORKERS)` (`_MAX_SIDECAR_WORKERS = 12`) when `state.javdb_pool is None`, reused by `cmd_fetch_javdb` (and invalidated on `set_cookies`, cookie change in `handshake`, `shutdown`, or EOF; HTTP 403 / exceptions also evict that individual session).
+  - Commands in `_CONCURRENT_COMMANDS` (`{"fetch_javdb"}`) are submitted to a `ThreadPoolExecutor(max_workers=_MAX_SIDECAR_WORKERS)` and emit JSONL replies under `emit_lock`. `state.lock` (`threading.RLock`) guards shared metadata / handle-table mutations inside `cmd_fetch_javdb`.
+  - All other commands (state-mutating / barrier commands such as `handshake`, `set_cookies`, `forget_magnets`, `ping`, `shutdown`, and invalid JSON lines) drain all in-flight futures (`_drain_in_flight()`) before executing synchronously so causal ordering is strictly preserved.
 - Side effects: reads stdin forever, writes stdout responses, mutates daemon state through handlers.
-  On any exit from the loop (EOF, `shutdown`, or a propagating error) a `finally` runs
-  `_close_rd_session(state)`. Rust normally ends the sidecar with `child.kill()`
-  (`sidecar_manager.rs`), which skips this; it matters when stdin closes because the parent
-  died without killing the child.
-- Errors: blank lines are skipped; invalid JSON (`invalid JSON line`) and non-object requests (`request must be a JSON object`) become `bad_request` envelopes with `request_id: null`; stream I/O errors may propagate.
+  On any exit from the loop (EOF, `shutdown`, or a propagating error) a `finally` drains in-flight workers, shuts down the executor, and runs `_close_rd_session(state)` + `_close_javdb_pool(state)`. Rust normally ends the sidecar with `child.kill()` (`sidecar_manager.rs`), which skips this; it matters when stdin closes because the parent died without killing the child.
+- Errors: blank lines are skipped; invalid JSON (`invalid JSON line`) and non-object requests (`request must be a JSON object`) drain in-flight work and become `bad_request` envelopes with `request_id: null`; worker `BrokenPipeError` sets `pipe_broken`; stream I/O errors may propagate.
 
-**Calls**: `DaemonState`, `json.loads`, `dispatch`, `_emit`, `_close_rd_session`.
+**Calls**: `DaemonState`, `JavDBSessionPool`, `ThreadPoolExecutor`, `json.loads`, `dispatch`, `_emit`, `_close_rd_session`, `_close_javdb_pool`.
 
 **Called by**: `main`.
 

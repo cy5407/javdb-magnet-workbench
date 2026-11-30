@@ -397,14 +397,14 @@ DevTools again, so a stray click must not be enough.
 - `groups` becomes `[...url placeholders (status "pending"), ...existing manual groups]` — URL slots must occupy the head because results are written by index.
 - Clears `sendPlanOpen`.
 - Mutates: `scrapeProgress`, `isScraping`, `scrapeAbort`, `scrapeRunId` (`++`, captured as `runId`).
-- Per-URL settle: callback runs `applyScrapeProgressForRun({groups, scrapeProgress}, ev, scrapeRunId, runId)`; events from a superseded run return the same snapshot and are ignored. On a change it writes `groups` / `scrapeProgress` and calls `rememberSelectableRows` for every group with a result (new rows default to checked).
+- Per-URL settle: callback runs `applyScrapeProgressForRun({groups, scrapeProgress}, ev, scrapeRunId, runId)`; events from a superseded run return the same snapshot and are ignored. On a change it writes `groups` / `scrapeProgress` and calls `rememberSelectableRows(ev.group.result.magnets)` for the newly settled group only (O(1) per progress event; new rows default to checked).
 - `finally`: clears `isScraping` / `scrapeAbort` only if `scrapeRunId === runId`.
 
 **Calls**:
-- `parseUrlBatch(urlBatch)` → `string[]` ([lib/scraper.ts:145](../../../app/src/lib/scraper.ts#L145))
+- `parseUrlBatch(urlBatch)` → `string[]` ([lib/scraper.ts:177](../../../app/src/lib/scraper.ts#L177))
 - `invoke('forget_magnets', { handleIds: staleIds })` (when any)
-- `scrapeBatch(urls, callback, { signal })` ([lib/scraper.ts:231](../../../app/src/lib/scraper.ts#L231)) — that lib internally invokes `fetch_javdb` per URL.
-- `applyScrapeProgressForRun` ([lib/scraper.ts:86](../../../app/src/lib/scraper.ts#L86)), `rememberSelectableRows`.
+- `scrapeBatch(urls, callback, { signal, concurrency: DEFAULT_CONCURRENT_SCRAPE_WORKERS, delayRange: CONCURRENT_DELAY_RANGE_MS, retryWaitRange: CONCURRENT_RETRY_WAIT_RANGE_MS })` ([lib/scraper.ts:436](../../../app/src/lib/scraper.ts#L436)) — runs the AIMD high-concurrency worker pool invoking `fetch_javdb` per URL.
+- `applyScrapeProgressForRun` ([lib/scraper.ts:112](../../../app/src/lib/scraper.ts#L112)), `rememberSelectableRows`.
 
 **Triggered by**: Markup button [2310](../../../app/src/App.svelte#L2310).
 

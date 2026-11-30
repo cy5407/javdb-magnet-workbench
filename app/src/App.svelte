@@ -5,6 +5,9 @@
   import { open as openExternal } from "@tauri-apps/plugin-shell";
   import {
     applyScrapeProgressForRun,
+    CONCURRENT_DELAY_RANGE_MS,
+    CONCURRENT_RETRY_WAIT_RANGE_MS,
+    DEFAULT_CONCURRENT_SCRAPE_WORKERS,
     parseMagnetBatch,
     parseUrlBatch,
     scrapeBatch,
@@ -401,12 +404,17 @@
           if (next !== current) {
             groups = next.groups;
             scrapeProgress = next.scrapeProgress;
-            for (const g of groups) {
-              if (g.result) rememberSelectableRows(g.result.magnets);
+            if (ev.group.result) {
+              rememberSelectableRows(ev.group.result.magnets);
             }
           }
         },
-        { signal: controller.signal },
+        {
+          signal: controller.signal,
+          concurrency: DEFAULT_CONCURRENT_SCRAPE_WORKERS,
+          delayRange: CONCURRENT_DELAY_RANGE_MS,
+          retryWaitRange: CONCURRENT_RETRY_WAIT_RANGE_MS,
+        },
       );
     } finally {
       if (scrapeRunId === runId) {
@@ -2296,7 +2304,7 @@
 
   <section hidden={activeTab !== "search"}>
     <h2>批次擷取</h2>
-    <p class="hint">貼上 JavDB 網址，每行一個。以 <code>#</code> 開頭或非 http(s) 的行會被忽略。</p>
+    <p class="hint">貼上 JavDB 網址，每行一個。以 <code>#</code> 開頭或非 <code>https://javdb.com</code> 的行會被自動忽略。</p>
 
     <textarea
       class="url-batch"

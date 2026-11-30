@@ -47,9 +47,9 @@ Imports observed (current state):
 
 - `app_logging.py` — stdlib only. Used by `realdebrid.py` (`get_logger`), `sidecar/sidecar.py` (`setup_logging`, imported inside `main`), and the retired GUI. Lazy `setup_logging()` (no I/O at import time).
 - `rd_outcome_log.py` — stdlib only (`json`, `logging`, `os`, `re`, `datetime`). Used only by `sidecar/sidecar.py`. No I/O until `configure()`.
-- `javdb_scraper.py` — `requests`, `curl_cffi.requests` (optional), `bs4.BeautifulSoup`, `re`, `logging`, `time`. No internal deps. **Zero `app_logging` / `realdebrid` / `tkinter` imports** — pure library; it only emits records on the stdlib logger `javdb_scraper` and leaves handlers to the caller.
+- `javdb_scraper.py` — `requests`, `curl_cffi.requests` (optional), stdlib (`html.parser`, `concurrent.futures`, `queue`, `re`, `secrets`, `threading`, `logging`, `time`). No `bs4` / `app_logging` / `realdebrid` / `tkinter` imports — pure library; it only emits records on the stdlib logger `javdb_scraper` and leaves handlers to the caller.
 - `realdebrid.py` — `requests`; imports `app_logging.get_logger`.
-- `sidecar/sidecar.py` — top level: `from javdb_scraper import create_session, fetch_magnets, parse_size_gb` (M9; was `javdb_magnet_gui` pre-M9) and `import rd_outcome_log`; lazy: `from app_logging import setup_logging` (in `main`), `from realdebrid import RealDebrid, RealDebridError` (in `_rd_client` / RD handlers), `import requests` (shared RD session).
+- `sidecar/sidecar.py` — top level: `from javdb_scraper import JavDBSessionPool, create_session, fetch_magnets, parse_size_gb` and `import rd_outcome_log`; lazy: `from app_logging import setup_logging` (in `main`), `from realdebrid import RealDebrid, RealDebridError` (in `_rd_client` / RD handlers), `import requests` (shared RD session).
 - `legacy/javdb_magnet_gui.py` — historical: imports `tkinter`, `requests`, `curl_cffi.requests` (optional), `bs4`, optional `sv_ttk`, `app_logging.{setup_logging,get_logger,app_dir,get_log_file}`, `realdebrid.{RealDebrid,RealDebridError}`, `legacy._legacy_env.load_env`. Not imported by any production module.
 
 ### 1.2 Entry points
@@ -265,7 +265,7 @@ RD send-outcome log: one JSONL observation per line in `rd_outcomes.jsonl`, for 
 - `_now_iso()` ([:138](../../../rd_outcome_log.py#L138)) — local time with milliseconds and UTC offset.
 - `_emit(payload)` ([:148](../../../rd_outcome_log.py#L148)) — no-op until configured; `json.dumps(ensure_ascii=False, separators=(",", ":"))`; drops the line (incrementing `_dropped_count`) on `_FORBIDDEN_RX` match; swallows write errors.
 - `_clean_status_trail(trail)` ([:168](../../../rd_outcome_log.py#L168)) — non-list → `[]`; drops non-string / empty items, collapses consecutive duplicates, stops at `MAX_STATUS_TRAIL`.
-- Test / diagnostic accessors: `reset_for_tests()`, `dropped_count()`, `get_log_path()`.
+- Test / diagnostic accessors: `reset_for_tests()`, `dropped_count()`.
 
 ---
 
@@ -588,13 +588,14 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 
 ### Module scope
 
-- `HAS_CURL_CFFI: bool` — set at import time after `try: from curl_cffi import requests as cffi_requests` (`cffi_requests = None` on `ImportError`). Falls back to vanilla `requests`.
+- `HAS_CURL_CFFI: bool` — set at import time after `try: from curl_cffi import requests as cffi_requests` (`cffi_requests = None` on `ImportError`). Vanilla `requests` is imported lazily inside `create_session()` only when `HAS_CURL_CFFI` is false.
+- `_RETRY_AFTER_STATUS_CODES = frozenset({429, 503})` — HTTP status codes for which `Retry-After` (delta seconds or RFC 7231 HTTP-date) is parsed and attached to the error dict as `retry_after`.
 - `_SIZE_GB_RX`, `_SIZE_MB_RX`, `_FILE_COUNT_RX` — precompiled, bounded-quantifier regexes (`\d{1,12}(?:\.\d{1,12})?\s{0,4}GB|MB`, case-insensitive; `\d{1,9}\s{0,4}個文件`) so Sonar's super-linear-backtracking rule stays quiet.
 - `logger = logging.getLogger("javdb_scraper")` — no handlers attached here.
 - No other globals. No file paths.
 - **Note**: `sys.stdout.reconfigure(...)` is NOT in this file (it's in `sidecar/sidecar.py` as a daemon-boundary responsibility).
 
-### `create_session() -> tuple[Session, str]`  *([javdb_scraper.py:33](../../../javdb_scraper.py#L33))*
+### `create_session() -> tuple[Session, str]`  *([javdb_scraper.py:40](../../../javdb_scraper.py#L40))*
 
 **Purpose**: Build an HTTP session with browser-impersonating headers, plus a label identifying which engine is in use.
 
@@ -604,11 +605,11 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 - Side effects: none beyond the constructor calls.
 - Raises: none under normal operation.
 
-**Calls**: `cffi_requests.Session(impersonate="chrome124", headers=headers)` if `HAS_CURL_CFFI`; else `requests.Session()` + `headers.update(headers)` with an added Chrome 124 `User-Agent`.
+**Calls**: `cffi_requests.Session(impersonate="chrome124", headers=headers)` if `HAS_CURL_CFFI`; else lazily imports `requests` and calls `requests.Session()` + `headers.update(headers)` with an added Chrome 124 `User-Agent`.
 
-**Called by**: [`sidecar.py::cmd_fetch_javdb`](../../../sidecar/sidecar.py).
+**Called by**: [`sidecar.py::cmd_fetch_javdb`](../../../sidecar/sidecar.py), `JavDBSessionPool`.
 
-### `parse_size_gb(size_str: str) -> float`  *([javdb_scraper.py:64](../../../javdb_scraper.py#L64))*
+### `parse_size_gb(size_str: str) -> float`  *([javdb_scraper.py:141](../../../javdb_scraper.py#L141))*
 
 **Purpose**: Parse `"5.67GB, 5個文件"` → `5.67`. Falls back through `MB / 1024`. Returns `0.0` on no-match.
 
@@ -616,25 +617,25 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 
 **Called by**: `sidecar/sidecar.py::_record_group_meta` (size rank for the outcome log); tests.
 
-### `parse_file_count(size_str: str) -> int`  *([javdb_scraper.py:75](../../../javdb_scraper.py#L75))*
+### `parse_file_count(size_str: str) -> int`  *([javdb_scraper.py:152](../../../javdb_scraper.py#L152))*
 
 **Purpose**: Parse `"5.67GB, 5個文件"` → `5`. Returns sentinel `999` on no-match (used as "many files; deprioritize").
 
 **Contract**: pure regex parse. Behavioral spec in `tests/test_core_logic.py::ParseFileCount` (4 cases). Not called by the sidecar.
 
-### `fetch_magnets(url: str, session, cookies: dict) -> dict`  *([javdb_scraper.py:83](../../../javdb_scraper.py#L83))*
+### `fetch_magnets(url: str, session, cookies: dict) -> dict`  *([javdb_scraper.py:532](../../../javdb_scraper.py#L532))*
 
 **Purpose**: Fetch a JavDB video page and parse the magnet panel + title + JAV code.
 
 **Contract**:
 - Params: `url`, `session` (returned by `create_session`), `cookies` dict.
-- Returns: `{"url", "code", "title", "magnets": [...], "error": ""}`. `magnets` items each have `name / size / tags / date / magnet`. A non-200 status returns `{"url", "error": "HTTP <code>", "code": "", "title": "", "magnets": []}` instead of raising (the sidecar maps an error containing `403` to `cloudflare_block`, anything else to `network`). Missing title → `"未知"`.
+- Returns: `{"url", "code", "title", "magnets": [...], "error": ""}`. `magnets` items each have `name / size / tags / date / magnet`. A non-200 status returns `{"url", "error": "HTTP <code>", "code": "", "title": "", "magnets": []}` instead of raising (plus optional `"retry_after": float` seconds when status is `429`/`503` and a valid non-negative `Retry-After` numeric or HTTP-date header is present; the sidecar maps an error containing `403` to `cloudflare_block`, anything else to `network` with capped `(Retry-After: <n>s)` appended when present). Missing title → `"未知"`.
 - Side effects: **network** GET (`cookies=cookies`, timeout 30s, `allow_redirects=False`); no file I/O. Logging on `javdb_scraper`: success → `INFO "fetch <url> -> HTTP 200 code=<code> magnets=<n> (<s>s)"`; non-200 → `WARNING "fetch <url> -> HTTP <status> location=<Location header, max 200 chars> (<s>s)"`; exception from `session.get` → `WARNING "fetch <url> -> <ExceptionType> (<s>s)"` then re-raise. Never logs cookies, request headers, response body, or exception messages.
 - Raises: lets `requests`/`curl_cffi` exceptions propagate. The sidecar's `cmd_fetch_javdb` catches them in its own `try` and returns `network` / `fetch failed: <ExceptionType>`.
 
-**Calls**: `session.get`, `BeautifulSoup(html, "html.parser")`, soup `.find` / `.find_all` / `.select_one`.
+**Calls**: `session.get`, `_parse_retry_after_header`, `parse_javdb_html` (single-pass `_JavDBHTMLParser` over `html.parser` with linear-time comment/script/style-aware pre-slicing and EOF tag auto-closing; no `BeautifulSoup` dependency).
 
-**Called by**: [`sidecar.py::cmd_fetch_javdb`](../../../sidecar/sidecar.py).
+**Called by**: [`sidecar.py::cmd_fetch_javdb`](../../../sidecar/sidecar.py) (alongside `JavDBSessionPool` for thread-safe HTTP/2 keep-alive session reuse).
 
 **Selectors (data contract with JavDB HTML)**:
 - Title: first `h2` with class `title`, then its `.current-title` descendant.
@@ -702,12 +703,12 @@ sidecar/sidecar.py: __main__ → main(argv)
 
 ```
 cmd_fetch_javdb(state, req)
-  ├─ _validate_batch_id → _begin_scrape_meta_batch → _validate_javdb_url (https + *.javdb.com)
-  ├─ javdb_scraper.create_session()                [curl_cffi or requests]
-  ├─ javdb_scraper.fetch_magnets(url, session, state.cookies)
-  │    └─ session.get(url) → BeautifulSoup parse
-  ├─ _process_scraped_magnets → _intern_magnet / redact_magnet
-  ├─ _record_group_meta (javdb_scraper.parse_size_gb for size rank)
+  ├─ _validate_batch_id → _begin_scrape_meta_batch (under state.lock) → _validate_javdb_url (https + *.javdb.com)
+  ├─ state.javdb_pool.acquire() [or javdb_scraper.create_session() fallback] (evicts session on 403/exception)
+  ├─ javdb_scraper.fetch_magnets(url, session, cookies)
+  │    └─ session.get(url) → parse_javdb_html (streaming _JavDBHTMLParser)
+  ├─ _process_scraped_magnets → _intern_magnet / redact_magnet (under state.lock)
+  ├─ _record_group_meta (javdb_scraper.parse_size_gb for size rank, under state.lock)
   └─ envelope: {ok, request_id, result: {engine, url, code, title, magnet_count,
                  magnets:[{handle_id, name, size, tags, date, magnet_redacted}]}}
 ```

@@ -27,7 +27,7 @@
   ```
 
 ### 3.2 巢狀結構命令 (`fetch_javdb` 與 `rd_user`)
-- **`cmd_fetch_javdb`**（`sidecar/sidecar.py:598-607`）：
+- **`cmd_fetch_javdb`**（`sidecar/sidecar.py:631-640`）：
   ```python
   return _ok(req, {
       "result": {
@@ -41,7 +41,7 @@
   })
   ```
   `magnets_out` 陣列中每筆項目包含 `handle_id`, `name`, `size`, `tags`, `date`, `magnet_redacted`。
-- **`cmd_rd_user`**（`sidecar/sidecar.py:996-1003`）：
+- **`cmd_rd_user`**（`sidecar/sidecar.py:1033-1040`）：
   ```python
   return _ok(req, {
       "user": {
@@ -72,12 +72,12 @@
 
 ## 4.1 同一格式錯誤的兩種信封（PR #11）
 Token 格式不符（`_is_valid_rd_token` 失敗）時，兩個命令回傳不同的錯誤**形狀**：
-- `cmd_rd_user`（token override）把它放在 `error.code`，位於 `sidecar/sidecar.py:981-982`：
+- `cmd_rd_user`（token override）把它放在 `error.code`，位於 `sidecar/sidecar.py:1018-1019`：
   ```python
   if token_override and not _is_valid_rd_token(token_override):
       return _err(req, "rd_token_format_invalid", "rd_token_format_invalid")
   ```
-- `cmd_rd_set_token` 則是 `error.code = "bad_request"`、`error.message = "rd_token_format_invalid"`，位於 `sidecar/sidecar.py:1052-1053`：
+- `cmd_rd_set_token` 則是 `error.code = "bad_request"`、`error.message = "rd_token_format_invalid"`，位於 `sidecar/sidecar.py:1089-1090`：
   ```python
   if not _is_valid_rd_token(token):
       return _err(req, "bad_request", "rd_token_format_invalid")

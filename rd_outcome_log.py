@@ -131,10 +131,6 @@ def dropped_count() -> int:
     return _dropped_count
 
 
-def get_log_path() -> Optional[Path]:
-    return _log_path
-
-
 def _now_iso() -> str:
     """本地時間 + 毫秒 + 時區位移。
 

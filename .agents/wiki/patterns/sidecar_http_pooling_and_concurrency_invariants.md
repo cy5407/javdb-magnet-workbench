@@ -20,7 +20,7 @@
 ## 3. Verbatim Code Evidence
 
 ### 3.1 屬性注入與標頭同步
-- 位於 `sidecar/sidecar.py:930-934`：
+- 位於 `sidecar/sidecar.py:967-971`：
   ```python
   if session is not None and hasattr(client, "session"):
       client.session = session
@@ -30,7 +30,7 @@
   ```
 
 ### 3.2 多檔連結並行 Unrestrict（保序）
-- 位於 `realdebrid.py:539-544`：
+- 位於 `realdebrid.py:545-550`：
   ```python
   if len(links) == 1:
       return [_unrestrict_one(links[0])]
@@ -64,7 +64,7 @@
   ```
 
 ### 3.4 Svelte 5 $derived.by 表格過濾記憶化
-- 位於 `app/src/App.svelte:569-575`：
+- 位於 `app/src/App.svelte:577-583`：
   ```svelte
   let groupProcessedRowsMap = $derived.by(() => {
     const map = new Map<string, MagnetRow[]>();
@@ -76,7 +76,7 @@
   ```
 
 ### 3.5 連線復用與白名單測試驗證
-- 位於 `tests/test_sidecar_protocol.py:2047-2055`：
+- 位於 `tests/test_sidecar_protocol.py:2069-2077`：
   ```python
   def test_rd_client_sets_authorization_header_on_reused_session(self):
       state = sd.DaemonState()
@@ -90,7 +90,7 @@
   ```
 
 ### 3.6 共享 Session 的拆除（PR #11）
-- 位於 `sidecar/sidecar.py:1252-1262`：
+- 位於 `sidecar/sidecar.py:1298-1308`：
   ```python
   def _close_rd_session(state: DaemonState) -> None:
       session = getattr(state, "rd_session", None)
@@ -104,7 +104,7 @@
               pass
           state.rd_session = None
   ```
-- 呼叫點：`cmd_handshake`（token 變更時）、`cmd_rd_set_token`（清除 `null`／`""` 或 token 變更）、`cmd_shutdown`、`run_daemon` 的 `finally`。位於 `sidecar/sidecar.py:1055-1058`：
+- 呼叫點：`cmd_handshake`（token 變更時）、`cmd_rd_set_token`（清除 `null`／`""` 或 token 變更）、`cmd_shutdown`、`run_daemon` 的 `finally`。位於 `sidecar/sidecar.py:1092-1095`：
   ```python
   # Authorization header nor keep-alive sockets outlive the old credential.
   # _close_rd_session also runs on the clear paths above.

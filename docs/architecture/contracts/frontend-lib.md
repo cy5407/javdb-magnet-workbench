@@ -962,26 +962,26 @@ either class would nag the user about batches with nothing wrong with them.
 
 ### 3.5 `app/src/lib/scraper.ts`
 
-Batch driver for `fetch_javdb`. Sequential, paced, single-retry on rate-limit-flavored errors.
+Batch driver for `fetch_javdb`. Supports both sequential mode (`concurrency === 1`, default when omitted for unit-test stability) and AIMD high-concurrency anti-blocking mode (`concurrency > 1`; production `App.svelte` uses `DEFAULT_CONCURRENT_SCRAPE_WORKERS = 8` with `CONCURRENT_DELAY_RANGE_MS = [60, 180]` and `CONCURRENT_RETRY_WAIT_RANGE_MS = [2500, 5000]`).
 Imports `invoke`, `./errText` and types from `./types`.
 
-Module-level constants ([scraper.ts:15-25](app/src/lib/scraper.ts:15)):
-- `DELAY_MIN_MS = 3000`, `DELAY_MAX_MS = 6000` — between-request jitter range.
-- `RETRY_WAIT_MIN_MS = 10000`, `RETRY_WAIT_MAX_MS = 15000` — back-off range after a 429.
-- `RATE_LIMIT_PATTERNS` — case-insensitive regex array (`\b429\b`, `rate[\s-]?limit`,
-  `cloudflare`, `too many requests`).
+Module-level constants ([scraper.ts:18-45](app/src/lib/scraper.ts:18)):
+- `DELAY_MIN_MS = 3000`, `DELAY_MAX_MS = 6000` — sequential default between-request jitter range.
+- `RETRY_WAIT_MIN_MS = 10000`, `RETRY_WAIT_MAX_MS = 15000` — sequential default back-off range after a rate-limit error.
+- Exported production high-concurrency profile: `DEFAULT_CONCURRENT_SCRAPE_WORKERS = 8`, `CONCURRENT_DELAY_RANGE_MS = [60, 180]`, `CONCURRENT_RETRY_WAIT_RANGE_MS = [2500, 5000]`.
+- `MAX_RETRY_AFTER_MS = 60_000` — upper bound (ms) for server-supplied `Retry-After` delays extracted via `parseRetryAfterMs`.
+- `DEFAULT_CF_BLOCK_TRIP_THRESHOLD = 3`, `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE` — consecutive HTTP 403 Cloudflare block threshold and user-facing abort message when the circuit breaker trips (resets to 0 on any 200 OK).
+- `RATE_LIMIT_PATTERNS` — case-insensitive regex array (`\b429\b`, `\b503\b`, `rate[\s-]?limit`, `cloudflare`, `too many requests`, `service unavailable`) for retryable rate-limit / throttle errors.
+- `CLOUDFLARE_BLOCK_PATTERN` (`/\b403\b/i`, exported via `isCloudflareBlockError`) — matches non-retryable WAF / 403 block messages (e.g. `"JavDB returned 403 / challenge"`), triggering AIMD halving, shared sibling cooldown, and consecutive-403 circuit breaker accounting without blindly retrying the 403 URL.
+- `RETRY_AFTER_PATTERN` (exported via `parseRetryAfterMs`) — extracts `(Retry-After: <n>s)` seconds from sidecar error messages and clamps to `MAX_RETRY_AFTER_MS`.
 
 Module-level private values:
-- `jitterFraction()` ([scraper.ts:45-52](app/src/lib/scraper.ts:45)) — `[0, 1)` fraction from
-  `globalThis.crypto.getRandomValues(new Uint32Array(1)) / 2**32`. Not a security primitive; it
-  goes through Web Crypto only so Sonar S2245 does not flag `Math.random`.
-- `realSleep: SleepFn` ([scraper.ts:71](app/src/lib/scraper.ts:71)) — `setTimeout`-based.
-- `defaultFetcher` ([scraper.ts:115-116](app/src/lib/scraper.ts:115)) — wraps the `fetch_javdb`
-  invoke.
-- `nextScrapeBatchId` ([scraper.ts:123](app/src/lib/scraper.ts:123)) — process-local monotonic
-  counter. One id (`"scrape-<n>"`) is shared by every URL/retry in a `scrapeBatch` call; the next
-  call receives a fresh id so sidecar metadata ownership follows the currently visible web batch
-  rather than the lifetime of a deduped handle.
+- `jitterFraction()` — `[0, 1)` fraction from `globalThis.crypto.getRandomValues(new Uint32Array(1)) / 2**32`. Not a security primitive; goes through Web Crypto so Sonar S2245 does not flag `Math.random`.
+- `createRealSleep(signal?)` — abort-aware `setTimeout`-based `SleepFn` that clears the timer and resolves immediately when user `signal` aborts or the Cloudflare circuit breaker trips.
+- `CloudflareCircuitBreaker` — private consecutive-403 tracker shared by sequential and concurrent modes; trips once consecutive 403s reach `cfBlockTripThreshold` (default 3; 0 disables), waking all waiting/sleeping workers and settling unlaunched URLs with `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE`.
+- `AdaptiveConcurrencyGate` — private AIMD worker gate with epoch-coalesced throttle halving, shared global cooldown (using monotonic `performance.now()` by default, honoring server `Retry-After` as a lower bound `max(backoff, retryAfter)` up to 60s without letting tiny values undercut `retryWaitRange`, extending cooldown on larger same-wave `Retry-After`, and enforcing a fresh `retryWaitRange` cooldown when a late same-epoch throttle lands after an expired cooldown), jittered launch staggering from the first dispatch onward, slot-bounded waiter wakeup (`pendingWakeups`), circuit-breaker awareness, and `abortAllWaiters()`.
+- `defaultFetcher` — wraps `invoke<FetchResult>("fetch_javdb", { url, batchId })`.
+- `nextScrapeBatchId` — process-local monotonic counter (`"scrape-<n>"` shared by every URL/retry in one `scrapeBatch` call).
 
 ---
 
@@ -1051,29 +1051,30 @@ comment lines, keep lines matching `filterRe`, order-preserving dedupe via `Set`
 
 ---
 
-#### `parseUrlBatch(raw: string): string[]` *(scraper.ts:145)*
+#### `parseUrlBatch(raw: string): string[]` *(scraper.ts:233)*
 
-**Purpose**: Normalize a multi-line textarea into a deduped, trimmed list of HTTPS URLs.
+**Purpose**: Normalize a multi-line textarea into a deduped, trimmed list of HTTPS `javdb.com` (or `*.javdb.com`) URLs.
 
 **Contract**:
 - Params: `raw: string` — textarea contents (may contain `\r\n` or `\n`). Falsy → `[]`.
 - Returns: `string[]` — order-preserving dedupe; drops blank lines, `#`-prefixed comment lines,
-  and any line not starting with `https://` (case-insensitive).
+  non-HTTPS lines, unparseable URLs, and any host not equal to `javdb.com` or `*.javdb.com`
+  (case-insensitive, matching `sidecar.py::_is_javdb_host`).
 - Side effects: none.
 - Errors: none.
 - Async: no.
 
 **Calls**:
-- `parseBatchWithFilter(raw, /^https:\/\//i)`.
+- `parseBatchWithFilter(raw, isAllowedJavdbUrl)`.
 
 **Called by**:
-- `App.svelte` line 324 (`startScrape`) — search [App.svelte](app/src/App.svelte) for
+- `App.svelte` line 327 (`startScrape`) — search [App.svelte](app/src/App.svelte) for
   `parseUrlBatch`.
 - `scraper.test.ts`.
 
 ---
 
-#### `parseMagnetBatch(raw: string): string[]` *(scraper.ts:155)*
+#### `parseMagnetBatch(raw: string): string[]` *(scraper.ts:243)*
 
 **Purpose**: Normalize a "paste magnets directly" textarea into a deduped list of `magnet:` URIs.
 
@@ -1086,7 +1087,7 @@ comment lines, keep lines matching `filterRe`, order-preserving dedupe via `Set`
 - Async: no.
 
 **Calls**:
-- `parseBatchWithFilter(raw, /^magnet:/i)`.
+- `parseBatchWithFilter(raw, (line) => /^magnet:/i.test(line))`.
 
 **Called by**:
 - `App.svelte` line 433 (`registerPastedMagnets`) — search [App.svelte](app/src/App.svelte)
@@ -1108,8 +1109,8 @@ newer 擷取 or a clear) can never write into the current `groups`.
   - `activeRunId: number`, `eventRunId: number`.
 - Returns: the SAME `state` object (identity) when `activeRunId !== eventRunId`; otherwise a new
   snapshot whose `groups` is a copy with `groups[ev.index - 1] = ev.group` and
-  `scrapeProgress = { done: ev.index, total: ev.total }`. Callers compare identity to detect
-  "no change".
+  `scrapeProgress = { done: ev.done ?? ev.index, total: ev.total }`. Callers compare identity to
+  detect "no change".
 - Side effects: none (input arrays are not mutated).
 - Errors: none.
 - Async: no.

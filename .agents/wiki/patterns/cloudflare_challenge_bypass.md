@@ -8,7 +8,7 @@
 2. **過期或缺少 Cookie**：JavDB 需要合法的 Cloudflare Clear Clearance Cookie（`cf_clearance`）或登入 session cookie（`_jdb_session` 等）；若未帶 Cookie 或 Cookie 已失效，將收到 HTTP 403。
 
 ## 3. Evidence & Ground Truth Code
-- 位於 `javdb_scraper.py:33-51`：
+- 位於 `javdb_scraper.py:40-63`：
   ```python
   def create_session():
       headers = {
@@ -16,27 +16,41 @@
           "Accept-Language": "zh-TW,zh;q=0.9,ja;q=0.8,en-US;q=0.7,en;q=0.6",
           "Accept-Encoding": "gzip, deflate, br",
           "Connection": "keep-alive",
+          "Referer": "https://javdb.com/",
           "Upgrade-Insecure-Requests": "1",
+          "Sec-Ch-Ua": '"Chromium";v="124", "Google Chrome";v="124", "Not-A.Brand";v="99"',
+          "Sec-Ch-Ua-Mobile": "?0",
+          "Sec-Ch-Ua-Platform": '"Windows"',
           "Sec-Fetch-Dest": "document",
           "Sec-Fetch-Mode": "navigate",
-          "Sec-Fetch-Site": "none",
+          "Sec-Fetch-Site": "same-origin",
           "Sec-Fetch-User": "?1",
           "Cache-Control": "max-age=0",
       }
       if HAS_CURL_CFFI:
           return cffi_requests.Session(impersonate="chrome124", headers=headers), "curl_cffi"
+      import requests
       headers["User-Agent"] = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36"
       session = requests.Session()
       session.headers.update(headers)
       return session, "requests"
   ```
-- 位於 `sidecar/sidecar.py:581-586`（錯誤分類邏輯）：
+- 位於 `sidecar/sidecar.py:605-619`（錯誤分類與 Retry-After 透傳邏輯）：
   ```python
   error = result.get("error", "") or ""
   if error:
       if "403" in error:
           return _err(req, "cloudflare_block",
                       "JavDB returned 403 / challenge")
+      retry_after = result.get("retry_after")
+      if (
+          isinstance(retry_after, (int, float))
+          and not isinstance(retry_after, bool)
+          and math.isfinite(retry_after)
+          and retry_after >= 0
+      ):
+          capped = round(min(float(retry_after), MAX_FETCH_RETRY_AFTER_SECONDS), 2)
+          return _err(req, "network", f"{error} (Retry-After: {capped:g}s)")
       return _err(req, "network", error)
   ```
 - 位於 `sidecar/sidecar.py:149-169`（安全 Cookie 解析與 CWE-93 防護）：
