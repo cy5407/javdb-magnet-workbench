@@ -42,7 +42,6 @@ magnet:?xt=urn:btih:ABCDEF0123456789
 MAGNET:?xt=urn:btih:ABCDEF0123456789
 MAGNET:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01
 magnet:?xt=urn:btih:fedcba9876543210
-RD_API_TOKEN=.+|_jdb_session=|cf_clearance=|Authorization: Bearer|magnet:\?xt=urn:btih:[A-Fa-f0-9]{32,}"
 RD_API_TOKEN=<value>'
 RD_API_TOKEN=abc-123\n")
 RD_API_TOKEN={RD_API_TOKEN}\n"
@@ -54,7 +53,6 @@ _jdb_session=keep_me_alive"
 _jdb_session=keyring_only").expect("seed")
 _jdb_session=older_keyring_value")
 _jdb_session=xyz"
-_jdb_session=|cf_clearance=|Authorization: Bearer|magnet:\?xt=urn:btih:[A-Fa-f0-9]{32,}"
 cf_clearance=...   (Cloudflare 通行證)\n#\n# === 方法 A: 瀏覽器 DevTools Network 分頁 (推薦) ===\n#   1. 用瀏覽器 (Edge / Chrome / Firefox 都可) 登入 https://javdb.com\n#   2. 按 F12 開啟 DevTools\n#   3. 切換到「Network」(網路) 分頁\n#   4. 按 F5 重新整理頁面\n#   5. 點清單最上面那筆 request (網址通常是 javdb.com/)\n#   6. 右側找到「Request Headers」找到 \"Cookie:\" 那行\n#   7. 複製整行值 (不要包含 \"Cookie: \" 前綴), 貼到本檔最後一行\n#\n# === 方法 B: Application 分頁 (更直觀但要拼接) ===\n#   1. F12 → Application → Storage → Cookies → https://javdb.com\n#   2. 找出 _jdb_session 與 cf_clearance 兩個欄位的 Value\n#   3. 自行拼成: _jdb_session=...
 cf_clearance=...` line
 cf_clearance=brand_new",
@@ -71,7 +69,6 @@ cf_clearance=xyz  \n",
 cf_clearance=xyz")
 cf_clearance=xyz").is_ok())
 cf_clearance=xyz\nlocale=zh"
-cf_clearance=|Authorization: Bearer|magnet:\?xt=urn:btih:[A-Fa-f0-9]{32,}"
 remember_me_token='
 urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a
 magnet:?xt=urn:btih:0201592fDEADBEEF0201592fDEADBEEF02015920
@@ -148,21 +145,16 @@ magnet:?xt=urn:btih:...
 magnet:?xt=urn:btih:0201592f...
 magnet:?xt=urn:btih:00000000...
 bearer token
-magnet:?xt=urn:btih:0201592f9a...
 Bearer header
-magnet:?xt=urn:btih:c12fe1c0...
 Bearer token
 MAGNET:?XT=URN:BTIH:...
 bearer header
 Bearer token68
-magnet:?xt=urn:btih:a8736d7a...
-magnet:?xt=urn:btih:7b1d1d93...
 Bearer LEAKABLE
 Bearer tok-xyz
 magnet:?xt=urn:btih:01234567...
 magnet:?xt=urn:btih:ABCDEF01...
 Bearer floor
-Bearer pattern
 magnet:?xt=urn:btih:web
 magnet:?xt=urn:btih:shared
 magnet:?xt=urn:btih:1

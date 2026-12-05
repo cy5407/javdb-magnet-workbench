@@ -223,7 +223,7 @@ Centralized logging setup with **lazy initialization** (M1 A-blocker fix: no mkd
 
 ## 3. `rd_outcome_log.py`
 
-RD send-outcome log: one JSONL observation per line in `rd_outcomes.jsonl`, for offline hit-rate analysis (`scripts/rd_log_report.py`). Spec: [`docs/specs/2026-08-01-rd-outcome-log.md`](../../specs/2026-08-01-rd-outcome-log.md). Design rule: **record observations, never verdicts** — no `rd_class` / `tier` / `is_hd`; the heuristic's single source of truth stays in `app/src/lib/rdPriority.ts`. Every write path swallows its own failures: the log must never fail a send.
+RD send-outcome log: one JSONL observation per line in `rd_outcomes.jsonl`, for offline hit-rate analysis (`scripts/rd_log_report.py`). Design rule: **record observations, never verdicts** — no `rd_class` / `tier` / `is_hd`; the heuristic's single source of truth stays in `app/src/lib/rdPriority.ts`. Every write path swallows its own failures: the log must never fail a send.
 
 ### Module-level
 

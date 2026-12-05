@@ -3,8 +3,6 @@
 > Source file documented:
 > - [`spikes/pyinstaller_sidecar/build_sidecar.py`](../../../spikes/pyinstaller_sidecar/build_sidecar.py)
 >
-> Intent context comes from [`spikes/pyinstaller_sidecar/NOTES.md`](../../../spikes/pyinstaller_sidecar/NOTES.md) — that document is not duplicated here.
->
 > ⚠️ **Not the live protocol contract.** This file documents only the build pipeline. The live JSONL daemon protocol that the Tauri Rust backend speaks to `sidecar.exe` is owned by [`sidecar-runtime.md`](sidecar-runtime.md) — use that when changing runtime behavior.
 
 ---

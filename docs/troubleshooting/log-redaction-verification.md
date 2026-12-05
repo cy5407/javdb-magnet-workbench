@@ -9,7 +9,7 @@ M5 安全合約之一：**完整 magnet 文字（含 BTIH hash）絕不得進 lo
 ## 掃描範圍：整個 logs 目錄，不只 debug.log
 
 2026-08-01 起 log 目錄多了第二個檔案 `rd_outcomes.jsonl`（RD 送出成效日誌，
-見 [`docs/specs/2026-08-01-rd-outcome-log.md`](../specs/2026-08-01-rd-outcome-log.md)）。
+實作契約見 [`python-legacy.md`](../architecture/contracts/python-legacy.md)）。
 下列指令的路徑因此**從 `debug.log*` 擴大為 `logs\*`** —— 只掃 `debug.log` 會漏掉它。
 
 該日誌在設計上就不得寫出 `magnet:?xt` / `urn:btih`：關聯鍵用裸 8 碼 hex

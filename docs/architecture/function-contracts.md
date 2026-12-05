@@ -82,8 +82,8 @@ Exploratory code from earlier milestones. Useful for understanding how decisions
 | Path | Status | Notes |
 |---|---|---|
 | `spikes/pyinstaller_sidecar/driver_rust/` | **Removed in M9 (Phase 8-C)** | Argv-style spike harness from the M3 era (`<exe> fetch-javdb <url>`). Incompatible with the live JSONL daemon protocol and could not smoke-test the M9 sidecar; deleted to stop misleading future debugging. The live protocol contract is in [`sidecar-runtime.md`](contracts/sidecar-runtime.md). |
-| `spikes/python_sidecar_protocol/` | **Retired in M9 (Phase 4)** | The original spike `sidecar.py` + `driver_rust/` were deleted; only `NOTES.md` remains as historical record (marked RETIRED). The live runtime is now `sidecar/sidecar.py`. |
-| `spikes/rust_fetch_javdb/`, `spikes/rquest_fetch_javdb/` | **Removed in M9 (Phase 2)** | Native Rust JavDB-fetch experiments that were closed as not-viable (reqwest TLS fingerprint blocked by Cloudflare; rquest Windows build chain issue). Both spike directories were deleted; design decisions remain documented in `docs/superpowers/specs/2026-05-10-tauri-rewrite-design.md`. |
+| `spikes/python_sidecar_protocol/` | **Removed** | Original spike `sidecar.py`, `driver_rust/`, and notes were removed after M9; the live runtime is `sidecar/sidecar.py`. |
+| `spikes/rust_fetch_javdb/`, `spikes/rquest_fetch_javdb/` | **Removed** | Native Rust JavDB-fetch experiments closed as not viable (reqwest TLS fingerprint blocked by Cloudflare; rquest Windows build chain issue). |
 
 **Rule for refactors**: when changing sidecar protocol behavior, update `sidecar/sidecar.py` + `sidecar-runtime.md` + the relevant Rust caller. Do NOT treat the spike driver as authoritative.
 
@@ -105,9 +105,9 @@ Tests assert behavior; they do not define it. Treat them as guardrails for the c
 | `build/`, `dist/`, `dist.7z`, `*.spec`, `__pycache__/`, `target/`, `node_modules/` | Generated artifacts / package caches. |
 | `release/`, `JavDBMagnet.spec` | Build output. |
 | `cookies.txt`, `pending_torrents.json`, `.env`, `magnet.txt`, `logs/` | Runtime user data, not source. |
-| `javdbmagnet.exe`, `sidecar.exe` (repo root), `architecture.json` / `lifecycle.json` / `workflow.json` | Committed release binaries and archify diagram specs (the rendered `.html` is gitignored and generated locally). |
+| `javdbmagnet.exe`, `sidecar.exe` (repo root) | Committed release binaries. |
 | `vendor/wayland-scanner-0.31.10/` | Patched third-party crate wired in via `[patch.crates-io]` in `app/src-tauri/Cargo.toml`; not project logic. |
-| `.agent-hooks/`, `.agents/`, `.claude/` | Agent tooling (hooks, skills, wiki), not product code. |
+| `.agent-hooks/`, `.agents/`, `.claude/` | Local-only agent tooling (gitignored; hooks, skills, wiki), not product code. |
 
 ### Why split this way
 

@@ -42,11 +42,10 @@ release/
 Thumbs.db
 .DS_Store
 
-# Claude Code workspace（僅提交可攜的專案規則與技能）
-.claude/*
-!.claude/settings.json
-!.claude/skills/
-!.claude/skills/**
+# 本機 AI agent 設定、規則、技能與 hooks（保留於本機，不推送到 GitHub）
+.agent-hooks/
+.agents/
+.claude/
 
 # Archify 本機編譯引擎
 .archify-engine/

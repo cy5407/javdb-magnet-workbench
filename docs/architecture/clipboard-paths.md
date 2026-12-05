@@ -82,5 +82,5 @@ Rust 端接線：`app/src-tauri/Cargo.toml` 相依 `tauri-plugin-clipboard-manag
   - `copy_magnets_bulk`：`resolved_magnets_from_response`（保留 sidecar 錯誤碼、空白／格式錯誤項目計入 `unknown`，[commands.rs:1494](../../app/src-tauri/src/commands.rs#L1494)、[commands.rs:1508](../../app/src-tauri/src/commands.rs#L1508)）。
   - `copy_rd_links_bulk`：`prepare_rd_links_clipboard`（空陣列／純空白略過、trim + `\n` join + 計數，[commands.rs:1684](../../app/src-tauri/src/commands.rs#L1684)）。
   實際呼叫 `app.clipboard().write_text()` 的邊界仍靠手動／實機驗證。
-- 前端：`App.test.ts` 以 mock `invoke` 提供 `copy_rd_links_bulk`，並斷言 `retryAllPending` 以本輪完成的 links 呼叫它；`rdSender.test.ts` 覆蓋 `collectDownloadLinksFromRow`（決定要複製哪些連結）。`copy_magnet`／`copy_magnets_bulk` 的前端呼叫沒有測試。手動 smoke 在 `docs/sessions/m6a-release-smoke.md` 步驟 6。
+- 前端：`App.test.ts` 以 mock `invoke` 提供 `copy_rd_links_bulk`，並斷言 `retryAllPending` 以本輪完成的 links 呼叫它；`rdSender.test.ts` 覆蓋 `collectDownloadLinksFromRow`（決定要複製哪些連結）。`copy_magnet`／`copy_magnets_bulk` 的前端呼叫目前仍靠實機手動驗證。
 - jsdom 環境下 `invoke` 可以 mock，但 `app.clipboard().write_text()` 的真實寫入需要實機驗證。Tauri 沒有 fake clipboard backend。
