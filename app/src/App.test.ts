@@ -1388,3 +1388,206 @@ describe("RD hit-priority narrowing and pre-send triage", () => {
     expect(screen.queryAllByText(/請先設定 RD Token/).some(isShown)).toBe(true);
   });
 });
+
+describe("derived selection, deduplication, filtering, and RD progress stats", () => {
+  it("dedupes shared web+manual handles in sendButtonLabel, copySelected, and per-group counts", async () => {
+    handlers.fetch_javdb = () => ({
+      engine: "test",
+      url: "https://javdb.com/v/DUP01",
+      code: "DUP-01",
+      title: "dup title",
+      magnet_count: 2,
+      magnets: [
+        {
+          handle_id: "h-web",
+          name: "DUP-01-1080p.mp4",
+          size: "4.0GB, 1個文件",
+          tags: ["高清"],
+          date: "2026-02-01",
+          magnet_redacted: "magnet:?xt=urn:btih:web…",
+        },
+        {
+          handle_id: "h-shared",
+          name: "DUP-01-sd.mp4",
+          size: "1.5GB, 1個文件",
+          tags: ["中文字幕"],
+          date: "2026-01-15",
+          magnet_redacted: "magnet:?xt=urn:btih:shared…",
+        },
+      ],
+    });
+    handlers.register_magnets = () => ({
+      registered: [
+        {
+          handle_id: "h-shared",
+          magnet_redacted: "magnet:?xt=urn:btih:shared…",
+          name: "DUP-01-pasted",
+          deduped: true,
+        },
+      ],
+      invalid: [] as string[],
+    });
+    handlers.copy_magnets_bulk = () => ({ copied: 1, unknown: 1 });
+
+    await mountApp();
+    const urlBox = screen.getByPlaceholderText(/javdb\.com\/v\//) as HTMLTextAreaElement;
+    await fireEvent.input(urlBox, { target: { value: "https://javdb.com/v/DUP01\n" } });
+    await fireEvent.click(screen.getByRole("button", { name: "開始擷取" }));
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("fetch_javdb", {
+        url: "https://javdb.com/v/DUP01",
+        batchId: expect.any(String),
+      });
+    });
+
+    await pasteOneMagnet();
+
+    // Search tab status bar counts web handles only: 2 / 2
+    expect(isShown(screen.getByText("磁力：2 / 2"))).toBe(true);
+
+    // RD tab sendButtonLabel reports merged duplicate count across web + manual
+    await clickTab(RD_TAB);
+    expect(
+      isShown(within(rdPanel()).getByRole("button", { name: /送出已勾選 2 筆到 RD（網頁 2＋手貼 1，重複 1 已合併）/ })),
+    ).toBe(true);
+
+    // Select tab copySelected sends deduped uniqueSelectableRows and surfaces unknown count
+    await clickTab(SELECT_TAB);
+    expect(isShown(screen.getByText(/顯示 2 \/ 共 2 個磁力；\s*已勾 2/))).toBe(true);
+    await fireEvent.click(screen.getByRole("button", { name: "複製已勾選（2）" }));
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("copy_magnets_bulk", {
+        handleIds: ["h-web", "h-shared"],
+      });
+    });
+    expect(isShown(screen.getByText("已複製 1 個，另有 1 個過期"))).toBe(true);
+
+    // Filter hides SD web row while manual group remains unfiltered; webVisibleMagnets updates
+    await fireEvent.click(screen.getByLabelText("只顯示高清"));
+    expect(isShown(screen.getByText(/顯示 1 \/ 共 2 個磁力；\s*已勾 2/))).toBe(true);
+    await clickTab(SEARCH_TAB);
+    expect(isShown(screen.getByText("磁力：1 / 2"))).toBe(true);
+
+    // Reset filter and sort by size descending
+    await clickTab(SELECT_TAB);
+    await fireEvent.click(screen.getByRole("button", { name: "重置" }));
+    expect(isShown(screen.getByText(/顯示 2 \/ 共 2 個磁力；\s*已勾 2/))).toBe(true);
+    const sizeSortBtn = screen.getAllByRole("button", { name: /^大小/ })[0];
+    await fireEvent.click(sizeSortBtn);
+    expect(sizeSortBtn.textContent).toContain("▲");
+    await fireEvent.click(sizeSortBtn);
+    expect(sizeSortBtn.textContent).toContain("▼");
+  });
+
+  it("computes rdProgressStats across completed, in_pending, and error outcomes and copies links", async () => {
+    handlers.register_magnets = () => ({
+      registered: [
+        { handle_id: "h-ok", magnet_redacted: "m1", name: "OK-01", deduped: false },
+        { handle_id: "h-pend", magnet_redacted: "m2", name: "PEND-02", deduped: false },
+        { handle_id: "h-err", magnet_redacted: "m3", name: "ERR-03", deduped: false },
+      ],
+      invalid: [] as string[],
+    });
+    handlers.rd_send_magnet = (args) => {
+      const id = args?.handleId as string;
+      if (id === "h-ok") {
+        return {
+          status: "completed",
+          torrent_id: "t-ok",
+          name: "OK-01",
+          links: [
+            { original: "m1", download: "https://rd.example/a", filename: "a.mp4", filesize: 100, streamable: 0 },
+            { original: "m1", download: "https://rd.example/b", filename: "b.mp4", filesize: 200, streamable: 0 },
+          ],
+        } satisfies RdSendOutcome;
+      }
+      if (id === "h-pend") {
+        return {
+          status: "pending",
+          torrent_id: "t-pend",
+          name: "PEND-02",
+          rd_status: "downloading",
+          progress: 50,
+        } satisfies RdSendOutcome;
+      }
+      throw "rd_rate_limited";
+    };
+
+    await mountApp();
+    const magnetBox = screen.getByPlaceholderText(/magnet:\?xt=urn:btih:/) as HTMLTextAreaElement;
+    await fireEvent.input(magnetBox, {
+      target: { value: "magnet:?xt=urn:btih:1\nmagnet:?xt=urn:btih:2\nmagnet:?xt=urn:btih:3" },
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "加入結果清單" }));
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("register_magnets", expect.anything());
+    });
+
+    await clickTab(RD_TAB);
+    await fireEvent.click(within(rdPanel()).getByRole("button", { name: /送出已勾選/ }));
+
+    await waitFor(() => {
+      expect(isShown(screen.getByText("✓ 完成 1"))).toBe(true);
+    });
+    expect(isShown(screen.getByText("⏳ 待處理 1"))).toBe(true);
+    expect(isShown(screen.getByText("✗ 錯誤 1"))).toBe(true);
+    expect(isShown(screen.getByText("下載連結：2"))).toBe(true);
+    expect(isShown(screen.getByText("Real-Debrid 速率限制，請稍後再試"))).toBe(true);
+
+    await fireEvent.click(screen.getByRole("button", { name: "複製 2 條下載連結" }));
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("copy_rd_links_bulk", {
+        links: ["https://rd.example/a", "https://rd.example/b"],
+      });
+    });
+  });
+
+  it("validates, saves, and reverts settings in the settings editor", async () => {
+    let savedMinSize = 0;
+    handlers.read_settings = () =>
+      ({
+        version: 1,
+        ui: { theme: "light", scale: "auto" },
+        rd: { api_token: "", file_pick: "smart", min_size_mb: savedMinSize, cache_wait_seconds: 5 },
+      }) satisfies Settings;
+    handlers.write_settings = (args) => {
+      const s = args?.settings as Settings;
+      savedMinSize = s.rd.min_size_mb;
+      return null;
+    };
+    handlers.update_sidecar_settings = () => null;
+
+    await mountApp();
+    await clickTab(SETTINGS_TAB);
+
+    const appSettingsSection = heading(/應用程式設定/)!.closest("section")!;
+    await fireEvent.click(within(appSettingsSection).getByRole("button", { name: /展開/ }));
+
+    const minSizeInput = screen.getByLabelText(/最小檔案大小/) as HTMLInputElement;
+    const saveBtn = screen.getByRole("button", { name: "儲存設定" }) as HTMLButtonElement;
+
+    await fireEvent.input(minSizeInput, { target: { value: "-1" } });
+    expect(isShown(screen.getByText("不能為負"))).toBe(true);
+    expect(saveBtn.disabled).toBe(true);
+
+    await fireEvent.input(minSizeInput, { target: { value: "250" } });
+    expect(saveBtn.disabled).toBe(false);
+    await fireEvent.click(saveBtn);
+
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("write_settings", {
+        settings: expect.objectContaining({
+          rd: expect.objectContaining({ min_size_mb: 250, api_token: "" }),
+        }),
+      });
+    });
+    expect(tauriMocks.invoke).toHaveBeenCalledWith("update_sidecar_settings", expect.anything());
+    expect(isShown(screen.getByText("設定已儲存"))).toBe(true);
+
+    // Edit without saving and revert back to saved value
+    await fireEvent.input(minSizeInput, { target: { value: "999" } });
+    await fireEvent.click(screen.getByRole("button", { name: "還原" }));
+    expect(minSizeInput.value).toBe("250");
+    expect(isShown(screen.getByText("已還原為已儲存值"))).toBe(true);
+  });
+});

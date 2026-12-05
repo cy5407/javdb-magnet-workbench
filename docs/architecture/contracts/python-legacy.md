@@ -47,7 +47,7 @@ Imports observed (current state):
 
 - `app_logging.py` — stdlib only. Used by `realdebrid.py` (`get_logger`), `sidecar/sidecar.py` (`setup_logging`, imported inside `main`), and the retired GUI. Lazy `setup_logging()` (no I/O at import time).
 - `rd_outcome_log.py` — stdlib only (`json`, `logging`, `os`, `re`, `datetime`). Used only by `sidecar/sidecar.py`. No I/O until `configure()`.
-- `javdb_scraper.py` — `requests`, `curl_cffi.requests` (optional), stdlib (`html.parser`, `concurrent.futures`, `queue`, `re`, `secrets`, `threading`, `logging`, `time`). No `bs4` / `app_logging` / `realdebrid` / `tkinter` imports — pure library; it only emits records on the stdlib logger `javdb_scraper` and leaves handlers to the caller.
+- `javdb_scraper.py` — `requests`, `curl_cffi.requests` (optional), stdlib (`html.parser`, `datetime`, `email.utils`, `math`, `queue`, `re`, `threading`, `logging`, `time`). No `bs4` / `app_logging` / `realdebrid` / `tkinter` imports — pure library; it only emits records on the stdlib logger `javdb_scraper` and leaves handlers to the caller.
 - `realdebrid.py` — `requests`; imports `app_logging.get_logger`.
 - `sidecar/sidecar.py` — top level: `from javdb_scraper import JavDBSessionPool, create_session, fetch_magnets, parse_size_gb` and `import rd_outcome_log`; lazy: `from app_logging import setup_logging` (in `main`), `from realdebrid import RealDebrid, RealDebridError` (in `_rd_client` / RD handlers), `import requests` (shared RD session).
 - `legacy/javdb_magnet_gui.py` — historical: imports `tkinter`, `requests`, `curl_cffi.requests` (optional), `bs4`, optional `sv_ttk`, `app_logging.{setup_logging,get_logger,app_dir,get_log_file}`, `realdebrid.{RealDebrid,RealDebridError}`, `legacy._legacy_env.load_env`. Not imported by any production module.
@@ -66,7 +66,7 @@ Imports observed (current state):
 | `app_logging.py` | ✅ | `setup_logging()` is lazy. |
 | `rd_outcome_log.py` | ✅ | Outcome log for `cmd_rd_send_magnet` / `cmd_rd_check_pending`. |
 | `realdebrid.py` | ✅ | `RealDebrid` + `RealDebridError` used by `cmd_rd_*`. (`load_env` no longer lives here — see `legacy/_legacy_env.py`.) |
-| `javdb_scraper.py` | ✅ | Provides `create_session` + `fetch_magnets` for `cmd_fetch_javdb` and `parse_size_gb` for `_record_group_meta`; `parse_file_count` is bundled but only exercised by tests. |
+| `javdb_scraper.py` | ✅ | Provides `JavDBSessionPool`, `create_session`, and `fetch_magnets` for `cmd_fetch_javdb` and `parse_size_gb` for `_record_group_meta`; `parse_file_count` is bundled but only exercised by tests. |
 | `legacy/javdb_magnet_gui.py` | ❌ | M9 Phase 5-A removed the `--hidden-import` for it; PyInstaller no longer drags Tk/ttk/messagebox into the bundle (-3.02 MiB). |
 | `legacy/_legacy_env.py` | ❌ | Only imported by the retired GUI and `tests/test_legacy_env.py`. |
 
@@ -248,13 +248,13 @@ RD send-outcome log: one JSONL observation per line in `rd_outcomes.jsonl`, for 
 
 **Called by**: `sidecar/sidecar.py::main` with `log_file.parent` only when `debug.log` is file-backed, else `None`.
 
-### `log_send(*, outcome, elapsed_ms, btih8="", torrent_id="", rd_status="", status_trail=None, progress=0, files_selected=False, link_count=0, error_code=None, meta=None, cache_wait=None, file_pick="", min_size_mb=None) -> None`  *([rd_outcome_log.py:184](../../../rd_outcome_log.py#L184))*
+### `log_send(*, outcome, elapsed_ms, btih8="", torrent_id="", rd_status="", status_trail=None, progress=0, files_selected=False, link_count=0, error_code=None, meta=None, cache_wait=None, file_pick="", min_size_mb=None) -> None`  *([rd_outcome_log.py:180](../../../rd_outcome_log.py#L180))*
 
 **Purpose**: Append one `event:"send"` row: `v, ts, event, btih8, torrent_id, outcome, elapsed_ms, rd_status, status_trail, progress, files_selected, link_count, error_code`, then the fetch-time fields copied from `meta` by an explicit allowlist (`code, name, size, tags, date, source, group_seq, group_size, date_rank, size_rank` — internal keys like `_batch_id` never reach the log), then the confounders `cache_wait, file_pick, min_size_mb`. All parameters are keyword-only on purpose (a misspelled field must raise `TypeError`, not vanish into `**kwargs`).
 
 **Called by**: `sidecar/sidecar.py::cmd_rd_send_magnet` (completed / pending / error).
 
-### `log_check(*, outcome, elapsed_ms, torrent_id="", rd_status="", progress=0, link_count=0, error_code=None) -> None`  *([rd_outcome_log.py:246](../../../rd_outcome_log.py#L246))*
+### `log_check(*, outcome, elapsed_ms, torrent_id="", rd_status="", progress=0, link_count=0, error_code=None) -> None`  *([rd_outcome_log.py:242](../../../rd_outcome_log.py#L242))*
 
 **Purpose**: Append one `event:"check"` row (`v, ts, event, torrent_id, outcome, elapsed_ms, rd_status, progress, link_count, error_code`), joined to the send row by `torrent_id`.
 
@@ -262,9 +262,9 @@ RD send-outcome log: one JSONL observation per line in `rd_outcomes.jsonl`, for 
 
 ### Internal helpers
 
-- `_now_iso()` ([:138](../../../rd_outcome_log.py#L138)) — local time with milliseconds and UTC offset.
-- `_emit(payload)` ([:148](../../../rd_outcome_log.py#L148)) — no-op until configured; `json.dumps(ensure_ascii=False, separators=(",", ":"))`; drops the line (incrementing `_dropped_count`) on `_FORBIDDEN_RX` match; swallows write errors.
-- `_clean_status_trail(trail)` ([:168](../../../rd_outcome_log.py#L168)) — non-list → `[]`; drops non-string / empty items, collapses consecutive duplicates, stops at `MAX_STATUS_TRAIL`.
+- `_now_iso()` ([:134](../../../rd_outcome_log.py#L134)) — local time with milliseconds and UTC offset.
+- `_emit(payload)` ([:144](../../../rd_outcome_log.py#L144)) — no-op until configured; `json.dumps(ensure_ascii=False, separators=(",", ":"))`; drops the line (incrementing `_dropped_count`) on `_FORBIDDEN_RX` match; swallows write errors.
+- `_clean_status_trail(trail)` ([:164](../../../rd_outcome_log.py#L164)) — non-list → `[]`; drops non-string / empty items, collapses consecutive duplicates, stops at `MAX_STATUS_TRAIL`.
 - Test / diagnostic accessors: `reset_for_tests()`, `dropped_count()`.
 
 ---
@@ -286,15 +286,15 @@ Real-Debrid REST client. All HTTP calls go through `RealDebrid._request`.
 
 ---
 
-### `class RealDebridError(Exception)`  *([realdebrid.py:23](../../../realdebrid.py#L23))*
+### `class RealDebridError(Exception)`  *([realdebrid.py:26](../../../realdebrid.py#L26))*
 
 Tagged exception for all RD client failures (auth, permission, rate-limit, budget exhaustion, HTTP error, missing files, etc.).
 
 ---
 
-### `class RealDebrid`  *([realdebrid.py:27](../../../realdebrid.py#L27))*
+### `class RealDebrid`  *([realdebrid.py:30](../../../realdebrid.py#L30))*
 
-#### `__init__(self, token: str, min_size_mb: int = 500, deadline: float | None = None, session: requests.Session | None = None)`  *([realdebrid.py:28](../../../realdebrid.py#L28))*
+#### `__init__(self, token: str, min_size_mb: int = 500, deadline: float | None = None, session: requests.Session | None = None)`  *([realdebrid.py:31](../../../realdebrid.py#L31))*
 
 **Purpose**: Stash bearer token on a `requests.Session`; remember the smart-strategy size threshold and the optional request deadline.
 
@@ -313,7 +313,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `_request(self, method, path, _retry_count=0, deadline=None, **kwargs)`  *([realdebrid.py:55](../../../realdebrid.py#L55))*
+#### `_request(self, method, path, _retry_count=0, deadline=None, **kwargs)`  *([realdebrid.py:58](../../../realdebrid.py#L58))*
 
 **Purpose**: Single chokepoint for every RD HTTP call. Adds deadline-aware timeout（`min(30s, remaining budget)`，deadline 由 sidecar 以 `time.monotonic()` 設定並貫穿整個 command；未設定 deadline 時固定 30s）, 429 handling（單次 Retry-After 退避受 `MAX_RETRY_AFTER_SECONDS = 10` 與剩餘預算夾制）, status mapping, JSON decode, and debug logging with redaction.
 
@@ -343,19 +343,19 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `_retry_after_rate_limit(self, resp, method, path, retry_count, kwargs, deadline=None)`  *([realdebrid.py:118](../../../realdebrid.py#L118))*
+#### `_retry_after_rate_limit(self, resp, method, path, retry_count, kwargs, deadline=None)`  *([realdebrid.py:121](../../../realdebrid.py#L121))*
 
 **Purpose**: 429 back-off: after 3 retries raise `HTTP 429: 請求頻率過高，請稍後再試`; else wait `min(Retry-After, 10)` further capped by the remaining deadline (raise `HTTP 429: 請求超過時間預算` if none left), then re-enter `_request` with `retry_count + 1`.
 
 **Calls**: `_parse_retry_after`, `time.sleep`, `_request`.
 
-#### `_raise_for_status(resp)`  *([realdebrid.py:139](../../../realdebrid.py#L139), staticmethod)*
+#### `_raise_for_status(resp)`  *([realdebrid.py:142](../../../realdebrid.py#L142), staticmethod)*
 
 **Purpose**: Map non-2xx responses to the `RealDebridError` messages listed under `_request`.
 
 ---
 
-#### `_parse_retry_after(resp) -> float`  *([realdebrid.py:178](../../../realdebrid.py#L178), staticmethod)*
+#### `_parse_retry_after(resp) -> float`  *([realdebrid.py:181](../../../realdebrid.py#L181), staticmethod)*
 
 **Purpose**: Read `Retry-After` header; default 5.0s.
 
@@ -370,15 +370,15 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `close(self)`  *([realdebrid.py:47](../../../realdebrid.py#L47))*
+#### `close(self)`  *([realdebrid.py:50](../../../realdebrid.py#L50))*
 
 **Purpose**: Close the underlying `requests.Session` — unless it is shared (`_shared_session`), in which case the owner closes it.
 
-#### `user(self) -> dict`  *([realdebrid.py:51](../../../realdebrid.py#L51))*
+#### `user(self) -> dict`  *([realdebrid.py:54](../../../realdebrid.py#L54))*
 
 **Purpose**: Public method to retrieve account metadata via `GET /user`. Used by sidecar `cmd_rd_user`.
 
-#### `add_magnet(self, magnet: str) -> str`  *([realdebrid.py:189](../../../realdebrid.py#L189))*
+#### `add_magnet(self, magnet: str) -> str`  *([realdebrid.py:192](../../../realdebrid.py#L192))*
 
 **Purpose**: POST `/torrents/addMagnet` → return torrent id.
 
@@ -387,21 +387,21 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 - Returns: `str` torrent id.
 - Raises: `RealDebridError("RD API 回傳無效的 torrent id")` if response result is non-dict or `id` is missing/empty/non-string, or any `RealDebridError` from `_request`.
 
-**Called by**: [`process_magnet`](#process_magnetself-magnet-strategysmart-cache_wait15-progressnone-observernone---dict--realdebridpy310).
+**Called by**: [`process_magnet`](#process_magnetself-magnet-strategysmart-cache_wait15-progressnone-observernone---dict--realdebridpy311).
 
 ---
 
-#### `torrent_info(self, torrent_id: str) -> dict`  *([realdebrid.py:196](../../../realdebrid.py#L196))*
+#### `torrent_info(self, torrent_id: str) -> dict`  *([realdebrid.py:199](../../../realdebrid.py#L199))*
 
 **Purpose**: GET `/torrents/info/{id}`.
 
 **Contract**: Returns RD's status dict (`status`, `progress`, `files`, `links`, `filename`, …). Raises from `_request`.
 
-**Called by**: [`process_magnet`](#process_magnetself-magnet-strategysmart-cache_wait15-progressnone-observernone---dict--realdebridpy310), [`check_torrent`](#check_torrentself-torrent_id-strategysmart-magnet---dict--realdebridpy462).
+**Called by**: [`process_magnet`](#process_magnetself-magnet-strategysmart-cache_wait15-progressnone-observernone---dict--realdebridpy311), [`check_torrent`](#check_torrentself-torrent_id-strategysmart-magnet---dict--realdebridpy468).
 
 ---
 
-#### `select_files(self, torrent_id, file_ids="all")`  *([realdebrid.py:199](../../../realdebrid.py#L199))*
+#### `select_files(self, torrent_id, file_ids="all")`  *([realdebrid.py:202](../../../realdebrid.py#L202))*
 
 **Purpose**: POST `/torrents/selectFiles/{id}` with comma-joined ids (or literal `"all"`).
 
@@ -411,11 +411,11 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 - Side effects: network; mutates RD-side torrent state.
 - Raises: from `_request`.
 
-**Called by**: `_select_files_during_wait` (inside `process_magnet`), [`check_torrent`](#check_torrentself-torrent_id-strategysmart-magnet---dict--realdebridpy462).
+**Called by**: `_select_files_during_wait` (inside `process_magnet`), [`check_torrent`](#check_torrentself-torrent_id-strategysmart-magnet---dict--realdebridpy468).
 
 ---
 
-#### `delete_torrent(self, torrent_id)`  *([realdebrid.py:203](../../../realdebrid.py#L203))*
+#### `delete_torrent(self, torrent_id)`  *([realdebrid.py:206](../../../realdebrid.py#L206))*
 
 **Purpose**: DELETE `/torrents/delete/{id}`; swallows errors.
 
@@ -425,17 +425,17 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `unrestrict_link(self, link: str) -> dict`  *([realdebrid.py:209](../../../realdebrid.py#L209))*
+#### `unrestrict_link(self, link: str) -> dict`  *([realdebrid.py:212](../../../realdebrid.py#L212))*
 
 **Purpose**: POST `/unrestrict/link` — converts a hoster link into a direct download URL.
 
 **Contract**: Returns dict with `download`, `filename`, `filesize`, `streamable`. Raises from `_request`.
 
-**Called by**: [`_collect_links`](#_collect_linksself-info-dict---listdict--realdebridpy509).
+**Called by**: [`_collect_links`](#_collect_linksself-info-dict---listdict--realdebridpy515).
 
 ---
 
-#### `_extract_code(magnet: str) -> str | None`  *([realdebrid.py:213](../../../realdebrid.py#L213), staticmethod)*
+#### `_extract_code(magnet: str) -> str | None`  *([realdebrid.py:216](../../../realdebrid.py#L216), staticmethod)*
 
 **Purpose**: Pull JAV product code (e.g. `SNOS-192`, `IPZZ-851`) from the `dn=` parameter of a magnet URI.
 
@@ -450,11 +450,11 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 **Tested by**: `tests/test_core_logic.py` (`ExtractCode` cases). Behavioral contract: returns uppercase `ABCD-1234`; no match → `None`.
 
-**Called by**: `_pick_smart` (via [`pick_files`](#pick_filesself-files-strategysmart-magnet---listint--realdebridpy243)) for `smart` strategy.
+**Called by**: `_pick_smart` (via [`pick_files`](#pick_filesself-files-strategysmart-magnet---listint--realdebridpy244)) for `smart` strategy.
 
 ---
 
-#### `_filename_matches_code(filename, code) -> bool`  *([realdebrid.py:234](../../../realdebrid.py#L234), staticmethod)*
+#### `_filename_matches_code(filename, code) -> bool`  *([realdebrid.py:235](../../../realdebrid.py#L235), staticmethod)*
 
 **Purpose**: Tolerant containment check — case-insensitive, `_`/`-` interchangeable, separator-optional.
 
@@ -469,7 +469,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `pick_files(self, files, strategy="smart", magnet="") -> list[int]`  *([realdebrid.py:243](../../../realdebrid.py#L243))*
+#### `pick_files(self, files, strategy="smart", magnet="") -> list[int]`  *([realdebrid.py:244](../../../realdebrid.py#L244))*
 
 **Purpose**: Decide which files inside a torrent to download.
 
@@ -482,7 +482,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 - Side effects: logs at INFO/DEBUG/WARNING.
 - Raises: none.
 
-**Decision tree** (helpers: `_pick_video` :256, `_pick_largest` :261, `_pick_smart` :267 → `_smart_code_match` :283 / `_smart_size_filter` :300):
+**Decision tree** (helpers: `_pick_video` :257, `_pick_largest` :262, `_pick_smart` :268 → `_smart_code_match` :284 / `_smart_size_filter` :301):
 
 - **`all`** → every file id.
 - **`video`** → all files whose suffix ∈ `VIDEO_EXTS`. If none, fall back to single largest file.
@@ -497,11 +497,11 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 **Tested by**: `tests/test_core_logic.py` (`PickFilesSmart`, `PickFilesLargest`, `PickFilesAll`, `PickFilesVideo`, plus regression cases covering "番號 match + below threshold").
 
-**Called by**: `_select_files_during_wait` (inside `process_magnet`), [`check_torrent`](#check_torrentself-torrent_id-strategysmart-magnet---dict--realdebridpy462).
+**Called by**: `_select_files_during_wait` (inside `process_magnet`), [`check_torrent`](#check_torrentself-torrent_id-strategysmart-magnet---dict--realdebridpy468).
 
 ---
 
-#### `process_magnet(self, magnet, strategy="smart", cache_wait=15, progress=None, observer=None) -> dict`  *([realdebrid.py:310](../../../realdebrid.py#L310))*
+#### `process_magnet(self, magnet, strategy="smart", cache_wait=15, progress=None, observer=None) -> dict`  *([realdebrid.py:311](../../../realdebrid.py#L311))*
 
 **Purpose**: End-to-end flow: add magnet → poll until `waiting_files_selection` → call `pick_files`+`select_files` → poll until the `cache_wait` budget (wall clock, `time.time()`) is exhausted. If RD returns `downloaded`, collect unrestricted links. Otherwise, leave the torrent on RD and return `pending`.
 
@@ -528,14 +528,14 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 - Threading: blocking; called from worker threads in GUI.
 
 **Calls**:
-- internal: `_extract_magnet_hash` (:395), `add_magnet`, `torrent_info`, `_raise_if_terminal_failure` (:403 → `delete_torrent`), `_select_files_during_wait` (:420 → `pick_files`, `select_files`, `delete_torrent`, `_format_picked_names`), `_collect_links`, `_build_pending_result` (:440).
+- internal: `_extract_magnet_hash` (:401), `add_magnet`, `torrent_info`, `_raise_if_terminal_failure` (:409 → `delete_torrent`), `_select_files_during_wait` (:426 → `pick_files`, `select_files`, `delete_torrent`, `_format_picked_names`), `_collect_links`, `_build_pending_result` (:446).
 - external: `time.time`, `time.sleep`.
 
 **Called by**: `RDDialog.worker` (in retired GUI); sidecar's `cmd_rd_send_magnet` (passes `observer=trail.append`, no `progress`).
 
 ---
 
-#### `check_torrent(self, torrent_id, strategy="smart", magnet="") -> dict`  *([realdebrid.py:462](../../../realdebrid.py#L462))*
+#### `check_torrent(self, torrent_id, strategy="smart", magnet="") -> dict`  *([realdebrid.py:468](../../../realdebrid.py#L468))*
 
 **Purpose**: Re-poll a previously-pending torrent. If still `waiting_files_selection`, auto-pick & re-select.
 
@@ -566,7 +566,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `_collect_links(self, info: dict) -> list[dict]`  *([realdebrid.py:509](../../../realdebrid.py#L509))*
+#### `_collect_links(self, info: dict) -> list[dict]`  *([realdebrid.py:515](../../../realdebrid.py#L515))*
 
 **Purpose**: Unrestrict every link on a completed torrent and aggregate results (one row per file).
 
@@ -790,9 +790,9 @@ The retired GUI's "settings → save" flow (`SettingsDialog.save` → `write_env
 | `app_logging.py` | Sidecar `main` calls `setup_logging`; `realdebrid.py` uses `get_logger`. Log dir controlled via `JAVDB_LOG_DIR` (set by Rust at spawn). |
 | `rd_outcome_log.py` | Sidecar `main` calls `configure`; `cmd_rd_send_magnet` / `cmd_rd_check_pending` call `log_send` / `log_check`. |
 | `realdebrid.py` | Sidecar's `rd_*` commands call `RealDebrid.user` / `process_magnet` / `check_torrent` (which use `pick_files` internally). 401/403 mapping inherited; 429 retry is now capped (`MAX_RETRY_AFTER_SECONDS`, 3 retries) and every request is bounded by the sidecar's `time.monotonic()` deadline. |
-| `javdb_scraper.py` | `cmd_fetch_javdb` calls `create_session` + `fetch_magnets`; `_record_group_meta` uses `parse_size_gb`; `tests/test_core_logic.py` exercises `parse_size_gb` + `parse_file_count`. M9 Phase 5-A; replaced the import from `javdb_magnet_gui`. |
+| `javdb_scraper.py` | `cmd_fetch_javdb` uses `JavDBSessionPool` / `create_session` + `fetch_magnets`; `_record_group_meta` uses `parse_size_gb`; `tests/test_core_logic.py` exercises `parse_size_gb` + `parse_file_count`. M9 Phase 5-A; replaced the import from `javdb_magnet_gui`. |
 
-PyInstaller hidden-imports for the live sidecar build are exactly: `curl_cffi`, `curl_cffi.requests`, `javdb_scraper`, `realdebrid`, `app_logging`, `rd_outcome_log` (plus `--collect-all curl_cffi`). No `javdb_magnet_gui`, no `tkinter`.
+PyInstaller hidden-imports for the live sidecar build are exactly: `curl_cffi`, `curl_cffi.requests`, `javdb_scraper`, `realdebrid`, `app_logging`, `rd_outcome_log` (plus `--collect-all curl_cffi`, and `--exclude-module chardet`). No `javdb_magnet_gui`, no `tkinter`.
 
 ### Replaced by other layers (no longer Python-side)
 
@@ -800,7 +800,7 @@ PyInstaller hidden-imports for the live sidecar build are exactly: `curl_cffi`, 
 - **Pending-queue file** (was `load_pending`/`save_pending`/`add_pending`/`remove_pending`): Rust `pending.rs`.
 - **Cookies file read** (was `javdb_magnet_gui.load_cookies`): Rust `cookie_store.rs` + `commands.rs::get_cookies_status` / `save_cookies` / `clear_cookies` + sidecar `cmd_handshake` / `cmd_set_cookies` JSONL handoff.
 - **Filter/sort logic** (was `apply_filter`, `sort_column`): Svelte UI in `app/src/App.svelte` + `app/src/lib/magnetUtils.ts`.
-- **Clipboard** (was `copy_all_magnets`, `copy_all`, `copy_completed`): Tauri clipboard plugin via `App.svelte` handlers.
+- **Clipboard** (was `copy_all_magnets`, `copy_all`, `copy_completed`): Rust Tauri commands (`copy_magnet`, `copy_magnets_bulk`, `copy_rd_links_bulk`) via `tauri-plugin-clipboard-manager`, invoked by `App.svelte` handlers.
 - **All Tk dialogs** (`App`, `RDInputDialog`, `RDDialog`, `SettingsDialog`, `RetryDialog`): Svelte components in `App.svelte` + `lib/{rdSender,settingsValidation,magnetUtils}.ts`.
 - **DPI / font handling** (was `_enable_dpi_awareness`, `_setup_fonts`, etc.): Tauri WebView / OS-native.
 - **Tk theming** (was `sv_ttk`): Svelte CSS variables.

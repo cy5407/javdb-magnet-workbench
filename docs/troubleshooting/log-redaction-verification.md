@@ -61,7 +61,7 @@ Select-String -Path "$env:LOCALAPPDATA\JavDBMagnet\logs\*" `
 
 無命中且你確定有跑過送 RD → 表示 `<redacted>` 那行沒被執行，可能：
 
-- 你的 sidecar.exe 是舊版（B1 修復前 build），重 build 一次
+- 你的 sidecar.exe 是舊版（B1 修復前 build），重新 build 一次
 - sidecar 找不到可寫的 log 目錄而降級 console-only，`debug.log` 根本沒寫（`debug.log` 的 file handler 固定為 DEBUG 等級，不會因 log level 設定而漏掉這行）
 
 ```powershell
@@ -100,7 +100,7 @@ Select-String -Path $log -Pattern $cookiePatterns
 
 ## 萬一掃到東西
 
-1. **不要 panic、也不要把 log 貼到任何地方**（包括 issue / Discord / 群組）
+1. **先別慌、也不要把 log 貼到任何地方**（包括 issue / Discord / 群組）
 2. 把命中行的整段檔名與位置記下來
 3. `cd %LOCALAPPDATA%\JavDBMagnet\logs && del debug.log*`（先把現場清掉，避免持續累積）
 4. 開 issue 描述：
@@ -116,4 +116,4 @@ Select-String -Path $log -Pattern $cookiePatterns
 1. Claude Code 內：「Routines」開一個 Daily 工作（早上 8:00 之類），instructions 貼上上面那段「一鍵跑 4 條」指令 + 「若 [1][3][4] 任一有輸出立即回報，否則一句 ✓ 帶過」
 2. 純 Windows：用工作排程器（taskschd.msc）+ PowerShell script + Toast 通知
 
-固定值守可以最早抓到「我以後不小心引入 leak」這類迴歸。
+固定定期檢查可以最早抓到後續不小心引入的 leak 迴歸。

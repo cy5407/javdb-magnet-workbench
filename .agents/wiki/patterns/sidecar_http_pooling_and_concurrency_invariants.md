@@ -41,7 +41,7 @@
   ```
 
 ### 3.3 前端 Worker Pool 與預設序向門禁
-- 位於 `app/src/lib/rdSender.ts:211-228`：
+- 位於 `app/src/lib/rdSender.ts:212-229`：
   ```typescript
   const concurrency = Math.max(1, opts.concurrency ?? 1);
   if (concurrency <= 1) {
@@ -64,7 +64,7 @@
   ```
 
 ### 3.4 Svelte 5 $derived.by 表格過濾記憶化
-- 位於 `app/src/App.svelte:577-583`：
+- 位於 `app/src/App.svelte:574-580`：
   ```svelte
   let groupProcessedRowsMap = $derived.by(() => {
     const map = new Map<string, MagnetRow[]>();

@@ -12,8 +12,10 @@
 
 import json
 import sys
+import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
@@ -29,7 +31,6 @@ FULL_MAGNET = "magnet:?xt=urn:btih:0201592fDEADBEEF0201592fDEADBEEF02015920&dn=S
 
 class TempLogMixin:
     def setUp(self):
-        import tempfile
         self._tmp = tempfile.TemporaryDirectory()
         self.log_dir = Path(self._tmp.name)
         rd_outcome_log.reset_for_tests()
@@ -100,6 +101,20 @@ class WriteBasicsTest(TempLogMixin, unittest.TestCase):
         self.assertEqual(o["event"], "check")
         self.assertEqual(o["torrent_id"], "T1")
         self.assertEqual(o["link_count"], 2)
+
+    def test_configure_is_idempotent_and_reset_swallows_close_error(self):
+        first_path = rd_outcome_log._log_path
+        with tempfile.TemporaryDirectory() as other_dir:
+            second_path = rd_outcome_log.configure(Path(other_dir))
+            self.assertEqual(second_path, first_path)
+            self.assertEqual(list(Path(other_dir).iterdir()), [])
+
+        bad_handler = mock.MagicMock()
+        bad_handler.close.side_effect = OSError("close failed")
+        rd_outcome_log._logger.addHandler(bad_handler)
+        rd_outcome_log.reset_for_tests()
+        self.assertIsNone(rd_outcome_log._logger)
+        self.assertFalse(rd_outcome_log._configured)
 
 
 class RedactionTest(TempLogMixin, unittest.TestCase):

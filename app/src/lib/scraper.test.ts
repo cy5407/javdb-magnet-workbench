@@ -1097,4 +1097,161 @@ describe("scrapeBatch", () => {
     expect(out[urls.length - 1].status).toBe("pending");
     expect(out[urls.length - 1].error).toBeNull();
   });
+
+  it("isCloudflareBlockError returns false on empty input and parseRetryAfterMs rejects overflow", () => {
+    expect(isCloudflareBlockError("")).toBe(false);
+    expect(parseRetryAfterMs(`HTTP 429 (Retry-After: ${"9".repeat(400)}s)`)).toBeNull();
+  });
+
+  it("scrapeBatch with pre-aborted signal and real sleep exits immediately without fetching", async () => {
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const fetcher = vi.fn(async (url: string) => fakeResult(url));
+    const out = await scrapeBatch(
+      ["https://javdb.com/v/1", "https://javdb.com/v/2"],
+      () => {},
+      {
+        signal: ctrl.signal,
+        fetcher,
+        concurrency: 2,
+        delayRange: [5000, 5000],
+      },
+    );
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(out.every((g) => g.status === "pending")).toBe(true);
+  });
+
+  it("cfBlockTripThreshold = 0 disables circuit breaker across sustained 403 responses", async () => {
+    const fetcher = vi.fn(async () => {
+      throw new Error("JavDB returned 403 / challenge");
+    });
+    const urls = Array.from({ length: 4 }, (_, i) => `https://javdb.com/v/cf0-${i + 1}`);
+    const out = await scrapeBatch(urls, () => {}, {
+      sleep: noSleep,
+      fetcher,
+      delayRange: [0, 0],
+      retryWaitRange: [0, 0],
+      cfBlockTripThreshold: 0,
+    });
+    expect(fetcher).toHaveBeenCalledTimes(4);
+    expect(out.every((g) => g.status === "error" && g.error === "JavDB returned 403 / challenge")).toBe(true);
+  });
+
+  it("aborting while fetcher is rejecting in sequential mode keeps group pending", async () => {
+    const ctrl = new AbortController();
+    const fetcher = vi.fn(async () => {
+      ctrl.abort();
+      throw new Error("HTTP 500");
+    });
+    const out = await scrapeBatch(
+      ["https://javdb.com/v/1", "https://javdb.com/v/2"],
+      () => {},
+      {
+        sleep: noSleep,
+        fetcher,
+        signal: ctrl.signal,
+        delayRange: [0, 0],
+        retryWaitRange: [0, 0],
+      },
+    );
+    expect(fetcher).toHaveBeenCalledTimes(1);
+    expect(out.every((g) => g.status === "pending" && g.error === null)).toBe(true);
+  });
+
+  it("concurrent worker waking from 429 retry sleep stops with breaker message when siblings trip 403 breaker", async () => {
+    let clockMs = 1000;
+    let sleepCount = 0;
+    let retrySleepResolve: (() => void) | null = null;
+    const fakeSleep = vi.fn((ms: number) => {
+      sleepCount += 1;
+      if (sleepCount === 1) {
+        return new Promise<void>((resolve) => {
+          retrySleepResolve = () => {
+            clockMs += ms;
+            resolve();
+          };
+        });
+      }
+      clockMs += ms;
+      return Promise.resolve();
+    });
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith("/rate")) {
+        throw new Error("HTTP 429");
+      }
+      throw new Error("JavDB returned 403 / challenge");
+    });
+
+    const batchPromise = scrapeBatch(
+      [
+        "https://javdb.com/v/rate",
+        "https://javdb.com/v/cf1",
+        "https://javdb.com/v/cf2",
+        "https://javdb.com/v/cf3",
+      ],
+      () => {},
+      {
+        sleep: fakeSleep,
+        fetcher,
+        concurrency: 2,
+        maxRetries: 1,
+        delayRange: [0, 0],
+        retryWaitRange: [100, 100],
+        cfBlockTripThreshold: 3,
+        now: () => clockMs,
+      },
+    );
+
+    for (let t = 0; t < 40 && !retrySleepResolve; t++) {
+      await Promise.resolve();
+    }
+    expect(retrySleepResolve).not.toBeNull();
+    // Let sibling worker run /cf1, /cf2, /cf3 and trip the breaker while /rate is still sleeping.
+    for (let t = 0; t < 40; t++) {
+      await Promise.resolve();
+    }
+    retrySleepResolve!();
+
+    const out = await batchPromise;
+    expect(out[0].status).toBe("error");
+    expect(out[0].error).toBe(CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE);
+    // /rate must NOT have been retried after breaker tripped during sleep
+    expect(fetcher.mock.calls.filter(([u]) => u.endsWith("/rate"))).toHaveLength(1);
+  });
+
+  it("aborting while a concurrent worker waits for a slot exits cleanly with pending status", async () => {
+    const ctrl = new AbortController();
+    let releaseFirst!: () => void;
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith("/1")) {
+        await new Promise<void>((r) => {
+          releaseFirst = r;
+        });
+      }
+      return fakeResult(url);
+    });
+
+    const batchPromise = scrapeBatch(
+      ["https://javdb.com/v/1", "https://javdb.com/v/2", "https://javdb.com/v/3"],
+      () => {},
+      {
+        sleep: noSleep,
+        fetcher,
+        concurrency: 2,
+        delayRange: [0, 0],
+        retryWaitRange: [0, 0],
+        signal: ctrl.signal,
+      },
+    );
+
+    // Wait for /1 and /2 to enter fetcher; then /2 finishes and /3 enters acquire/wait
+    for (let t = 0; t < 30 && !releaseFirst; t++) {
+      await Promise.resolve();
+    }
+    ctrl.abort();
+    releaseFirst();
+    const out = await batchPromise;
+    expect(out[0].status).toBe("pending");
+    expect(out[2].status).toBe("pending");
+  });
 });

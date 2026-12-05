@@ -103,6 +103,9 @@ describe("validateScale", () => {
   it("empty rejected", () => {
     expect(validateScale("")).toMatch(/空/);
   });
+  it("rejects non-finite numeric strings (overflow to Infinity)", () => {
+    expect(validateScale("9".repeat(400))).toMatch(/auto|數字/);
+  });
   it("non-string rejected (defensive guard for malformed drafts)", () => {
     // Cast through unknown to mimic a malformed draft where scale is a
     // number rather than a string — the guard rejects it before parsing.

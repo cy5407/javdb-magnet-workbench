@@ -125,24 +125,18 @@ export function rdBadge(cls: RdRowClass): { text: string; title: string } | null
 }
 
 /**
- * Earliest-upload pick inside one already-classified bucket. `tieBreak` runs
- * ONLY when two rows share a date key, so a caller-supplied "bigger file
- * wins" comparator can never override the primary date ordering. The
- * replacement is strict (`< 0`), which keeps leftmost-on-tie — the same
- * semantics as magnetUtils' pickBy.
+ * Compare two rows by upload-date key (earliest first), breaking exact date ties
+ * with `tieBreak` (`< 0` means `cur` beats `best`, preserving leftmost-on-tie).
  */
-function earliestBy(rows: MagnetRow[], tieBreak: RdTieBreak): MagnetRow {
-  // Callers (pickRdCandidate) guarantee non-empty input; this guard ensures future
-  // refactors breaking that invariant fail immediately instead of returning undefined
-  // masquerading as MagnetRow. Public boundary empty-input behavior is pinned by
-  // pickRdCandidate([]) -> null in rdPriority.test.ts.
-  if (rows.length === 0) throw new Error("earliestBy: rows must not be empty");
-  return rows.reduce((acc, cur) => {
-    const accKey = rdDateKey(acc);
-    const curKey = rdDateKey(cur);
-    if (curKey !== accKey) return curKey < accKey ? cur : acc;
-    return tieBreak(cur, acc) < 0 ? cur : acc;
-  }, rows[0]);
+function isBetterEarliest(
+  cur: MagnetRow,
+  curDateKey: string,
+  best: MagnetRow,
+  bestDateKey: string,
+  tieBreak: RdTieBreak,
+): boolean {
+  if (curDateKey !== bestDateKey) return curDateKey < bestDateKey;
+  return tieBreak(cur, best) < 0;
 }
 
 /**
@@ -159,22 +153,61 @@ export function pickRdCandidate(
 ): RdCandidate | null {
   if (rows.length === 0) return null;
 
-  const prefixHd = rows.filter((r) => classifyRow(r) === "prefix_hd");
-  if (prefixHd.length > 0) {
-    return { row: earliestBy(prefixHd, tieBreak), tier: "prefix_hd" };
+  let bestPrefixHd: MagnetRow | null = null;
+  let bestPrefixHdKey = "";
+  let bestHd: MagnetRow | null = null;
+  let bestHdKey = "";
+  let bestPrefixed: MagnetRow | null = null;
+  let bestPrefixedKey = "";
+  let bestAny: MagnetRow | null = null;
+  let bestAnyKey = "";
+
+  for (const row of rows) {
+    const prefixed = hasCachePrefix(row);
+    // Once a tier-1 candidate exists, rows without a prefix can never win.
+    if (bestPrefixHd && !prefixed) continue;
+
+    const hd = isHdRow(row);
+    if (prefixed && hd) {
+      const key = rdDateKey(row);
+      if (!bestPrefixHd || isBetterEarliest(row, key, bestPrefixHd, bestPrefixHdKey, tieBreak)) {
+        bestPrefixHd = row;
+        bestPrefixHdKey = key;
+      }
+      continue;
+    }
+
+    if (bestPrefixHd) continue;
+
+    if (hd) {
+      const key = rdDateKey(row);
+      if (!bestHd || isBetterEarliest(row, key, bestHd, bestHdKey, tieBreak)) {
+        bestHd = row;
+        bestHdKey = key;
+      }
+      continue;
+    }
+
+    if (bestHd) continue;
+
+    const key = rdDateKey(row);
+    if (prefixed) {
+      if (!bestPrefixed || isBetterEarliest(row, key, bestPrefixed, bestPrefixedKey, tieBreak)) {
+        bestPrefixed = row;
+        bestPrefixedKey = key;
+      }
+    } else if (!bestPrefixed) {
+      if (!bestAny || isBetterEarliest(row, key, bestAny, bestAnyKey, tieBreak)) {
+        bestAny = row;
+        bestAnyKey = key;
+      }
+    }
   }
 
-  // prefixHd is empty here, so every HD row necessarily classifies as `hd`.
-  const hd = rows.filter((r) => isHdRow(r));
-  if (hd.length > 0) {
-    return { row: earliestBy(hd, tieBreak), tier: "hd_earliest" };
-  }
-
-  // Tier 3: the whole group is non-HD. Prefixed rows still carry the better
-  // cache odds, so they form the pool when present; otherwise everything is.
-  const prefixed = rows.filter((r) => hasCachePrefix(r));
+  if (bestPrefixHd) return { row: bestPrefixHd, tier: "prefix_hd" };
+  if (bestHd) return { row: bestHd, tier: "hd_earliest" };
   return {
-    row: earliestBy(prefixed.length > 0 ? prefixed : rows, tieBreak),
+    row: bestPrefixed ?? bestAny!,
     tier: "no_hd_fallback",
   };
 }

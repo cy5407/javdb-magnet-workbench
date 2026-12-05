@@ -3,7 +3,7 @@
 Reference for refactoring on `codex/function-contracts-analysis`. Every exported and non-exported function in
 the Svelte+TypeScript frontend library modules is documented with its contract and call trace.
 
-Last refreshed against HEAD `7c877a8` on 2026-10-16 (line numbers and `App.svelte` call sites
+Last refreshed against HEAD `7a66e1e` working tree on 2026-12-05 (line numbers and `App.svelte` call sites
 re-verified against that tree).
 
 The companion `App.svelte` (which consumes everything here) is documented separately by another
@@ -60,7 +60,7 @@ row classes), not only through `magnetUtils.ts`.
 |--------|-----------------|-------------------|
 | `magnetUtils.ts` | `parseSizeGb`, `parseFileCount`, `isManualGroup`, `matchesKeyword`, `isHd`, `filterRows`, `pickRdReadyRow`, `applyGroupPick`, `sortRows`, `processGroupRows`, `dedupeByHandleId` | — (`pickRdReadyRow` returns `RdCandidate`, which is re-imported from `rdPriority.ts`, not re-exported here) |
 | `rdPriority.ts` | `RD_CACHE_PREFIXES`, `hasCachePrefix`, `hasHdResolution`, `isHdRow`, `rdDateKey`, `classifyRow`, `rdBadge`, `pickRdCandidate`, `summarizeRdLikelihood` | `RdRowClass`, `RdPickTier`, `RdCandidate` |
-| `scraper.ts` | `isRateLimitError`, `randomDelayMs`, `parseUrlBatch`, `parseMagnetBatch`, `applyScrapeProgressForRun`, `scrapeBatch` | `JitterFn`, `SleepFn`, `ScrapeProgressEvent`, `ScrapeUiSnapshot`, `ScrapeOptions` |
+| `scraper.ts` | `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `MAX_RETRY_AFTER_MS`, `DEFAULT_CF_BLOCK_TRIP_THRESHOLD`, `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE`, `isRateLimitError`, `isCloudflareBlockError`, `parseRetryAfterMs`, `randomDelayMs`, `parseUrlBatch`, `parseMagnetBatch`, `applyScrapeProgressForRun`, `scrapeBatch` | `JitterFn`, `SleepFn`, `ScrapeProgressEvent`, `ScrapeUiSnapshot`, `ScrapeOptions` |
 | `rdSender.ts` | `collectDownloadLinksFromRow`, `sortCompletedRowsByCompletionTime`, `buildRdDisplayRows`, `formatCompletedAt`, `sendBatch`, `applyRetryEventToProgressRows`, `retryPending`, `rdErrorMessage` | `RdSendOptions`, `RdSendItem`, `RdSendBatchEvent`, `RdSendBatchOptions`, `RdRetryEvent`, `RdRetryOptions` |
 | `settingsValidation.ts` | `FILE_PICK_VALUES`, `THEME_VALUES`, `SCALE_PRESETS`, `MAX_MIN_SIZE_MB`, `validateMinSizeMb`, `validateCacheWaitSeconds`, `validateScale`, `validateFilePick`, `validateTheme`, `validateSettingsDraft` | `FilePickValue`, `ThemeValue` |
 | `errText.ts` | `errText` | — |
@@ -76,9 +76,9 @@ Only three `invoke` call sites live inside `lib/*`. Every other backend call ori
 
 | Command name | File:line | Payload | Return type | Wrapper function |
 |--------------|-----------|---------|-------------|------------------|
-| `fetch_javdb` | [scraper.ts:116](app/src/lib/scraper.ts:116) | `{ url: string, batchId: string }` | `FetchResult` | `defaultFetcher` (private) used by `scrapeBatch` (via `resolveScrapeOptions`) |
-| `rd_send_magnet` | [rdSender.ts:137](app/src/lib/rdSender.ts:137) | `{ handleId: string, options: RdSendOptions }` | `RdSendOutcome` | `defaultFetcher` (private) used by `sendBatch` |
-| `rd_check_pending` | [rdSender.ts:143](app/src/lib/rdSender.ts:143) | `{ torrentId: string, strategy?: string }` | `RdCheckOutcome` | `defaultCheckFetcher` (private) used by `retryPending` |
+| `fetch_javdb` | [scraper.ts:197](app/src/lib/scraper.ts:197) | `{ url: string, batchId: string }` | `FetchResult` | `defaultFetcher` (private) used by `scrapeBatch` (via `resolveScrapeOptions`) |
+| `rd_send_magnet` | [rdSender.ts:138](app/src/lib/rdSender.ts:138) | `{ handleId: string, options: RdSendOptions }` | `RdSendOutcome` | `defaultFetcher` (private) used by `sendBatch` |
+| `rd_check_pending` | [rdSender.ts:144](app/src/lib/rdSender.ts:144) | `{ torrentId: string, strategy?: string }` | `RdCheckOutcome` | `defaultCheckFetcher` (private) used by `retryPending` |
 
 Tauri maps the camelCase payload keys onto the Rust parameters `batch_id` / `handle_id` /
 `torrent_id` ([commands.rs:36](app/src-tauri/src/commands.rs:36),
@@ -96,15 +96,15 @@ through caller-supplied `onProgress` callbacks. (App.svelte does not import
 
 #### Other external APIs used in `lib/*`
 
-- `setTimeout` (via [scraper.ts:71](app/src/lib/scraper.ts:71) `realSleep`, and
+- `setTimeout` (via [scraper.ts:115-130](app/src/lib/scraper.ts:115) `createRealSleep`, and
   `setTimeout`/`clearTimeout` in [flashAction.ts:33-60](app/src/lib/flashAction.ts:33)).
-- `crypto.getRandomValues` (via [scraper.ts:45-52](app/src/lib/scraper.ts:45) `jitterFraction`,
+- `crypto.getRandomValues` (via [scraper.ts:89-96](app/src/lib/scraper.ts:89) `jitterFraction`,
   the default `rng` of `randomDelayMs`). `Math.random` is deliberately not used (Sonar S2245).
-- `Date.prototype.toISOString` (via [scraper.ts:257](app/src/lib/scraper.ts:257),
-  [rdSender.ts:188](app/src/lib/rdSender.ts:188) and the default `completedAt` at
-  [rdSender.ts:272](app/src/lib/rdSender.ts:272)); local-zone `Date` getters in
-  `formatCompletedAt` ([rdSender.ts:122-131](app/src/lib/rdSender.ts:122)).
-- `String.prototype.localeCompare` (via [magnetUtils.ts:186-191](app/src/lib/magnetUtils.ts:186)).
+- `Date.prototype.toISOString` (via [scraper.ts:623, 635, 657, 675](app/src/lib/scraper.ts:623),
+  [rdSender.ts:189](app/src/lib/rdSender.ts:189) and the default `completedAt` at
+  [rdSender.ts:273](app/src/lib/rdSender.ts:273)); local-zone `Date` getters in
+  `formatCompletedAt` ([rdSender.ts:123-132](app/src/lib/rdSender.ts:123)).
+- `String.prototype.localeCompare` (via [magnetUtils.ts:210-217](app/src/lib/magnetUtils.ts:210)).
 - `SvelteSet` from `svelte/reactivity` (via [flashAction.ts:11](app/src/lib/flashAction.ts:11)).
 - No `fetch`, no `crypto.subtle`, no `navigator.clipboard`, no `localStorage` in `lib/*`.
 
@@ -235,7 +235,7 @@ existing users see no behavior change until they pick it from the 每組只留 s
 - `hd_only: boolean`
 - `min_size_gb: number | null` — null OR 0 means no lower bound.
 - `max_size_gb: number | null` — null means no upper bound (0 is also treated as "no bound";
-  see [magnetUtils.ts:93](app/src/lib/magnetUtils.ts:93)).
+  see [magnetUtils.ts:96](app/src/lib/magnetUtils.ts:96)).
 - `group_pick: GroupPick`
 
 #### `defaultFilterState(): FilterState` *(types.ts:154-160)*
@@ -251,7 +251,7 @@ existing users see no behavior change until they pick it from the 每組只留 s
 **Calls**: none.
 
 **Called by**:
-- `App.svelte` line 112 (initial filter state) and line 700 (`resetFilter`) — search
+- `App.svelte` line 115 (initial filter state) and line 706 (`resetFilter`) — search
   [App.svelte](app/src/App.svelte) for `defaultFilterState`.
 - `magnetUtils.test.ts` (imported at line 16; spread into the `filterRows` / `processGroupRows`
   fixtures).
@@ -367,10 +367,10 @@ way — `rdPriority.ts` never imports back from here (§1.2).
 - `Number.parseFloat`.
 
 **Called by**:
-- `filterRows` — [magnetUtils.ts:91, 94](app/src/lib/magnetUtils.ts:91)
-- `applyGroupPick` — [magnetUtils.ts:144, 147, 155](app/src/lib/magnetUtils.ts:144)
-- `pickRdReadyRow` (injected tie-break) — [magnetUtils.ts:133](app/src/lib/magnetUtils.ts:133)
-- `sortRows` — [magnetUtils.ts:184](app/src/lib/magnetUtils.ts:184)
+- `filterRows` — [magnetUtils.ts:104](app/src/lib/magnetUtils.ts:104)
+- `applyGroupPick` — [magnetUtils.ts:166, 169, 174](app/src/lib/magnetUtils.ts:166)
+- `pickRdReadyRow` (injected tie-break) — [magnetUtils.ts:155](app/src/lib/magnetUtils.ts:155)
+- `sortRows` — [magnetUtils.ts:203](app/src/lib/magnetUtils.ts:203)
 - `magnetUtils.test.ts` (direct unit tests).
 
 ---
@@ -391,7 +391,7 @@ way — `rdPriority.ts` never imports back from here (§1.2).
 - `RegExp.prototype.exec` (`FILE_COUNT_RX`), `Number.parseInt(…, 10)`.
 
 **Called by**:
-- `applyGroupPick` (`fewest_files` branch) — [magnetUtils.ts:151-152](app/src/lib/magnetUtils.ts:151)
+- `applyGroupPick` (`fewest_files` branch) — [magnetUtils.ts:174](app/src/lib/magnetUtils.ts:174)
 - `magnetUtils.test.ts`.
 
 ---
@@ -412,15 +412,27 @@ way — `rdPriority.ts` never imports back from here (§1.2).
 - `String.prototype.startsWith`.
 
 **Called by**:
-- `processGroupRows` — [magnetUtils.ts:214](app/src/lib/magnetUtils.ts:214)
+- `processGroupRows` — [magnetUtils.ts:239](app/src/lib/magnetUtils.ts:239)
 - `App.svelte` — web/manual group partitioning in `startScrape`, `registerPastedMagnets`,
-  `selectRdCandidatesOnly`, the `webGroups` / `rdPickedHandles` deriveds and the ★ markup — search
+  `selectRdCandidatesOnly`, the `webGroups` / `manualGroups` / `rdPickedHandles` deriveds and the ★ markup — search
   [App.svelte](app/src/App.svelte) for `isManualGroup`.
 - `magnetUtils.test.ts`.
 
 ---
 
-#### `matchesKeyword(row: MagnetRow, keyword: string): boolean` *(magnetUtils.ts:55)*
+#### `matchesNormalizedKeyword(row: MagnetRow, needle: string): boolean` *(magnetUtils.ts:54)* — private
+
+**Purpose**: Case-insensitive substring check across `name`/`size`/`date`/`tags` given an
+already-lowercased, non-empty `needle`. Shared by `matchesKeyword` and `filterRows` so batch
+filtering lowers `filter.keyword` once outside the `.filter` callback.
+
+**Calls**: `String.prototype.toLowerCase`, `String.prototype.includes`.
+
+**Called by**: `matchesKeyword` ([magnetUtils.ts:67](app/src/lib/magnetUtils.ts:67)), `filterRows` ([magnetUtils.ts:101](app/src/lib/magnetUtils.ts:101)).
+
+---
+
+#### `matchesKeyword(row: MagnetRow, keyword: string): boolean` *(magnetUtils.ts:65)*
 
 **Purpose**: Case-insensitive substring search across `name`/`size`/`date`/`tags`.
 
@@ -434,15 +446,14 @@ way — `rdPriority.ts` never imports back from here (§1.2).
 - Async: no.
 
 **Calls**:
-- `String.prototype.toLowerCase`, `String.prototype.includes`.
+- `String.prototype.toLowerCase`, `matchesNormalizedKeyword`.
 
 **Called by**:
-- `filterRows` — [magnetUtils.ts:88](app/src/lib/magnetUtils.ts:88)
-- `magnetUtils.test.ts`.
+- `magnetUtils.test.ts` (`filterRows` calls `matchesNormalizedKeyword` directly).
 
 ---
 
-#### `isHd(row: MagnetRow): boolean` *(magnetUtils.ts:75)*
+#### `isHd(row: MagnetRow): boolean` *(magnetUtils.ts:78)*
 
 **Purpose**: True if the row is HD by **tag OR by filename** — the JavDB `"高清"` tag (or
 lowercase `"hd"`) **or** a resolution token (`2160p?` / `1080p?` / `4k` / `uhd`) in `row.name`.
@@ -467,14 +478,15 @@ lowercase `"hd"`) **or** a resolution token (`2160p?` / `1080p?` / `4k` / `uhd`)
   `hasHdResolution`.
 
 **Called by**:
-- `filterRows` (`hd_only` branch) — [magnetUtils.ts:89](app/src/lib/magnetUtils.ts:89)
+- `filterRows` (`hd_only` branch) — [magnetUtils.ts:102](app/src/lib/magnetUtils.ts:102)
 - `magnetUtils.test.ts`.
 
 ---
 
-#### `filterRows(rows: MagnetRow[], filter: FilterState): MagnetRow[]` *(magnetUtils.ts:83)*
+#### `filterRows(rows: MagnetRow[], filter: FilterState): MagnetRow[]` *(magnetUtils.ts:86)*
 
-**Purpose**: Apply non-grouping filters (keyword + hd_only + size range).
+**Purpose**: Apply non-grouping filters (keyword + hd_only + size range). Precomputes
+lowercased `needle` and parses `row.size` at most once per row when size bounds are active.
 
 **Contract**:
 - Params:
@@ -491,15 +503,15 @@ token in the name" (see the entry above) — so this filter now keeps untagged 1
 it used to drop. Deliberate; no other branch changed.
 
 **Calls**:
-- `matchesKeyword`, `isHd`, `parseSizeGb`, `Array.prototype.filter`.
+- `matchesNormalizedKeyword`, `isHd`, `parseSizeGb`, `Array.prototype.filter`.
 
 **Called by**:
-- `processGroupRows` — [magnetUtils.ts:217](app/src/lib/magnetUtils.ts:217)
+- `processGroupRows` — [magnetUtils.ts:242](app/src/lib/magnetUtils.ts:242)
 - `magnetUtils.test.ts`.
 
 ---
 
-#### `pickRdReadyRow(rows: MagnetRow[]): RdCandidate | null` *(magnetUtils.ts:132)*
+#### `pickRdReadyRow(rows: MagnetRow[]): RdCandidate | null` *(magnetUtils.ts:154)*
 
 **Purpose**: The group's best Real-Debrid-cache bet, with the tier that justified it. Thin
 binding of `rdPriority.pickRdCandidate` to this module's size parser.
@@ -523,35 +535,36 @@ that module stays a leaf — importing `parseSizeGb` from this file would close 
 (§1.2).
 
 **Calls**:
-- `pickRdCandidate` ([rdPriority.ts:156](app/src/lib/rdPriority.ts:156)), `parseSizeGb`.
+- `pickRdCandidate` ([rdPriority.ts:150](app/src/lib/rdPriority.ts:150)), `parseSizeGb`.
 
 **Called by**:
-- `applyGroupPick` (`rd_ready` branch) — [magnetUtils.ts:161](app/src/lib/magnetUtils.ts:161)
+- `applyGroupPick` (`rd_ready` branch) — [magnetUtils.ts:181](app/src/lib/magnetUtils.ts:181)
 - `App.svelte` `rdCandidates` derived (per-group ★ + 只勾選 RD 優先候選) — search
   [App.svelte](app/src/App.svelte) for `pickRdReadyRow`.
 - `magnetUtils.test.ts`.
 
 ---
 
-#### `pickBy(rows, isBetter): MagnetRow[]` *(magnetUtils.ts:116)* — private
+#### `pickByScore<S>(rows, scoreOf, isBetter): MagnetRow[]` *(magnetUtils.ts:128)* — private
 
-**Purpose**: Single-best pick via a comparator, shared by the three size-based `applyGroupPick`
-strategies.
+**Purpose**: Single-best pick via a pre-extracted score, shared by the three size-based `applyGroupPick`
+strategies so each row's score is computed once.
 
 **Contract**:
-- Params: `rows: MagnetRow[]`; `isBetter(cur, acc): boolean` — true when `cur` is strictly better.
-- Returns: `MagnetRow[]` — `[]` for empty input, else a one-element array. Strict comparison keeps
+- Params: `rows: MagnetRow[]` — callers (`applyGroupPick`) guarantee non-empty input (no internal
+  empty-array guard); `scoreOf(row): S`; `isBetter(cur, best): boolean` — true when `cur` is strictly better.
+- Returns: `MagnetRow[]` — a one-element array `[bestRow]`. Strict comparison keeps
   leftmost-on-tie (the original `>`/`<` reduce semantics).
 - Side effects: none. Errors: none. Async: no.
 
-**Calls**: `Array.prototype.reduce`.
+**Calls**: `scoreOf`, `isBetter`.
 
 **Called by**: `applyGroupPick` (`largest` / `smallest` / `fewest_files`) —
-[magnetUtils.ts:144, 147, 150](app/src/lib/magnetUtils.ts:144).
+[magnetUtils.ts:166, 169, 172](app/src/lib/magnetUtils.ts:166).
 
 ---
 
-#### `applyGroupPick(rows: MagnetRow[], pick: GroupPick): MagnetRow[]` *(magnetUtils.ts:136)*
+#### `applyGroupPick(rows: MagnetRow[], pick: GroupPick): MagnetRow[]` *(magnetUtils.ts:158)*
 
 **Purpose**: After per-row filtering, collapse a group down to a single representative based
 on the user's strategy.
@@ -577,15 +590,15 @@ on the user's strategy.
 - Async: no.
 
 **Calls**:
-- `Array.prototype.slice`, `pickBy`, `parseSizeGb`, `parseFileCount`, `pickRdReadyRow`.
+- `Array.prototype.slice`, `pickByScore`, `parseSizeGb`, `parseFileCount`, `pickRdReadyRow`.
 
 **Called by**:
-- `processGroupRows` — [magnetUtils.ts:218](app/src/lib/magnetUtils.ts:218)
+- `processGroupRows` — [magnetUtils.ts:243](app/src/lib/magnetUtils.ts:243)
 - `magnetUtils.test.ts`.
 
 ---
 
-#### `sortRows(rows, column, direction): MagnetRow[]` *(magnetUtils.ts:174)*
+#### `sortRows(rows, column, direction): MagnetRow[]` *(magnetUtils.ts:194)*
 
 **Purpose**: Sort by one of `size`/`tags`/`date`/`name`. Stable (WebView2 Array.sort is
 stable per ES2019).
@@ -595,7 +608,8 @@ stable per ES2019).
   - `rows: MagnetRow[]`.
   - `column: SortColumn | null` — null short-circuits to a cloned input (no sort).
   - `direction: SortDirection` — `"asc"` (1) or `"desc"` (-1).
-- Returns: `MagnetRow[]` — new array (input cloned via `.slice()` before sort).
+- Returns: `MagnetRow[]` — new array (`size` and `tags` precompute per-row keys via `.map(...)`
+  before `.sort(...)`, then unwrap `.map(e => e.row)`; `name`, `date`, and `null` clone via `.slice()`).
 - Side effects: none.
 - Errors: none.
 - Async: no.
@@ -604,16 +618,16 @@ stable per ES2019).
 removed (M9 Phase 3) — it was dead code that shared the name-compare branch and had no UI caller.
 
 **Calls**:
-- `Array.prototype.slice`, `Array.prototype.sort`, `parseSizeGb`,
+- `Array.prototype.map`, `Array.prototype.slice`, `Array.prototype.sort`, `parseSizeGb`,
   `String.prototype.localeCompare`, `Array.prototype.join`.
 
 **Called by**:
-- `processGroupRows` — [magnetUtils.ts:215, 219](app/src/lib/magnetUtils.ts:215)
+- `processGroupRows` — [magnetUtils.ts:240, 244](app/src/lib/magnetUtils.ts:240)
 - `magnetUtils.test.ts`.
 
 ---
 
-#### `processGroupRows(group, filter, sortColumn, sortDirection): MagnetRow[]` *(magnetUtils.ts:207)*
+#### `processGroupRows(group, filter, sortColumn, sortDirection): MagnetRow[]` *(magnetUtils.ts:232)*
 
 **Purpose**: Compose `filterRows → applyGroupPick → sortRows` for one `ScrapedGroup`.
 
@@ -637,13 +651,13 @@ manual rows: no narrowing happens there to justify one.
 - `filterRows`, `applyGroupPick`, `sortRows`, `isManualGroup`.
 
 **Called by**:
-- `App.svelte` lines 572 (`groupProcessedRowsMap` derived) and 578 (`processedRows` fallback) —
+- `App.svelte` lines 577 (`groupProcessedRowsMap` derived) and 583 (`processedRows` fallback) —
   search [App.svelte](app/src/App.svelte) for `processGroupRows`.
 - `magnetUtils.test.ts`.
 
 ---
 
-#### `dedupeByHandleId<T extends { handle_id: string }>(rows: T[]): T[]` *(magnetUtils.ts:232)*
+#### `dedupeByHandleId<T extends { handle_id: string }>(rows: T[]): T[]` *(magnetUtils.ts:257)*
 
 **Purpose**: Order-preserving dedupe by `handle_id`. Second-line defense before clipboard
 write / RD send.
@@ -660,8 +674,7 @@ write / RD send.
 - `new Set<string>()`, `Set.has`/`Set.add`.
 
 **Called by**:
-- `App.svelte` — `copySelected` (line 549), `buildSelectedSendItems` (line 991) and the
-  selection / visible-count deriveds (lines 668–793) — search [App.svelte](app/src/App.svelte) for
+- `App.svelte` — `uniqueSelectableRows` derived (line 799) — search [App.svelte](app/src/App.svelte) for
   `dedupeByHandleId`.
 - `magnetUtils.test.ts`.
 
@@ -734,7 +747,7 @@ Private type:
 
 **Called by**:
 - `classifyRow` — [rdPriority.ts:101](app/src/lib/rdPriority.ts:101)
-- `pickRdCandidate` (tier-3 pool) — [rdPriority.ts:175](app/src/lib/rdPriority.ts:175)
+- `pickRdCandidate` — [rdPriority.ts:166](app/src/lib/rdPriority.ts:166)
 - `rdPriority.test.ts`.
 
 ---
@@ -784,8 +797,8 @@ the per-group candidate pick and the filter can never disagree. The filename hal
 
 **Called by**:
 - `classifyRow` — [rdPriority.ts:102](app/src/lib/rdPriority.ts:102)
-- `pickRdCandidate` (tier-2 bucket) — [rdPriority.ts:168](app/src/lib/rdPriority.ts:168)
-- `magnetUtils.isHd` — [magnetUtils.ts:76](app/src/lib/magnetUtils.ts:76)
+- `pickRdCandidate` — [rdPriority.ts:170](app/src/lib/rdPriority.ts:170)
+- `magnetUtils.isHd` — [magnetUtils.ts:79](app/src/lib/magnetUtils.ts:79)
 - `rdPriority.test.ts`.
 
 ---
@@ -810,7 +823,7 @@ win "earliest upload" in every group. `rdPriority.test.ts` guards it explicitly.
 - `String.prototype.trim`.
 
 **Called by**:
-- `earliestBy` — [rdPriority.ts:141-142](app/src/lib/rdPriority.ts:141)
+- `pickRdCandidate` (single-pass tier scan) — [rdPriority.ts:172, 183, 193](app/src/lib/rdPriority.ts:172)
 - `rdPriority.test.ts`.
 
 ---
@@ -844,7 +857,6 @@ be a fake signal. `summarizeRdLikelihood` therefore files it under `unrated`, no
 - `hasCachePrefix`, `isHdRow`, `String.prototype.trim`.
 
 **Called by**:
-- `pickRdCandidate` (tier-1 bucket) — [rdPriority.ts:162](app/src/lib/rdPriority.ts:162)
 - `App.svelte` — `rowClassByHandle` derived + the per-row badge fallback in markup.
 - `rdPriority.test.ts`.
 
@@ -874,32 +886,24 @@ be a fake signal. `summarizeRdLikelihood` therefore files it under `unrated`, no
 
 ---
 
-#### `earliestBy(rows: MagnetRow[], tieBreak: RdTieBreak): MagnetRow` *(rdPriority.ts:134)* — private
+#### `isBetterEarliest(cur, curDateKey, best, bestDateKey, tieBreak): boolean` *(rdPriority.ts:131)* — private
 
-**Purpose**: Earliest-upload pick inside one already-classified bucket.
+**Purpose**: Compare two rows by upload-date key (earliest first), breaking exact date ties with `tieBreak`.
 
 **Contract**:
-- Params: `rows: MagnetRow[]` — must be NON-empty (callers guarantee it; an explicit guard
-  fails fast if a refactor ever breaks that invariant). `tieBreak: RdTieBreak`.
-- Returns: `MagnetRow` — smallest `rdDateKey`; `tieBreak` runs ONLY when two rows share a date
-  key, so a caller-supplied "bigger file wins" comparator can never override the primary date
-  ordering.
-- The replacement test is strict (`< 0`), which keeps leftmost-on-tie — the same semantics as
-  magnetUtils' `pickBy`.
-- Side effects: none.
-- Errors: throws `Error("earliestBy: rows must not be empty")` on an empty array (unreachable via
-  the exported API; `pickRdCandidate([])` returns `null` first).
-- Async: no.
+- Params: `cur: MagnetRow`, `curDateKey: string`, `best: MagnetRow`, `bestDateKey: string`, `tieBreak: RdTieBreak`.
+- Returns: `boolean` — `true` when `curDateKey < bestDateKey`, or on equal keys when `tieBreak(cur, best) < 0`.
+  Strict `< 0` keeps leftmost-on-tie — the same semantics as magnetUtils' `pickByScore`.
+- Side effects: none. Errors: none. Async: no.
 
-**Calls**:
-- `Array.prototype.reduce` (seeded with `rows[0]`), `rdDateKey`, the injected `tieBreak`.
+**Calls**: the injected `tieBreak`.
 
 **Called by**:
-- `pickRdCandidate` (all three tiers) — [rdPriority.ts:164, 170, 177](app/src/lib/rdPriority.ts:164).
+- `pickRdCandidate` (all tier buckets) — [rdPriority.ts:173, 184, 195, 200](app/src/lib/rdPriority.ts:173).
 
 ---
 
-#### `pickRdCandidate(rows: MagnetRow[], tieBreak?: RdTieBreak): RdCandidate | null` *(rdPriority.ts:156)*
+#### `pickRdCandidate(rows: MagnetRow[], tieBreak?: RdTieBreak): RdCandidate | null` *(rdPriority.ts:150)*
 
 **Purpose**: The group's single most-likely-cached row, plus the tier that justified it.
 
@@ -909,28 +913,27 @@ be a fake signal. `summarizeRdLikelihood` therefore files it under `unrated`, no
   - `tieBreak?: RdTieBreak` — defaults to `() => 0`, i.e. input order wins a same-date tie.
     `magnetUtils.pickRdReadyRow` injects "larger `parseSizeGb` first"; the parameter exists so
     this module never has to import `magnetUtils` (§1.2).
-- Returns: `RdCandidate | null`. Tiers are tried in order, first non-empty bucket wins:
-  1. `prefix_hd` — rows classifying as `prefix_hd` (re-upload site AND HD) → tier `"prefix_hd"`.
-  2. `hd_earliest` — any `isHdRow` row → tier `"hd_earliest"`. (Tier 1 was empty here, so every
-     HD row necessarily classifies as `hd`.) Oldest first: more time to have been cached.
+- Returns: `RdCandidate | null`. Tiers are ordered so the highest non-empty tier wins in a single pass:
+  1. `prefix_hd` — rows with `hasCachePrefix(row) && isHdRow(row)` → tier `"prefix_hd"`.
+  2. `hd_earliest` — any `isHdRow` row → tier `"hd_earliest"`. (Tier 1 was empty here.) Oldest first: more time to have been cached.
   3. `no_hd_fallback` — nothing in the group is HD. Prefixed rows still carry the better odds so
      they form the pool when present; otherwise the pool is every row. ⚠ This tier is a weak
      guess, which is why App.svelte refuses to auto-check it.
-  Within every tier the winner is `earliestBy` — earliest `rdDateKey`, `tieBreak` only on ties.
+  Within every tier the winner is chosen via `isBetterEarliest` — earliest `rdDateKey`, `tieBreak` only on ties.
 - Side effects: none.
 - Errors: none.
 - Async: no.
 
 **Calls**:
-- `Array.prototype.filter`, `classifyRow`, `isHdRow`, `hasCachePrefix`, `earliestBy`.
+- `hasCachePrefix`, `isHdRow`, `rdDateKey`, `isBetterEarliest`.
 
 **Called by**:
-- `magnetUtils.pickRdReadyRow` — [magnetUtils.ts:133](app/src/lib/magnetUtils.ts:133)
+- `magnetUtils.pickRdReadyRow` — [magnetUtils.ts:155](app/src/lib/magnetUtils.ts:155)
 - `rdPriority.test.ts`.
 
 ---
 
-#### `summarizeRdLikelihood(classes: RdRowClass[]): { high, low, unrated }` *(rdPriority.ts:188)*
+#### `summarizeRdLikelihood(classes: RdRowClass[]): { high, low, unrated }` *(rdPriority.ts:221)*
 
 **Purpose**: Bucket counts for the pre-send summary panel.
 
@@ -965,7 +968,7 @@ either class would nag the user about batches with nothing wrong with them.
 Batch driver for `fetch_javdb`. Supports both sequential mode (`concurrency === 1`, default when omitted for unit-test stability) and AIMD high-concurrency anti-blocking mode (`concurrency > 1`; production `App.svelte` uses `DEFAULT_CONCURRENT_SCRAPE_WORKERS = 8` with `CONCURRENT_DELAY_RANGE_MS = [60, 180]` and `CONCURRENT_RETRY_WAIT_RANGE_MS = [2500, 5000]`).
 Imports `invoke`, `./errText` and types from `./types`.
 
-Module-level constants ([scraper.ts:18-45](app/src/lib/scraper.ts:18)):
+Module-level constants ([scraper.ts:18-44](app/src/lib/scraper.ts:18)):
 - `DELAY_MIN_MS = 3000`, `DELAY_MAX_MS = 6000` — sequential default between-request jitter range.
 - `RETRY_WAIT_MIN_MS = 10000`, `RETRY_WAIT_MAX_MS = 15000` — sequential default back-off range after a rate-limit error.
 - Exported production high-concurrency profile: `DEFAULT_CONCURRENT_SCRAPE_WORKERS = 8`, `CONCURRENT_DELAY_RANGE_MS = [60, 180]`, `CONCURRENT_RETRY_WAIT_RANGE_MS = [2500, 5000]`.
@@ -976,19 +979,21 @@ Module-level constants ([scraper.ts:18-45](app/src/lib/scraper.ts:18)):
 - `RETRY_AFTER_PATTERN` (exported via `parseRetryAfterMs`) — extracts `(Retry-After: <n>s)` seconds from sidecar error messages and clamps to `MAX_RETRY_AFTER_MS`.
 
 Module-level private values:
-- `jitterFraction()` — `[0, 1)` fraction from `globalThis.crypto.getRandomValues(new Uint32Array(1)) / 2**32`. Not a security primitive; goes through Web Crypto so Sonar S2245 does not flag `Math.random`.
-- `createRealSleep(signal?)` — abort-aware `setTimeout`-based `SleepFn` that clears the timer and resolves immediately when user `signal` aborts or the Cloudflare circuit breaker trips.
-- `CloudflareCircuitBreaker` — private consecutive-403 tracker shared by sequential and concurrent modes; trips once consecutive 403s reach `cfBlockTripThreshold` (default 3; 0 disables), waking all waiting/sleeping workers and settling unlaunched URLs with `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE`.
-- `AdaptiveConcurrencyGate` — private AIMD worker gate with epoch-coalesced throttle halving, shared global cooldown (using monotonic `performance.now()` by default, honoring server `Retry-After` as a lower bound `max(backoff, retryAfter)` up to 60s without letting tiny values undercut `retryWaitRange`, extending cooldown on larger same-wave `Retry-After`, and enforcing a fresh `retryWaitRange` cooldown when a late same-epoch throttle lands after an expired cooldown), jittered launch staggering from the first dispatch onward, slot-bounded waiter wakeup (`pendingWakeups`), circuit-breaker awareness, and `abortAllWaiters()`.
-- `defaultFetcher` — wraps `invoke<FetchResult>("fetch_javdb", { url, batchId })`.
-- `nextScrapeBatchId` — process-local monotonic counter (`"scrape-<n>"` shared by every URL/retry in one `scrapeBatch` call).
+- `jitterFraction()` ([scraper.ts:89-96](app/src/lib/scraper.ts:89)) — `[0, 1)` fraction from `globalThis.crypto.getRandomValues(new Uint32Array(1)) / 2**32`. Not a security primitive; goes through Web Crypto so Sonar S2245 does not flag `Math.random`.
+- `createRealSleep(signal?)` ([scraper.ts:115-130](app/src/lib/scraper.ts:115)) — abort-aware `setTimeout`-based `SleepFn` that clears the timer and resolves immediately when user `signal` aborts or the Cloudflare circuit breaker trips.
+- `clampRetryAfterMs(retryAfterMs)` ([scraper.ts:181-185](app/src/lib/scraper.ts:181)) — private helper returning `Math.min(retryAfterMs, MAX_RETRY_AFTER_MS)` when positive, else `null`.
+- `applyRetryAfterFloor(baseWaitMs, explicitMs)` ([scraper.ts:187-192](app/src/lib/scraper.ts:187)) — private helper returning `Math.max(baseWaitMs, explicitMs)` when `explicitMs !== null`, else `baseWaitMs`; shared by `AdaptiveConcurrencyGate.recordThrottle` and `fetchGroupWithRetry`.
+- `CloudflareCircuitBreaker` ([scraper.ts:305-331](app/src/lib/scraper.ts:305)) — private consecutive-403 tracker shared by sequential and concurrent modes; trips once consecutive 403s reach `cfBlockTripThreshold` (default 3; 0 disables), waking all waiting/sleeping workers and settling unlaunched URLs with `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE`.
+- `AdaptiveConcurrencyGate` ([scraper.ts:340-473](app/src/lib/scraper.ts:340)) — private AIMD worker gate with epoch-coalesced throttle halving, shared global cooldown (using monotonic `performance.now()` by default, honoring server `Retry-After` as a lower bound `max(backoff, retryAfter)` up to 60s via `clampRetryAfterMs`/`applyRetryAfterFloor` without letting tiny values undercut `retryWaitRange`, extending cooldown on larger same-wave `Retry-After`, and enforcing a fresh `retryWaitRange` cooldown when a late same-epoch throttle lands after an expired cooldown), jittered launch staggering from the first dispatch onward, slot-bounded waiter wakeup (`pendingWakeups`), circuit-breaker awareness, and `abortAllWaiters()`.
+- `defaultFetcher` ([scraper.ts:196-197](app/src/lib/scraper.ts:196)) — wraps `invoke<FetchResult>("fetch_javdb", { url, batchId })`.
+- `nextScrapeBatchId` ([scraper.ts:204](app/src/lib/scraper.ts:204)) — process-local monotonic counter (`"scrape-<n>"` shared by every URL/retry in one `scrapeBatch` call).
 
 ---
 
-#### `isRateLimitError(message: string): boolean` *(scraper.ts:27)*
+#### `isRateLimitError(message: string): boolean` *(scraper.ts:46)*
 
 **Purpose**: Decide whether an error message looks like a rate-limit (so `scrapeBatch` should
-back off and retry once).
+back off and retry).
 
 **Contract**:
 - Params: `message: string` — `errText(e)` of the rejected fetch.
@@ -1002,18 +1007,36 @@ back off and retry once).
 - `Array.prototype.some`, `RegExp.test`.
 
 **Called by**:
-- `fetchGroupWithRetry` — [scraper.ts:209](app/src/lib/scraper.ts:209)
+- `fetchGroupWithRetry` — [scraper.ts:525](app/src/lib/scraper.ts:525)
 - `scraper.test.ts`.
 
 ---
 
-#### `type JitterFn = () => number` *(scraper.ts:32)*
+#### `isCloudflareBlockError(message: string): boolean` *(scraper.ts:57)*
+
+**Purpose**: Match non-retryable WAF / HTTP 403 challenge messages (`/\b403\b/i`) so AIMD
+concurrency halves and sibling cooldown triggers without blindly retrying the 403 URL.
+
+**Called by**: `fetchGroupWithRetry` ([scraper.ts:526](app/src/lib/scraper.ts:526)), `scraper.test.ts`.
+
+---
+
+#### `parseRetryAfterMs(message: string): number | null` *(scraper.ts:67)*
+
+**Purpose**: Extract a server-supplied `Retry-After` delay (seconds → ms, clamped to
+`MAX_RETRY_AFTER_MS = 60_000`) from an error string; returns `null` when absent, non-finite, or negative.
+
+**Called by**: `fetchGroupWithRetry` ([scraper.ts:527](app/src/lib/scraper.ts:527)), `scraper.test.ts`.
+
+---
+
+#### `type JitterFn = () => number` *(scraper.ts:76)*
 
 Type alias for the injectable `[0, 1)` random source of `randomDelayMs`.
 
 ---
 
-#### `randomDelayMs(min: number, max: number, rng?: JitterFn): number` *(scraper.ts:60)*
+#### `randomDelayMs(min: number, max: number, rng?: JitterFn): number` *(scraper.ts:104)*
 
 **Purpose**: Random integer in `[min, max]` inclusive. Used for both jitter between requests
 and back-off after rate limits.
@@ -1031,27 +1054,28 @@ and back-off after rate limits.
 - `rng` (default `jitterFraction` → `crypto.getRandomValues`), `Math.floor`.
 
 **Called by**:
-- `scrapeBatch` (between-URL pacing) — [scraper.ts:250](app/src/lib/scraper.ts:250)
-- `fetchGroupWithRetry` (retry wait) — [scraper.ts:216](app/src/lib/scraper.ts:216)
+- `AdaptiveConcurrencyGate.acquire` / `recordThrottle` — [scraper.ts:399, 441, 452](app/src/lib/scraper.ts:399)
+- `fetchGroupWithRetry` (sequential retry wait) — [scraper.ts:553](app/src/lib/scraper.ts:553)
+- `scrapeBatch` (sequential between-URL pacing) — [scraper.ts:629](app/src/lib/scraper.ts:629)
 - `scraper.test.ts`.
 
 ---
 
-#### `type SleepFn = (ms: number) => Promise<void>` *(scraper.ts:69)*
+#### `type SleepFn = (ms: number) => Promise<void>` *(scraper.ts:113)*
 
 Type alias for the test-injectable sleep function.
 
 ---
 
-#### `parseBatchWithFilter(raw: string, filterRe: RegExp): string[]` *(scraper.ts:125)* — private
+#### `parseBatchWithFilter(raw: string, predicate: (line: string) => boolean): string[]` *(scraper.ts:222)* — private
 
 Shared body of the two textarea parsers: split on `/\r?\n/`, trim, drop blanks and `#`-prefixed
-comment lines, keep lines matching `filterRe`, order-preserving dedupe via `Set`. Falsy `raw` →
+comment lines, keep lines satisfying `predicate`, order-preserving dedupe via `Set`. Falsy `raw` →
 `[]`.
 
 ---
 
-#### `parseUrlBatch(raw: string): string[]` *(scraper.ts:233)*
+#### `parseUrlBatch(raw: string): string[]` *(scraper.ts:246)*
 
 **Purpose**: Normalize a multi-line textarea into a deduped, trimmed list of HTTPS `javdb.com` (or `*.javdb.com`) URLs.
 
@@ -1074,7 +1098,7 @@ comment lines, keep lines matching `filterRe`, order-preserving dedupe via `Set`
 
 ---
 
-#### `parseMagnetBatch(raw: string): string[]` *(scraper.ts:243)*
+#### `parseMagnetBatch(raw: string): string[]` *(scraper.ts:256)*
 
 **Purpose**: Normalize a "paste magnets directly" textarea into a deduped list of `magnet:` URIs.
 
@@ -1090,13 +1114,13 @@ comment lines, keep lines matching `filterRe`, order-preserving dedupe via `Set`
 - `parseBatchWithFilter(raw, (line) => /^magnet:/i.test(line))`.
 
 **Called by**:
-- `App.svelte` line 433 (`registerPastedMagnets`) — search [App.svelte](app/src/App.svelte)
+- `App.svelte` line 438 (`registerPastedMagnets`) — search [App.svelte](app/src/App.svelte)
   for `parseMagnetBatch`.
 - `scraper.test.ts`.
 
 ---
 
-#### `applyScrapeProgressForRun(state, ev, activeRunId, eventRunId): ScrapeUiSnapshot` *(scraper.ts:86)*
+#### `applyScrapeProgressForRun(state, ev, activeRunId, eventRunId): ScrapeUiSnapshot` *(scraper.ts:146)*
 
 **Purpose**: Pure reducer that folds one `ScrapeProgressEvent` into the UI snapshot, but only if
 the event belongs to the scrape run that is still active — so a stale batch (superseded by a
@@ -1124,81 +1148,69 @@ newer 擷取 or a clear) can never write into the current `groups`.
 
 ---
 
-#### `resolveScrapeOptions(opts: ScrapeOptions): ResolvedScrapeOptions` *(scraper.ts:168)* — private
+#### `resolveScrapeOptions(opts: ScrapeOptions, sleepSignal?: AbortSignal): ResolvedScrapeOptions` *(scraper.ts:278)* — private
 
-Fills defaults (`realSleep`, `defaultFetcher`, `[3000, 6000]`, `[10000, 15000]`) and allocates
-the batch id `` `scrape-${++nextScrapeBatchId}` `` — so every `scrapeBatch` call consumes exactly
-one id. `ResolvedScrapeOptions` ([scraper.ts:159-166](app/src/lib/scraper.ts:159)) is the
+Fills defaults (`createRealSleep(sleepSignal ?? opts.signal)`, `defaultFetcher`, `[3000, 6000]`,
+`[10000, 15000]`, `concurrency: 1`, `maxRetries: 1`, `cfBlockTripThreshold: 3`, `defaultNow`) and
+allocates the batch id `` `scrape-${++nextScrapeBatchId}` `` — so every `scrapeBatch` call consumes
+exactly one id. `ResolvedScrapeOptions` ([scraper.ts:260-271](app/src/lib/scraper.ts:260)) is the
 private, all-required shape.
 
 ---
 
-#### `fetchGroupWithRetry(group, resolved): Promise<boolean>` *(scraper.ts:183)* — private
+#### `fetchGroupWithRetry(group, resolved, breaker, gate?): Promise<boolean>` *(scraper.ts:479)* — private
 
-**Purpose**: Try one URL with at most one retry after a rate-limit error. Mutates `group` in
-place (`status` / `result` / `error`).
+**Purpose**: Try one URL with up to `resolved.maxRetries` retries after rate-limit errors (and
+without retrying HTTP 403 Cloudflare blocks). Mutates `group` in place (`status` / `result` / `error`).
 
 **Contract**:
 - Returns `true` when the group settled (`ok` or `error`) and `false` when the run was aborted
   mid-flight, in which case the group is reset to `status: "pending"`, `error: null` (and
   `result: null` if the fetch had resolved).
-- `signal.aborted` is re-checked after the fetch resolves, after it rejects, and after the
+- `signal.aborted` is re-checked after `gate.acquire()`, after the fetch settles, and after the
   retry wait.
-- A first-attempt failure whose `errText(e)` matches `isRateLimitError` sleeps
-  `randomDelayMs(...retryWaitRange)` and retries once; any other failure, or a second failure,
-  records `error = message`, `status = "error"`.
+- Releases any held `gate` slot before sleeping on retry, computes `backoff = waitMs ?? applyRetryAfterFloor(randomDelayMs(...resolved.retryWaitRange), clampRetryAfterMs(retryAfterMs))`, and checks `breaker.isTripped` after waking.
 
-**Calls**: injected `fetcher`, `errText`, `isRateLimitError`, `randomDelayMs`, injected `sleep`.
+**Calls**: `gate.acquire`/`release`/`recordSuccess`/`recordThrottle`, `breaker.recordSuccess`/`recordCloudflareBlock`, injected `fetcher`, `errText`, `isRateLimitError`, `isCloudflareBlockError`, `parseRetryAfterMs`, `clampRetryAfterMs`, `applyRetryAfterFloor`, `randomDelayMs`, injected `sleep`.
 
-**Called by**: `scrapeBatch` — [scraper.ts:255](app/src/lib/scraper.ts:255).
+**Called by**: `scrapeBatch` — [scraper.ts:633, 655](app/src/lib/scraper.ts:633).
 
 ---
 
-#### `scrapeBatch(urls, onProgress, opts?): Promise<ScrapedGroup[]>` *(scraper.ts:231)*
+#### `scrapeBatch(urls, onProgress, opts?): Promise<ScrapedGroup[]>` *(scraper.ts:581)*
 
-**Purpose**: Drive the JavDB batch scrape. Calls `fetch_javdb` once per URL, paced and with a
-single retry on rate-limit-flavored errors.
+**Purpose**: Drive the JavDB batch scrape sequentially (`concurrency <= 1` or `urls.length <= 1`)
+or via the `AdaptiveConcurrencyGate` worker pool (`concurrency >= 2`).
 
 **Contract**:
 - Params:
   - `urls: string[]` — caller is expected to have already passed input through `parseUrlBatch`.
   - `onProgress: (ev: ScrapeProgressEvent) => void` — fires AFTER each group settles (ok or
-    error). Receives `{ index: 1-based, total, group }`. Not fired for a group whose fetch was
+    error). Receives `{ index: 1-based, done, total, group }`. Not fired for a group whose fetch was
     abandoned by an abort.
   - `opts?: ScrapeOptions`:
-    - `signal?: AbortSignal` — checked at top of each iteration, after each pacing sleep, and
-      inside `fetchGroupWithRetry` (after the fetch settles and after the retry wait); once
-      aborted, the loop breaks and returns the partially-populated groups.
-    - `sleep?: SleepFn` — defaults to `realSleep`. Tests inject a no-op.
-    - `delayRange?: [number, number]` — between-request range. Defaults `[3000, 6000]`. No
-      delay before the first URL.
-    - `retryWaitRange?: [number, number]` — defaults `[10000, 15000]`.
-    - `fetcher?: (url, batchId) => Promise<FetchResult>` — defaults to
-      `invoke('fetch_javdb', { url, batchId })`.
+    - `signal?: AbortSignal` — checked at iteration/slot boundaries and inside `fetchGroupWithRetry`; once
+      aborted, remaining work stops and partially-populated groups are returned.
+    - `sleep?: SleepFn` — defaults to `createRealSleep(sleepAbort?.signal)`. Tests inject a no-op.
+    - `delayRange?: [number, number]` — sequential between-request range (defaults `[3000, 6000]`, no delay before first URL) or concurrent stagger range (`App.svelte` passes `[60, 180]`).
+    - `retryWaitRange?: [number, number]` — defaults `[10000, 15000]` (`App.svelte` passes `[2500, 5000]`).
+    - `fetcher?: (url, batchId) => Promise<FetchResult>` — defaults to `invoke('fetch_javdb', { url, batchId })`.
+    - `concurrency?: number`, `maxRetries?: number`, `cfBlockTripThreshold?: number`, `now?: () => number`.
 - Returns: `Promise<ScrapedGroup[]>` — the final groups array in the input order. Each group
   has its `status` set to `ok` | `error` | `pending` (if aborted before or during its turn).
-  If `signal` is aborted after `fetcher` resolves, the result is dropped; `status` stays `pending`
-  and `finished_at` stays `null`. `finished_at` is set only when the group successfully settles to `ok` or `error`.
+  `finished_at` is set only when the group settles to `ok` or `error`.
 - Side effects: invokes `fetch_javdb` (one Tauri command per attempt, all sharing one
-  `batchId`); calls `setTimeout` via `realSleep`; reads system clock via
+  `batchId`); calls `setTimeout` via `createRealSleep`; reads system clock via
   `new Date().toISOString()`; increments `nextScrapeBatchId`.
 - Errors: never throws for per-URL failures. All per-URL errors are captured into
   `group.error` (string) and `group.status = "error"`. The Promise only rejects if the caller's
-  `onProgress` callback itself throws (or the pacing / retry `sleep`, which runs outside any
-  `try`, rejects).
+  `onProgress` callback itself throws (or `sleep` rejects).
 - Async: yes. Resolves only after every URL has settled (or `signal.aborted` becomes true).
 
-**Retry rule**: A first-attempt failure whose message matches `isRateLimitError` triggers one
-back-off + retry. A second failure is recorded as `error`. Non-rate-limit errors are recorded
-immediately (no retry).
-
 **Calls**:
-- `resolveScrapeOptions`, `fetchGroupWithRetry`.
+- `resolveScrapeOptions`, `CloudflareCircuitBreaker`, `AdaptiveConcurrencyGate`, `fetchGroupWithRetry`.
 - `@tauri-apps/api/core::invoke('fetch_javdb', { url, batchId })` via `defaultFetcher`.
-- `randomDelayMs` (pacing here; retry-wait inside `fetchGroupWithRetry`)
-- `isRateLimitError`, `errText` (inside `fetchGroupWithRetry`)
-- `realSleep` / injected `sleep`
-- `Date.prototype.toISOString`
+- `randomDelayMs`, `createRealSleep` / injected `sleep`, `Date.prototype.toISOString`.
 
 **Called by**:
 - `App.svelte` line 391 (`startScrape`) — search [App.svelte](app/src/App.svelte) for
@@ -1207,14 +1219,14 @@ immediately (no retry).
 
 ---
 
-#### Interface `ScrapeProgressEvent` *(scraper.ts:74-79)*
-- `index: number` (1-based), `total: number`, `group: ScrapedGroup`.
+#### Interface `ScrapeProgressEvent` *(scraper.ts:132-139)*
+- `index: number` (1-based), `done?: number`, `total: number`, `group: ScrapedGroup`.
 
-#### Interface `ScrapeUiSnapshot` *(scraper.ts:81-84)*
+#### Interface `ScrapeUiSnapshot` *(scraper.ts:141-144)*
 - `groups: ScrapedGroup[]`, `scrapeProgress: { done: number; total: number }` — the slice of
   App.svelte state `applyScrapeProgressForRun` reduces over.
 
-#### Interface `ScrapeOptions` *(scraper.ts:101-111)*
+#### Interface `ScrapeOptions` *(scraper.ts:161-179)*
 Documented above as part of `scrapeBatch` params.
 
 ---
@@ -1226,9 +1238,9 @@ error-message mapper. No event listeners — the UI polls via the caller's `onPr
 between awaits. Imports `invoke`, `./errText` and types from `./types`.
 
 Module-level private wrappers:
-- `defaultFetcher` at [rdSender.ts:133-137](app/src/lib/rdSender.ts:133) — wraps
+- `defaultFetcher` at [rdSender.ts:134-138](app/src/lib/rdSender.ts:134) — wraps
   `invoke<RdSendOutcome>('rd_send_magnet', { handleId, options })`.
-- `defaultCheckFetcher` at [rdSender.ts:139-143](app/src/lib/rdSender.ts:139) — wraps
+- `defaultCheckFetcher` at [rdSender.ts:140-144](app/src/lib/rdSender.ts:140) — wraps
   `invoke<RdCheckOutcome>('rd_check_pending', { torrentId, strategy })`.
 
 ---
@@ -1245,15 +1257,15 @@ Module-level private wrappers:
 - Side effects: none. Errors: none. Async: no.
 
 **Called by**:
-- `App.svelte` `copyRdDownloads` (line 1126), `copyRdRow` (line 1146) and the per-row link list
-  in markup (line 2741).
+- `App.svelte` `copyRdDownloads` (line 1154), `copyRdRow` (line 1174) and the per-row link list
+  in markup (line 2777).
 - `rdSender.test.ts`.
 
 ---
 
 #### `sortCompletedRowsByCompletionTime<T extends { completed_at?: string }>(rows, missingCompletedAtFallback): T[]` *(rdSender.ts:77)*
 
-**Purpose**: Stable ascending sort by `completed_at`.
+**Purpose**: Stable ascending sort by `completed_at`. Short-circuits to `rows.slice()` when `rows.length <= 1`.
 
 **Contract**:
 - Params: `rows: T[]`; `missingCompletedAtFallback: string` — REQUIRED sort key for rows
@@ -1264,13 +1276,13 @@ Module-level private wrappers:
 - Side effects: none. Errors: none. Async: no.
 
 **Called by**:
-- `buildRdDisplayRows` (fallback `""`) — [rdSender.ts:112](app/src/lib/rdSender.ts:112)
-- `App.svelte` `copyRdDownloads` (line 1121).
+- `buildRdDisplayRows` (fallback `""`) — [rdSender.ts:113](app/src/lib/rdSender.ts:113)
+- `App.svelte` `copyRdDownloads` (line 1149).
 - `rdSender.test.ts`.
 
 ---
 
-#### `buildRdDisplayRows(rows: RdSendProgress[]): RdSendProgress[]` *(rdSender.ts:103)*
+#### `buildRdDisplayRows(rows: RdSendProgress[]): RdSendProgress[]` *(rdSender.ts:104)*
 
 **Purpose**: Display ordering for the RD progress table.
 
@@ -1284,12 +1296,12 @@ Module-level private wrappers:
 - Side effects: none. Errors: none. Async: no.
 
 **Called by**:
-- `App.svelte` `rdDisplayRows` derived (line 1664).
+- `App.svelte` `rdDisplayRows` derived (line 1703).
 - `rdSender.test.ts`.
 
 ---
 
-#### `formatCompletedAt(iso: string | undefined): string` *(rdSender.ts:122)*
+#### `formatCompletedAt(iso: string | undefined): string` *(rdSender.ts:123)*
 
 **Purpose**: Render `completed_at` for the progress table in the LOCAL time zone.
 
@@ -1299,12 +1311,12 @@ Module-level private wrappers:
 - Side effects: none (reads the host time zone). Errors: none. Async: no.
 
 **Called by**:
-- `App.svelte` progress table markup (line 2719), only for `completed` rows.
+- `App.svelte` progress table markup (line 2755), only for `completed` rows.
 - `rdSender.test.ts`.
 
 ---
 
-#### `sendBatch(items, onProgress, opts?): Promise<RdSendProgress[]>` *(rdSender.ts:149)*
+#### `sendBatch(items, onProgress, opts?): Promise<RdSendProgress[]>` *(rdSender.ts:150)*
 
 **Purpose**: Send a list of magnet handles to Real-Debrid. Update each row to
 `sending` → (`completed` | `in_pending` | `error`) and emit progress between awaits.
@@ -1347,12 +1359,12 @@ Module-level private wrappers:
   or the injected `fetcher`; `errText`.
 
 **Called by**:
-- `App.svelte` `runSendBatch` (line 1076) — search [App.svelte](app/src/App.svelte) for `sendBatch`.
+- `App.svelte` `runSendBatch` (line 1103) — search [App.svelte](app/src/App.svelte) for `sendBatch`.
 - `rdSender.test.ts`.
 
 ---
 
-#### `retryPending(entries, onProgress, opts?): Promise<void>` *(rdSender.ts:311)*
+#### `retryPending(entries, onProgress, opts?): Promise<void>` *(rdSender.ts:312)*
 
 **Purpose**: Re-poll a list of persisted `PendingEntry` rows. Emit one event per entry with
 the latest outcome — caller is responsible for rebuilding any in-memory list via a separate
@@ -1383,13 +1395,13 @@ the latest outcome — caller is responsible for rebuilding any in-memory list v
   `defaultCheckFetcher` or injected `fetcher`; `errText`.
 
 **Called by**:
-- `App.svelte` `retryAllPending` (line 1222) — search [App.svelte](app/src/App.svelte) for
+- `App.svelte` `retryAllPending` (line 1250) — search [App.svelte](app/src/App.svelte) for
   `retryPending`.
 - `rdSender.test.ts`.
 
 ---
 
-#### `applyRetryEventToProgressRows(rows, ev, completedAt?): RdSendProgress[]` *(rdSender.ts:269)*
+#### `applyRetryEventToProgressRows(rows, ev, completedAt?): RdSendProgress[]` *(rdSender.ts:270)*
 
 **Purpose**: Reconcile one `RdRetryEvent` into the "send to RD" progress rows so a row that was
 `in_pending` flips to its final state without a manual refresh.
@@ -1397,10 +1409,10 @@ the latest outcome — caller is responsible for rebuilding any in-memory list v
 **Contract**:
 - Params: `rows: RdSendProgress[]`; `ev: RdRetryEvent`; `completedAt = new Date().toISOString()`
   (injectable for tests).
-- Row lookup (private `findRetryProgressIndex`, [rdSender.ts:251](app/src/lib/rdSender.ts:251)):
+- Row lookup (private `findRetryProgressIndex`, [rdSender.ts:252](app/src/lib/rdSender.ts:252)):
   first a row with `torrent_id === ev.torrent_id`; otherwise, for legacy rows without
-  `torrent_id`, the in_pending row whose `code === ev.entry.code` — but only when exactly ONE
-  such row exists (never guesses between duplicates).
+  `torrent_id`, the `in_pending` row whose `code === ev.entry.code` — scanned in a single loop with
+  zero allocations, returning `-1` if zero or more than one match exists (never guesses between duplicates).
 - Returns:
   - `kind: "completed"` → new array with that row set to `status: "completed"`,
     `links: ev.result.links`, `error_code: null`, `torrent_id`, and `completed_at` kept if
@@ -1412,12 +1424,12 @@ the latest outcome — caller is responsible for rebuilding any in-memory list v
 - Side effects: none (input not mutated). Errors: none. Async: no.
 
 **Called by**:
-- `App.svelte` `retryAllPending` `onProgress` (lines 1233, 1239).
+- `App.svelte` `retryAllPending` `onProgress` (lines 1261, 1267).
 - `rdSender.test.ts`.
 
 ---
 
-#### `rdErrorMessage(code: string): string` *(rdSender.ts:358)*
+#### `rdErrorMessage(code: string): string` *(rdSender.ts:359)*
 
 **Purpose**: Map a Rust-side RD error code to a Traditional Chinese user-facing message. Pure;
 unknown codes fall through to a generic `「（其他錯誤：${code}）」` so support can still see
@@ -1434,7 +1446,7 @@ the raw code.
 - Errors: none.
 - Async: no.
 
-**Known codes & messages** (verbatim, [rdSender.ts:359-384](app/src/lib/rdSender.ts:359)):
+**Known codes & messages** (verbatim, [rdSender.ts:360-385](app/src/lib/rdSender.ts:360)):
 
 | Code | Message |
 |------|---------|
@@ -1454,8 +1466,8 @@ the raw code.
 **Calls**: none.
 
 **Called by**:
-- `App.svelte` lines 885, 906, 910, 924, 940 (token test / save / clear / user refresh), 1285
-  (pending-retry summary) and 2794 (progress-row error cell) — search
+- `App.svelte` lines 910, 931, 935, 949, 965 (token test / save / clear / user refresh), 1313
+  (pending-retry summary) and 2830 (progress-row error cell) — search
   [App.svelte](app/src/App.svelte) for `rdErrorMessage`.
 - `rdSender.test.ts`.
 
@@ -1472,9 +1484,9 @@ the raw code.
 - `RdSendBatchEvent` [rdSender.ts:41-45](app/src/lib/rdSender.ts:41) — `{ index, total, item }`.
 - `RdSendBatchOptions` [rdSender.ts:47-55](app/src/lib/rdSender.ts:47) — `signal`, `defaults`,
   `fetcher`, `concurrency`.
-- `RdRetryEvent` [rdSender.ts:233-244](app/src/lib/rdSender.ts:233) — `index`, `total`,
+- `RdRetryEvent` [rdSender.ts:234-245](app/src/lib/rdSender.ts:234) — `index`, `total`,
   `torrent_id`, `entry: PendingEntry`, `result` discriminated by `result.kind`.
-- `RdRetryOptions` [rdSender.ts:246-249](app/src/lib/rdSender.ts:246) — `signal`, `fetcher`.
+- `RdRetryOptions` [rdSender.ts:247-250](app/src/lib/rdSender.ts:247) — `signal`, `fetcher`.
 
 ---
 
@@ -1597,7 +1609,7 @@ map means the draft is valid.
 `validateTheme`, `validateScale`.
 
 **Called by**:
-- `App.svelte` line 1506 (`settingsErrors` derived, controlling the Save button) — search
+- `App.svelte` line 1534 (`settingsErrors` derived, controlling the Save button) — search
   [App.svelte](app/src/App.svelte) for `validateSettingsDraft`.
 - `settingsValidation.test.ts`.
 
@@ -1656,7 +1668,7 @@ Reactive controller behind every button's transient "✓" confirmation.
 - Uses `SvelteSet` from `svelte/reactivity` (not a plain `Set`) so mutation is tracked by Svelte 5
   runes — a plain `Set` would mutate without re-rendering.
 
-**Called by**: `App.svelte` line 1116 — one shared controller instance, keyed per button
+**Called by**: `App.svelte` line 1144 — one shared controller instance, keyed per button
 (`magnet-copy-selected`, `rd-bulk`, `scrape-clear`, `rd-clear-token`, …). App.svelte uses only
 `flash(…)`, `keys.has(…)` and `dispose()` today; `run` is exercised by `flashAction.test.ts` only.
 
@@ -1675,8 +1687,7 @@ Reactive controller behind every button's transient "✓" confirmation.
   `onProgress` callback throwing — that propagates.
 - **Pure helpers** (`magnetUtils.ts`, `rdPriority.ts`) never throw; bad input collapses to safe
   defaults (`parseSizeGb("") → 0`, `parseFileCount("") → 999`, `pickRdCandidate([]) → null`,
-  `rdDateKey` on a blank date → the `"9999-99-99"` sentinel). The only `throw` is `earliestBy`'s
-  empty-input guard, which the exported API cannot reach.
+  `rdDateKey` on a blank date → the `"9999-99-99"` sentinel).
 - **Tauri `invoke`** rejects with the Rust-side error string. `scrapeBatch` (inside
   `fetchGroupWithRetry`), `sendBatch` and `retryPending` all extract it via `errText(e)`
   (`e instanceof Error ? e.message : String(e)`). For RD, the result is

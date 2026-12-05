@@ -285,9 +285,9 @@ class _JavDBHTMLParser(HTMLParser):
         self._flush_text_node()
 
     def handle_startendtag(self, tag: str, attrs: list[tuple[str, Optional[str]]]) -> None:
-        self._flush_text_node()
         t = tag.lower()
         if t in _VOID_TAGS:
+            self._flush_text_node()
             return
         self.handle_starttag(t, attrs)
         self.handle_endtag(t)

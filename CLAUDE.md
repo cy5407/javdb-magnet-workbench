@@ -2,26 +2,23 @@
 
 ## 測試與驗收 Gate
 
-- Python：`.venv/bin/python -m pytest tests/ -q`
+- Python：`.venv/Scripts/python.exe -m pytest tests/ -q`（Windows）／`.venv/bin/python -m pytest tests/ -q`（Linux）
 - 前端：`cd app && npx vitest run`
 - 型別：`cd app && npm run check`（svelte-check，0 errors 0 warnings 才算過）
-- Rust（Linux lib gate）：在 `app/src-tauri` 執行
-  `TAURI_CONFIG='{"bundle":{"externalBin":[]}}' cargo test --no-fail-fast --tests`（lib unit tests ＋ `tests/` 整合測試）。覆寫只讓 lib
-  unit tests 不受 Tauri 打包期的 externalBin 存在檢查阻擋；正式 build 仍必須提供
-  Linux sidecar（見 [`docs/platform/linux-support.md`](docs/platform/linux-support.md) §2）。
-  keyring 測試需要可用的使用者 D-Bus／Secret Service。2026-10-16 實測
-  **98 passed / 0 failed**（lib unit 96 ＋ `tests/sidecar_command.rs` 2）。
+- Rust（lib + 整合 gate）：在 `app/src-tauri` 執行
+  `TAURI_CONFIG='{"bundle":{"externalBin":[]}}' cargo test --no-fail-fast --tests`（Linux bash；Windows PowerShell 先執行
+  `$env:TAURI_CONFIG='{"bundle":{"externalBin":[]}}'`），涵蓋 lib unit tests 與 `tests/` 整合測試。覆寫只讓測試不受 Tauri 打包期的 externalBin 存在檢查阻擋；正式 build 仍必須提供對應平台的 sidecar（見 [`docs/platform/linux-support.md`](docs/platform/linux-support.md) §2）。Linux 的 keyring 測試需要可用的使用者 D-Bus／Secret Service。2026-12-05 實測 **129 passed / 0 failed**（lib unit 127 ＋ `tests/sidecar_command.rs` 2）。
 - 驗收以機器可比對方式核對 baseline：既有測試案例不得刪除或弱化；刻意的
-  行為契約變更允許改測試，但須說明舊期待、Red 原因與新期待。
+  行為契約變更允許改測試，但須說明原本預期、Red 原因與新預期。
 
-### 目前 baseline（2026-10-16，HEAD `7c877a8`）
+### 目前 baseline（2026-12-05，基於 HEAD `7a66e1e` 工作樹）
 
 | Gate | 結果 |
 |---|---|
-| `pytest tests/ -q` | 436 passed, 6 subtests |
-| `npx vitest run` | 9 files / 258 tests |
-| `npm run check` | 189 files, 0 errors 0 warnings |
-| Linux `TAURI_CONFIG='{"bundle":{"externalBin":[]}}' cargo test --no-fail-fast --tests` | 98 passed（lib 96 ＋ 整合 2；需可用 D-Bus keyring） |
+| `pytest tests/ -q` | 491 passed, 47 subtests |
+| `npx vitest run` | 9 files / 292 tests |
+| `npm run check` | 0 errors 0 warnings |
+| `TAURI_CONFIG='{"bundle":{"externalBin":[]}}' cargo test --no-fail-fast --tests` | 129 passed（lib 127 ＋ 整合 2；Linux 需可用 D-Bus keyring） |
 
 ## 契約文件同步
 
@@ -52,7 +49,7 @@
 |---|---|---|
 | T1 小修 | 單檔、意圖明確、測試現成 | 直接做，跑最窄測試，不開審查 |
 | T2 標準任務 | 跨模組、觸碰契約邊界 | 四階段（下述） |
-| T3 批量雜活 | 可完整規格化、驗收可機器判定 | 規格 → Agy 執行 → 機器驗收 |
+| T3 批次雜項 | 可完整規格化、驗收可機器判定 | 規格 → Agy 執行 → 機器驗收 |
 
 ### T2 四階段
 
@@ -91,12 +88,12 @@
 
 ## Wiki 知識沉澱與經驗蒸餾規範 (WikiSkill Distillation)
 
-> **核心原理（WikiSkill 論文 arXiv:2608.27454）**：將 Agent 執行經驗編譯為結構化、永不回滾的持久知識庫（Wiki Layer），與可逆的程序性技能（Skills Layer）解耦共演化。
+> **核心原理（WikiSkill 論文 arXiv:2608.27454）**：將 Agent 執行經驗整理成結構化、只增不刪的持久知識庫（Wiki Layer），與可復原的流程型技能（Skills Layer）分開演化。
 
 ### 開工前讀取（強制）
 - 每次開始實作、除錯、架構或跨層契約工作前，先讀 `.agents/wiki/index.md`。
 - 索引命中任務主題時，先讀對應 pattern；其中的 `Actionable Fix` 是動手前約束，原始碼與權威契約仍為最終真實來源。
-- 提交前執行 `.venv/Scripts/python.exe scripts/verify_wiki_citations.py`；引用失真時，先修 Wiki 或程式碼，不能略過校驗。
+- commit 前執行 `.venv/Scripts/python.exe scripts/verify_wiki_citations.py`；引用失真時，先修 Wiki 或程式碼，不能略過檢查。
 
 ### 1. 語意觸發與自動蒸餾
 - 使用者提到蒸餾、提煉、Wiki、沉澱知識或記錄踩坑，或本次 session 修好了一個下次還可能再踩到的缺陷時，用 `wiki-distiller` 把根因、失敗嘗試與成功做法沉澱成 Wiki。
@@ -105,9 +102,9 @@
 - **模式沉澱（`.agents/wiki/patterns/<name>.md`）**：必須包含 Description、Root Cause (WHY)、Verbatim Code 證據與 Actionable Fix。
 - **目錄索引（`.agents/wiki/index.md`）**：格式嚴格為 `- [name](patterns/name.md): PROBLEM + ROOT CAUSE + FIX`（一至兩句話）。
 - **審計與負向約束（`.agents/wiki/skill-impact.md`）**：
-  - 記錄提案、驗證命令、結果與成敗狀態（`ACCEPTED` / `REJECTED`）。**永不回滾**。
+  - 記錄提案、驗證命令、結果與成敗狀態（`ACCEPTED` / `REJECTED`）。**只增不刪**。
   - 被否決的方案作為負向記憶（Negative Constraints），防止後續 Agent 重複嘗試已失敗路徑。
 
 ### 3. 可執行技能（`.agents/skills/`）更新守則
 - **保持精簡**：`SKILL.md` 僅保留 SOP、關鍵常數與檢查清單（數十行內），嚴禁塞入流水帳。
-- **測試門控**：修訂 `SKILL.md` 必須跑通過 Gate 測試（`pytest tests/ -q`），未通過則回滾 Skill（Wiki 保持累積）。
+- **測試門控**：修訂 `SKILL.md` 必須通過 Gate 測試（`pytest tests/ -q`），未通過則回復 Skill（Wiki 保持累積）。

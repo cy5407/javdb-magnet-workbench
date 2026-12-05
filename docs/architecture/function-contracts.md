@@ -1,6 +1,6 @@
 # Function Contracts & Call Traces — Index
 
-**Branch**: `claude/docs-code-alignment-8xcd4e` · **Generated**: 2026-05-14 · **Last refreshed**: 2026-10-16 against HEAD `7c877a8` (release 0.3.1 + PR #11) — index, inventory, call graph and punch list re-verified against source. **Scope**: every function in the production Tauri/Svelte/Rust/Python sidecar path, plus historical reference for the retired Tk GUI under `legacy/`.
+**Branch**: `claude/docs-code-alignment-8xcd4e` · **Generated**: 2026-05-14 · **Last refreshed**: 2026-12-05 against HEAD `7a66e1e` working tree (release 0.3.1 + PR #11) — index, inventory, call graph and punch list re-verified against source. **Scope**: every function in the production Tauri/Svelte/Rust/Python sidecar path, plus historical reference for the retired Tk GUI under `legacy/`.
 
 This document is the **entry point** to a per-layer reference set. Each layer file documents every function with: purpose, params/returns, side effects, errors, async behavior, and the **call trace** (which functions it invokes, including cross-language bridges like `invoke()` and sidecar stdio).
 
@@ -20,7 +20,7 @@ This document is the **entry point** to a per-layer reference set. Each layer fi
 |---|---|---|---|
 | 1 | Rust Tauri backend | [`contracts/rust-backend.md`](contracts/rust-backend.md) | 31 `#[tauri::command]` exports (28 in `commands.rs`, 3 in `settings.rs`) + all internal helpers across 10 runtime `.rs` files, plus build-script `build.rs` / `build_support.rs` |
 | 2 | Svelte/TS frontend lib | [`contracts/frontend-lib.md`](contracts/frontend-lib.md) | every export + internal helper across `magnetUtils.ts`, `rdPriority.ts`, `rdSender.ts`, `scraper.ts`, `settingsValidation.ts`, `errText.ts`, `flashAction.ts`, `types.ts`, `main.ts` |
-| 3 | `App.svelte` UI monolith | [`contracts/app-svelte.md`](contracts/app-svelte.md) | ~65 functions, ~56 `$state` vars, 27 `$derived`, 36 `invoke()` call sites over 28 distinct commands |
+| 3 | `App.svelte` UI monolith | [`contracts/app-svelte.md`](contracts/app-svelte.md) | 66 top-level functions, 56 `$state` vars, 31 `$derived`, 36 `invoke()` call sites over 28 distinct commands |
 | 4 | Sidecar runtime daemon | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) | live `sidecar/sidecar.py` JSONL daemon, all helpers + command handlers |
 | 5 | Sidecar build pipeline | [`contracts/sidecar.md`](contracts/sidecar.md) | `build_sidecar.py` (PyInstaller packaging). The argv-style `driver_rust` spike harness was removed in M9 Phase 8-C. |
 | 6 | Python live + retired legacy | [`contracts/python-legacy.md`](contracts/python-legacy.md) | `app_logging.py`, `realdebrid.py`, `javdb_scraper.py` (live in sidecar) + retired-overview for `legacy/javdb_magnet_gui.py` |
@@ -94,7 +94,7 @@ Tests assert behavior; they do not define it. Treat them as guardrails for the c
 | Path | Role |
 |---|---|
 | `tests/test_core_logic.py` | 41 unit tests over `pick_files` (4 strategies), `_extract_code`, `_filename_matches_code` (from `realdebrid.RealDebrid`), `parse_size_gb`, `parse_file_count` (from `javdb_scraper`), plus 2 `TestCiDependencySync` tests pinning `sonarcloud.yml` to the requirements files (43 total). **This is the regression bar** any Rust/JS port of the Python core must clear. |
-| `tests/test_*.py` (other 12 files) | Sidecar protocol/settings (`test_sidecar_protocol.py`, `test_sidecar_settings.py`), scraper fetch, RD request/logging, `app_logging`, RD outcome log (+ e2e) and `scripts/rd_log_report.py`, legacy `.env` parser, `.ps1` encoding, wiki-citation checker. |
+| `tests/test_*.py` (other 13 files) | Sidecar protocol/settings (`test_sidecar_protocol.py`, `test_sidecar_settings.py`), scraper fetch, RD request/logging, `app_logging`, RD outcome log (+ e2e) and `scripts/rd_log_report.py`, legacy `.env` parser, `.ps1` encoding, third-party notices, wiki-citation checker. |
 | `app/src/lib/*.test.ts`, `app/src/App.test.ts` | Vitest specs over the frontend lib modules (incl. `mainEntry.test.ts` for `main.ts`) and `App.svelte` component flows with a mocked `invoke`. Document the "happy path" + edge cases each helper is contracted to handle. |
 | `app/src-tauri/src/**/#[cfg(test)] mod tests`, `app/src-tauri/tests/sidecar_command.rs` | Rust unit tests inside each backend module, plus one integration test that builds the real sidecar `Command` on tauri's `MockRuntime` without spawning. Several modules duplicate a `temp_dir()` helper (see punch list). |
 
@@ -129,7 +129,7 @@ The eight user-visible flows, from UI click down to Python execution. File:line 
 
 ```
 main.rs::main                                    (app/src-tauri/src/main.rs:4)
-└── lib.rs::run                                  (app/src-tauri/src/lib.rs:385)
+└── lib.rs::run                                  (app/src-tauri/src/lib.rs:396)
     └── Builder::default()
         ├── .plugin(store / shell / clipboard-manager / dialog)
         ├── .setup(|app| ...)
@@ -140,16 +140,16 @@ main.rs::main                                    (app/src-tauri/src/main.rs:4)
         │   │   ├── read <data_dir>/settings.json
         │   │   ├── secret_store::get_rd_token, else migrate_legacy_token
         │   │   └── commands::blank_rd_api_token(settings) — handshake never carries rd.api_token
-        │   ├── block_on(SidecarManager::spawn_and_handshake)  (lib.rs:407) ⚠ blocks setup
-        │   │   │                                (app/src-tauri/src/sidecar_manager.rs:205)
+        │   ├── block_on(SidecarManager::spawn_and_handshake)  (lib.rs:418) ⚠ blocks setup
+        │   │   │                                (app/src-tauri/src/sidecar_manager.rs:258)
         │   │   ├── sidecar_command → app.shell().sidecar("sidecar") + JAVDB_LOG_DIR env
-        │   │   ├── spawn child; async_runtime::spawn(stdout line reader → mpsc)
+        │   │   ├── spawn child; async_runtime::spawn(stdout line reader → oneshot)
         │   │   ├── request("hello", { protocol_version: 1 })
         │   │   └── request("handshake", { cookies, rd_token, settings, paths })
         │   └── app.manage(PathManager) / app.manage(SidecarManager)
         └── .invoke_handler(generate_handler![...31 commands])
         ↓ webview opens, App.svelte mounts
-App.svelte::onMount                              (app/src/App.svelte:230)
+App.svelte::onMount                              (app/src/App.svelte:233)
 ├── invoke('get_paths')              → settings::get_paths
 ├── loadAndApplySettings
 │   └── invoke('read_settings')      → settings::read_settings
@@ -172,8 +172,8 @@ App.svelte::startScrape (click "開始擷取")       (app/src/App.svelte)
     │   honoring server Retry-After up to 60s, epoch-coalesced concurrency halving, abort-aware sleep,
     │   429/503 retry, no 403 retry, sustained 3x consecutive-403 Cloudflare circuit breaker)
     └── concurrently per url:
-        ├── invoke('fetch_javdb', { url, batchId }) → commands::fetch_javdb (commands.rs:36)
-        │   └── SidecarManager::request          (sidecar_manager.rs)
+        ├── invoke('fetch_javdb', { url, batchId }) → commands::fetch_javdb (commands.rs:48)
+        │   └── SidecarManager::request          (sidecar_manager.rs:341)
         │       ├── briefly lock mutex → write JSON line to stdin + register oneshot by request_id
         │       └── await request_id-matched oneshot response without holding mutex
         │       ↓ over the pipe to sidecar.exe
@@ -195,17 +195,17 @@ currently visible batch while allowing a shared manual/web handle to be reattrib
 ### Flow 3 — Send batch to Real-Debrid
 
 ```
-App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:994)
+App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:1021)
 ├── rdSendTriage ($derived) → lib/rdPriority.ts::summarizeRdLikelihood — LOCAL triage, no IPC.
 │   RD removed /torrents/instantAvailability in 2024, so the "will this hit
 │   cache?" question is answered by heuristics on the row's own metadata.
 │   low > 0 → confirmation panel first (全部送出 / 只送高機率 / 取消 → confirmSend);
 │   low == 0 → straight through. Either way the send itself is runSendBatch.
-└── runSendBatch                                 (app/src/App.svelte:1057)
-    └── lib/rdSender.ts::sendBatch               (app/src/lib/rdSender.ts:149)
+└── runSendBatch                                 (app/src/App.svelte:1084)
+    └── lib/rdSender.ts::sendBatch               (app/src/lib/rdSender.ts:150)
         └── for each item:
             ├── invoke('rd_send_magnet', { handleId, options: { strategy, min_size_mb, cache_wait, code, size_label } })
-            │   → commands::rd_send_magnet       (commands.rs:443)
+            │   → commands::rd_send_magnet       (commands.rs:536)
             │     └── SidecarManager::request("rd_send_magnet", ...)
             │         ↓ sidecar.exe
             │         sidecar.py::cmd_rd_send_magnet
@@ -226,10 +226,10 @@ App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:994)
 ### Flow 4 — Retry pending queue
 
 ```
-App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte:1203)
-└── lib/rdSender.ts::retryPending                (app/src/lib/rdSender.ts:311)
+App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte:1231)
+└── lib/rdSender.ts::retryPending                (app/src/lib/rdSender.ts:312)
     └── for each pending entry:
-        ├── invoke('rd_check_pending', { torrentId, strategy }) → commands::rd_check_pending (commands.rs:538)
+        ├── invoke('rd_check_pending', { torrentId, strategy }) → commands::rd_check_pending (commands.rs:608)
         │   ├── SidecarManager::request("rd_check_pending", ...)
         │   │   ↓ sidecar.exe
         │   │   sidecar.py::cmd_rd_check_pending
@@ -247,10 +247,10 @@ App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte:1203)
 ### Flow 5 — Paste magnets (manual entry)
 
 ```
-App.svelte::registerPastedMagnets  (~106 lines — refactor hotspot) (app/src/App.svelte:431)
+App.svelte::registerPastedMagnets  (~106 lines — refactor hotspot) (app/src/App.svelte:436)
 ├── lib/scraper.ts::parseMagnetBatch → list of magnet strings
 ├── invoke('register_magnets', { magnets })     — one call for the whole batch
-│   → commands::register_magnets                 (commands.rs:113)
+│   → commands::register_magnets                 (commands.rs:135)
 │     └── SidecarManager::request("register_magnets", ...)
 │         ↓ sidecar.exe
 │         sidecar.py::cmd_register_magnets → _intern_magnet (handle table) + manual_meta
@@ -261,7 +261,7 @@ App.svelte::registerPastedMagnets  (~106 lines — refactor hotspot) (app/src/Ap
 ### Flow 6 — Save settings
 
 ```
-App.svelte::saveSettings                         (app/src/App.svelte:1532)
+App.svelte::saveSettings                         (app/src/App.svelte:1560)
 ├── settingsValid ($derived over lib/settingsValidation.ts::validateSettingsDraft → Record<field, error>)
 ├── invoke('write_settings', { settings })       → settings::write_settings
 │   └── tauri-plugin-store → <data_dir>/settings.json (%APPDATA%\JavDBMagnet on Windows)
@@ -274,15 +274,15 @@ App.svelte::saveSettings                         (app/src/App.svelte:1532)
 ### Flow 7 — Legacy import (.env / cookies.txt / pending_torrents.json)
 
 ```
-App.svelte::applyLegacyImportConfirmed (settings panel) (app/src/App.svelte:1580)
+App.svelte::applyLegacyImportConfirmed (settings panel) (app/src/App.svelte:1608)
 └── invoke('apply_legacy_import', { sourceDir })
-    → commands::apply_legacy_import              (app/src-tauri/src/commands.rs:634)
+    → commands::apply_legacy_import              (app/src-tauri/src/commands.rs:685)
       ├── validate_legacy_source (non-empty dir, not the data dir)
       ├── legacy_import::preview                 (app/src-tauri/src/legacy_import.rs)
       ├── import_env_block → read_legacy_env (spawn_blocking) → legacy_import::parse_env
       │   ├── RD_API_TOKEN → secret_store::set_rd_token + sidecar rd_set_token
       │   │                  (sidecar: token change → _close_rd_session)
-      │   └── settings patch → import_env_settings_patch → tauri-plugin-store settings.json
+      │   └── settings patch → import_env_settings_patch (merge_and_clamp_settings_value) → tauri-plugin-store settings.json
       │       └── on save: push_imported_settings → sidecar update_settings
       │           (settings_push_body re-blanks rd.api_token; failure → report.warnings)
       ├── import_cookies_block → copy cookies.txt into data dir (restart warning)
@@ -294,10 +294,10 @@ App.svelte::applyLegacyImportConfirmed (settings panel) (app/src/App.svelte:1580
 ### Flow 8 — RD token test / save / clear (settings panel)
 
 ```
-App.svelte::rdTestToken (click "測試連線")        (app/src/App.svelte:873)
-└── invoke('rd_test_token', { token })           → commands::rd_test_token (commands.rs:329)
-    └── rd_test_token_with                       (commands.rs:338)
-        ├── check_candidate_token                (commands.rs:316)
+App.svelte::rdTestToken (click "測試連線")        (app/src/App.svelte:898)
+└── invoke('rd_test_token', { token })           → commands::rd_test_token (commands.rs:342)
+    └── rd_test_token_with                       (commands.rs:357)
+        ├── check_candidate_token                (commands.rs:329)
         │   "" → Err("rd_no_token"); fails secret_store::is_valid_rd_token
         │   → Err("rd_token_format_invalid")  — returned before any sidecar RPC
         └── SidecarManager::request("rd_user", { token })
@@ -307,10 +307,10 @@ App.svelte::rdTestToken (click "測試連線")        (app/src/App.svelte:873)
             └── _rd_client(token_override).user() → GET /user
 ↑ errors render via lib/rdSender.ts::rdErrorMessage(code)
 
-App.svelte::rdSaveToken                          (app/src/App.svelte:889)
+App.svelte::rdSaveToken                          (app/src/App.svelte:914)
 └── invoke('rd_save_token') → is_valid_rd_token → secret_store::set_rd_token
     → sidecar rd_set_token (token changed → _close_rd_session); then invoke('rd_check_user')
-App.svelte::rdClearToken                         (app/src/App.svelte:914)
+App.svelte::rdClearToken                         (app/src/App.svelte:939)
 └── invoke('rd_clear_token') → secret_store::delete_rd_token
     → sidecar rd_set_token { token: null } → _close_rd_session
 ```
@@ -353,7 +353,7 @@ Rust backend (app/src-tauri/src/):
                    legacy_import, path_manager,
                    lib::{STORE_FILE, migrate_cookies_from_file}}
   legacy_import.rs ─→ {pending}
-  settings.rs ─→ {path_manager, sidecar_manager::{MIN,MAX}_RD_CACHE_WAIT_SECS}
+  settings.rs ─→ {path_manager, sidecar_manager::{MIN,MAX}_RD_CACHE_WAIT_SECS, lib::STORE_FILE}
   secret_store.rs, cookie_store.rs ─→ (keyring)
   sidecar_manager.rs ─→ (tauri_plugin_shell sidecar Command, tokio mpsc)
 
@@ -398,16 +398,16 @@ Each agent surfaced refactor-relevant oddities. Consolidated here.
 
 ### Rust backend (`rust-backend.md` "Notable Findings")
 
-- ~~**`forget_magnets` skips the `ok` check**~~ **RESOLVED M9 Phase 0-A**: updated `commands.rs` to call `ensure_ok(&resp)?`. [`commands.rs:150`](../../app/src-tauri/src/commands.rs#L150)
-- **No Rust-side log file.** Sidecar stderr is dropped on the floor ([`sidecar_manager.rs:231`](../../app/src-tauri/src/sidecar_manager.rs#L231)); the sidecar writes its own `debug.log` via `app_logging` (Rust forwards `JAVDB_LOG_DIR`). Rust's only diagnostics are six `eprintln!` calls in `lib.rs` (cookie handshake/migration + legacy-token migration, [`lib.rs:93`](../../app/src-tauri/src/lib.rs#L93)–[`194`](../../app/src-tauri/src/lib.rs#L195)), invisible from the windows-subsystem release exe.
-- ~~**`SidecarManager` has no `Drop`**~~ — `SidecarInner` now implements `Drop` (kills the child) ([`sidecar_manager.rs:82`](../../app/src-tauri/src/sidecar_manager.rs#L82)). **Still no respawn-on-crash**: any timeout / closed stdout / parse error / `request_id` mismatch calls `mark_dead`, and every later `request()` fails with `sidecar is dead: …` until the user restarts the app.
-- **`block_on` during `.setup`** for the sidecar handshake. Any sidecar slowness delays window open. [`lib.rs:407`](../../app/src-tauri/src/lib.rs#L407)
-- **`STORE_FILE` is defined twice** — [`lib.rs:28`](../../app/src-tauri/src/lib.rs#L28) (also used by `commands.rs` as `crate::STORE_FILE`) and [`settings.rs:13`](../../app/src-tauri/src/settings.rs#L13). Same for `pending_torrents.json` (`pending.rs` `FILE_NAME`, `legacy_import.rs` `LEGACY_PENDING_FILE`) and `cookies.txt` (`lib.rs` literal, `commands.rs` `COOKIES_FILE_NAME`, `legacy_import.rs` `LEGACY_COOKIES_FILE`).
+- ~~**`forget_magnets` skips the `ok` check**~~ **RESOLVED M9 Phase 0-A**: updated `commands.rs` to call `ensure_ok(&resp)?` (now inside `parse_forget_magnets_response`). [`commands.rs:147`](../../app/src-tauri/src/commands.rs#L147)
+- **No Rust-side log file.** Sidecar stderr is dropped on the floor ([`sidecar_manager.rs:303`](../../app/src-tauri/src/sidecar_manager.rs#L303)); the sidecar writes its own `debug.log` via `app_logging` (Rust forwards `JAVDB_LOG_DIR`). Rust's only diagnostics are six `eprintln!` calls in `lib.rs` (cookie handshake/migration + legacy-token migration, [`lib.rs:93`](../../app/src-tauri/src/lib.rs#L93)–[`195`](../../app/src-tauri/src/lib.rs#L195)), invisible from the windows-subsystem release exe.
+- ~~**`SidecarManager` has no `Drop`**~~ — `SidecarInner` now implements `Drop` (kills the child) ([`sidecar_manager.rs:124`](../../app/src-tauri/src/sidecar_manager.rs#L124)). **Still no respawn-on-crash**: any timeout / closed stdout / parse error / `request_id` mismatch calls `mark_dead`, and every later `request()` fails with `sidecar is dead: …` until the user restarts the app.
+- **`block_on` during `.setup`** for the sidecar handshake. Any sidecar slowness delays window open. [`lib.rs:418`](../../app/src-tauri/src/lib.rs#L418)
+- ~~**`STORE_FILE` is defined twice**~~ **RESOLVED**: consolidated into `pub(crate) const STORE_FILE` at [`lib.rs:28`](../../app/src-tauri/src/lib.rs#L28) (imported by `commands.rs` and `settings.rs`). Same duplication remains for `pending_torrents.json` (`pending.rs` `FILE_NAME`, `legacy_import.rs` `LEGACY_PENDING_FILE`) and `cookies.txt` (`lib.rs` literal, `commands.rs` `COOKIES_FILE_NAME`, `legacy_import.rs` `LEGACY_COOKIES_FILE`).
 - **`update_sidecar_settings` is not chained from `write_settings`** — frontend must call both. Silent footgun if a future caller only calls one. (The legacy `.env` import is the exception: `push_imported_settings` sends `update_settings` from Rust after saving.)
 - **`rd_has_token` is gratuitously `async`** — no `await`, no `State<'_, _>`; it only calls the synchronous `secret_store::get_rd_token`.
 - **`_err_code` has a leading underscore despite being used** — called by `ensure_ok` (which most commands go through) and directly by `import_rd_token` and `settings_push_warning`. Style inconsistency.
 - **Duplicated `temp_dir` test helpers** — `pending.rs`, `legacy_import.rs`, and two separate copies in `commands.rs` (`tests_m7b`, `tests_cookies_e2e`), plus the `temp_data_dir` variant in `lib.rs`.
-- **Tests at [`legacy_import.rs:472`](../../app/src-tauri/src/legacy_import.rs#L472)** (also lines 556, 658) build the key as `["RD_API", "TOKEN"].join("_")` to keep the token-assignment line from appearing verbatim in test fixtures (audit hygiene). The parser itself still matches the literal `"RD_API_TOKEN"` at line 154.
+- **Tests at [`legacy_import.rs:469`](../../app/src-tauri/src/legacy_import.rs#L469)** (also lines 553, 655) build the key as `["RD_API", "TOKEN"].join("_")` to keep the token-assignment line from appearing verbatim in test fixtures (audit hygiene). The parser itself still matches the literal `"RD_API_TOKEN"` at line 151.
 
 ### Frontend lib (`frontend-lib.md`)
 
@@ -415,15 +415,15 @@ Each agent surfaced refactor-relevant oddities. Consolidated here.
 
 ### App.svelte (`app-svelte.md` "Refactor hotspots")
 
-- **`retryAllPending` (~90 lines)** — mixes iteration/accumulators, post-loop disk refresh, and a multi-fragment clipboard summary. ~~Duplicates the `for (i; i<rdSendProgress.length; i++)` reconciliation loop body across `completed` and `missing` branches.~~ **RESOLVED**: both branches now call `applyRetryEventToProgressRows` ([`rdSender.ts:269`](../../app/src/lib/rdSender.ts#L269)).
+- **`retryAllPending` (~90 lines)** — mixes iteration/accumulators, post-loop disk refresh, and a multi-fragment clipboard summary. ~~Duplicates the `for (i; i<rdSendProgress.length; i++)` reconciliation loop body across `completed` and `missing` branches.~~ **RESOLVED**: both branches now call `applyRetryEventToProgressRows` ([`rdSender.ts:270`](../../app/src/lib/rdSender.ts#L270)).
 - **Status-message state is fragmented across 8+ variables** (`statusMessage`, `pingMessage`, `rdMessage`, `registerStatus`, `pendingMessage`, `cookiesError`+`cookiesMessage`, `settingsMessage`+`settingsMessageKind`, `legacyError`) in two competing shapes (plain string vs `{kind, text}`). Section rendering is inconsistent and hard to extract.
 - **`registerPastedMagnets` (~106 lines)** — packs parse / error-heuristic / invoke / cross-group dedupe / synthetic-group construction inline. ~~The `url.startsWith('manual://')` sentinel is **also** load-bearing in `buildVisibleSendItems`~~ **RESOLVED** for the sentinel: every check now goes through `isManualGroup` ([`magnetUtils.ts:50`](../../app/src/lib/magnetUtils.ts#L50)) and `buildVisibleSendItems` no longer exists. The function length and synthetic-group construction (`buildSyntheticPasteGroup()`) remain open.
 
 ### Sidecar runtime (`sidecar-runtime.md`)
 
-- ~~**`cmd_forget_magnets` ignores `handle_ids`**~~ **RESOLVED M9 Phase 0-B**: updated `cmd_forget_magnets` in `sidecar.py` to support optional `handle_ids` subset deletion, reverse index cleanup, and element type validation. [`sidecar.py:639`](../../sidecar/sidecar.py#L639)
-- **`cmd_cancel` is an acknowledgement only** — it cannot interrupt in-flight JavDB or RD work because the daemon loop is synchronous. User-visible cancellation is batch-boundary cancellation in JS (`AbortSignal`), not Python-level cancellation; no Rust caller sends `cancel` at all. [`sidecar.py:780`](../../sidecar/sidecar.py#L780)
-- **`main` accepts `--daemon` but always runs daemon mode** — harmless now, but the CLI shape implies a mode switch that no longer exists. [`sidecar.py:1374`](../../sidecar/sidecar.py#L1374)
+- ~~**`cmd_forget_magnets` ignores `handle_ids`**~~ **RESOLVED M9 Phase 0-B**: updated `cmd_forget_magnets` in `sidecar.py` to support optional `handle_ids` subset deletion, reverse index cleanup, and element type validation. [`sidecar.py:672`](../../sidecar/sidecar.py#L672)
+- **`cmd_cancel` is an acknowledgement only** — it cannot interrupt in-flight JavDB or RD work because the daemon loop is synchronous. User-visible cancellation is batch-boundary cancellation in JS (`AbortSignal`), not Python-level cancellation; no Rust caller sends `cancel` at all. [`sidecar.py:818`](../../sidecar/sidecar.py#L818)
+- **`main` accepts `--daemon` but always runs daemon mode** — harmless now, but the CLI shape implies a mode switch that no longer exists. [`sidecar.py:1467`](../../sidecar/sidecar.py#L1467)
 
 ### Sidecar build/driver (`sidecar.md`)
 

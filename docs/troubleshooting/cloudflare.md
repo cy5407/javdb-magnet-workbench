@@ -57,13 +57,13 @@ Get-Item "$env:APPDATA\JavDBMagnet\cookies.txt" | Select-Object Length, LastWrit
 
 偏好用檔案的話：按「建立 cookies.txt 範本」→「打開資料目錄」→ 用記事本（注意：**存檔時編碼選
 UTF-8 而非 UTF-16**）把 cookie 整行貼到 `cookies.txt` 最後一行 → 回 app 按「**重新整理 / 套用變更**」，
-狀態變成「✓ cookies 已加密儲存」即已搬進 Credential Manager 並刪除明文檔。
+狀態變成「✓ cookies 已加密儲存」即已搬進 Credential Manager 並刪除明文檔案。
 
 ## 仍然不行
 
-- 確認沒在 Network tab 複製到別人的 cookie（多 tab 容易看錯）
+- 確認沒有從錯的分頁複製到舊的／其他網站的 cookie（開太多 tab 容易看錯）
 - 試完整登出 javdb.com → 重新登入 → 再複製
 - 換另一個瀏覽器（清除其他 cookie 干擾）試一次
 - 錯誤一直是「JavDB returned 403 / challenge」表示 Cloudflare 仍在挑戰，你可能需要：
   - 在瀏覽器先把 javdb.com 開著、過完 Cloudflare 挑戰、看到正常網頁後 **才**複製 cookie
-  - 不要在 incognito 模式取 cookie（很多瀏覽器 incognito 的 cf_clearance 跟一般模式不通用）
+  - 不要在無痕模式取 cookie（很多瀏覽器無痕模式的 cf_clearance 跟一般模式不通用）

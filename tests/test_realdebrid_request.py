@@ -62,6 +62,15 @@ class Construction(unittest.TestCase):
         rd = RealDebrid("tok-xyz", min_size_mb=1000)
         self.assertEqual(rd.min_size_mb, 1000)
 
+    def test_shared_session_sets_header_and_close_leaves_open(self):
+        shared = mock.MagicMock()
+        shared.headers = {}
+        rd = RealDebrid("tok-xyz", session=shared)
+        self.assertIs(rd.session, shared)
+        self.assertEqual(shared.headers["Authorization"], "Bearer tok-xyz")
+        rd.close()
+        shared.close.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # _parse_retry_after
@@ -234,6 +243,15 @@ class RequestStatusBranches(unittest.TestCase):
             out = self.rd._request("GET", "/torrents/info/abc")
         self.assertEqual(out, {"id": "abc", "filename": "x"})
 
+    def test_non_ok_non_dict_or_empty_error_json_falls_back_to_api_error(self):
+        for body in (["unexpected"], {"error": ""}, {"error": 123}):
+            with self.subTest(body=body):
+                bad = _resp(500, json_body=body, content=b"{}")
+                with mock.patch.object(self.rd.session, "request", return_value=bad):
+                    with self.assertRaises(RealDebridError) as cm:
+                        self.rd._request("GET", "/x")
+                self.assertEqual(str(cm.exception), "HTTP 500: API error")
+
 
 # ---------------------------------------------------------------------------
 # _request 429 retry path
@@ -285,6 +303,18 @@ class RequestRateLimit(unittest.TestCase):
         self.assertIn("HTTP 429", str(cm.exception))
         self.assertEqual(mock_req.call_count, 4)
         self.assertEqual(mock_sleep.call_count, 3)
+
+    def test_429_deadline_exhausted_during_retry_check_raises(self):
+        r429 = _resp(429, headers={"Retry-After": "1"})
+        # First monotonic() check in _request has budget (0.0 < 5.0); second check
+        # inside _retry_after_rate_limit sees elapsed past deadline (6.0 >= 5.0).
+        with mock.patch.object(self.rd.session, "request", return_value=r429), \
+             mock.patch("realdebrid.time.monotonic", side_effect=[0.0, 6.0]), \
+             mock.patch("realdebrid.time.sleep") as mock_sleep:
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd._request("GET", "/torrents", deadline=5.0)
+        self.assertIn("429", str(cm.exception))
+        mock_sleep.assert_not_called()
 
 
 # ---------------------------------------------------------------------------
@@ -345,6 +375,15 @@ class ApiWrappers(unittest.TestCase):
                                                   content=b'{"error":"nope"}')):
             # Should NOT raise.
             self.rd.delete_torrent("TID-missing")
+
+    def test_user_calls_get_user_and_returns_payload(self):
+        payload = {"username": "demo", "type": "premium", "points": 10}
+        with mock.patch.object(self.rd.session, "request",
+                               return_value=_resp(200, json_body=payload, content=b"{}")) as mock_req:
+            out = self.rd.user()
+        self.assertEqual(out, payload)
+        self.assertEqual(mock_req.call_args.args[0], "GET")
+        self.assertTrue(mock_req.call_args.args[1].endswith("/user"))
 
 
 # ---------------------------------------------------------------------------
@@ -678,6 +717,20 @@ class ProcessMagnet(unittest.TestCase):
              mock.patch.object(self.rd, "torrent_info", return_value=info):
             out = self.rd.process_magnet("magnet:?xt=urn:sha1:zz&dn=no-btih")
         self.assertEqual(out["status"], "completed")
+
+    def test_observer_exception_is_swallowed_and_send_succeeds(self):
+        info = {"status": "downloaded", "filename": "x.mp4", "links": [], "progress": 100}
+        _, p_t, p_s = self._patch_clock()
+
+        def failing_observer(_status: str) -> None:
+            raise RuntimeError("observer failed")
+
+        with p_t, p_s, \
+             mock.patch.object(self.rd, "add_magnet", return_value="T-10"), \
+             mock.patch.object(self.rd, "torrent_info", return_value=info):
+            out = self.rd.process_magnet(self.SAMPLE_MAGNET, observer=failing_observer)
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["torrent_id"], "T-10")
 
 
 # ---------------------------------------------------------------------------

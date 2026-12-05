@@ -25,7 +25,7 @@ use sidecar_manager::SidecarManager;
 #[doc(hidden)]
 pub use sidecar_manager::sidecar_command;
 
-const STORE_FILE: &str = "settings.json";
+pub(crate) const STORE_FILE: &str = "settings.json";
 
 /// Upper bound on `cookies.txt` we'll load into memory at handshake.
 /// A real JavDB cookie blob is a few hundred bytes; 64 KiB is two orders of
@@ -53,8 +53,8 @@ fn load_handshake_inputs(path_manager: &PathManager) -> (String, Option<String>,
     let mut settings_value = std::fs::read_to_string(&settings_path)
         .ok()
         .and_then(|s| serde_json::from_str::<Value>(&s).ok())
-        .and_then(|v| v.get("settings").cloned())
-        .unwrap_or(Value::Object(Default::default()));
+        .and_then(|mut v| v.get_mut("settings").map(Value::take))
+        .unwrap_or_else(|| Value::Object(Default::default()));
 
     // Token: credential store first; otherwise migrate from legacy JSON.
     let rd_token = match secret_store::get_rd_token() {
@@ -379,6 +379,17 @@ mod tests {
             "a malformed legacy value stays on disk so the user can fix it",
         );
     }
+
+    #[test]
+    fn load_handshake_inputs_defaults_settings_when_missing_or_corrupt() {
+        let pm = temp_data_dir();
+        let (_cookies, _token, missing_settings) = load_handshake_inputs(&pm);
+        assert_eq!(missing_settings, json!({}));
+
+        fs::write(pm.data_dir.join(STORE_FILE), "{not json").unwrap();
+        let (_cookies, _token, corrupt_settings) = load_handshake_inputs(&pm);
+        assert_eq!(corrupt_settings, json!({}));
+    }
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -394,8 +405,8 @@ pub fn run() {
 
             let (cookies, rd_token, settings_value) = load_handshake_inputs(&path_manager);
             let paths = json!({
-                "data_dir": path_manager.data_dir.to_string_lossy().to_string(),
-                "log_dir": path_manager.log_dir.to_string_lossy().to_string(),
+                "data_dir": path_manager.data_dir.to_string_lossy(),
+                "log_dir": path_manager.log_dir.to_string_lossy(),
             });
 
             let app_handle = app.handle().clone();

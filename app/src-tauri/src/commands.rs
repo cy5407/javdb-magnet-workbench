@@ -32,6 +32,18 @@ pub async fn sidecar_ping(sidecar: State<'_, SidecarManager>) -> Result<Value, S
     sidecar.request("ping", Value::Null).await
 }
 
+fn parse_fetch_javdb_response(mut resp: Value) -> Result<Value, String> {
+    if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
+        let msg = resp
+            .get("error")
+            .and_then(|e| e.get("message"))
+            .and_then(|m| m.as_str())
+            .unwrap_or("unknown error");
+        return Err(msg.to_string());
+    }
+    Ok(resp.get_mut("result").map(Value::take).unwrap_or(Value::Null))
+}
+
 #[tauri::command]
 pub async fn fetch_javdb(
     sidecar: State<'_, SidecarManager>,
@@ -41,15 +53,15 @@ pub async fn fetch_javdb(
     let resp = sidecar
         .request("fetch_javdb", json!({ "url": url, "batch_id": batch_id }))
         .await?;
-    if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
-        let msg = resp
-            .get("error")
-            .and_then(|e| e.get("message"))
-            .and_then(|m| m.as_str())
-            .unwrap_or("unknown error");
-        return Err(msg.to_string());
+    parse_fetch_javdb_response(resp)
+}
+
+fn extract_resolved_magnet(mut resp: Value) -> Result<String, String> {
+    ensure_ok(&resp)?;
+    match resp.get_mut("magnet").map(Value::take) {
+        Some(Value::String(s)) => Ok(s),
+        _ => Err("response missing magnet field".to_string()),
     }
-    Ok(resp.get("result").cloned().unwrap_or(Value::Null))
 }
 
 #[tauri::command]
@@ -61,12 +73,7 @@ pub async fn copy_magnet(
     let resp = sidecar
         .request("resolve_magnet", json!({ "handle_id": handle_id }))
         .await?;
-    ensure_ok(&resp)?;
-    let magnet = resp
-        .get("magnet")
-        .and_then(|m| m.as_str())
-        .ok_or("response missing magnet field")?
-        .to_string();
+    let magnet = extract_resolved_magnet(resp)?;
     app.clipboard()
         .write_text(magnet)
         .map_err(|e| e.to_string())?;
@@ -109,6 +116,21 @@ pub struct RegisterMagnetsResult {
 ///
 /// Full magnet text only crosses the IPC boundary in the inbound direction;
 /// nothing in the response carries a complete magnet URI.
+fn parse_register_magnets_response(mut resp: Value) -> Result<RegisterMagnetsResult, String> {
+    ensure_ok(&resp)?;
+
+    let registered: Vec<RegisteredMagnet> = match resp.get_mut("registered").map(Value::take) {
+        Some(v) => serde_json::from_value(v).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    let invalid: Vec<String> = match resp.get_mut("invalid").map(Value::take) {
+        Some(v) => serde_json::from_value(v).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+
+    Ok(RegisterMagnetsResult { registered, invalid })
+}
+
 #[tauri::command]
 pub async fn register_magnets(
     sidecar: State<'_, SidecarManager>,
@@ -117,20 +139,12 @@ pub async fn register_magnets(
     let resp = sidecar
         .request("register_magnets", json!({ "magnets": magnets }))
         .await?;
-    ensure_ok(&resp)?;
+    parse_register_magnets_response(resp)
+}
 
-    let registered = resp
-        .get("registered")
-        .cloned()
-        .unwrap_or(json!([]));
-    let invalid = resp.get("invalid").cloned().unwrap_or(json!([]));
-
-    let registered: Vec<RegisteredMagnet> =
-        serde_json::from_value(registered).map_err(|e| e.to_string())?;
-    let invalid: Vec<String> =
-        serde_json::from_value(invalid).map_err(|e| e.to_string())?;
-
-    Ok(RegisterMagnetsResult { registered, invalid })
+fn parse_forget_magnets_response(resp: &Value) -> Result<u64, String> {
+    ensure_ok(resp)?;
+    Ok(resp.get("forgot").and_then(|n| n.as_u64()).unwrap_or(0))
 }
 
 /// Drop the sidecar's magnet handle table for the given ids (or all of
@@ -147,8 +161,7 @@ pub async fn forget_magnets(
         None => Value::Null,
     };
     let resp = sidecar.request("forget_magnets", payload).await?;
-    ensure_ok(&resp)?;
-    Ok(resp.get("forgot").and_then(|n| n.as_u64()).unwrap_or(0))
+    parse_forget_magnets_response(&resp)
 }
 
 #[tauri::command]
@@ -178,14 +191,13 @@ fn resolved_magnets_from_response(resp: &Value) -> Result<(Vec<String>, usize), 
     ensure_ok(resp)?;
     let magnets_arr = resp
         .get("magnets")
-        .and_then(|m| m.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let unknown_arr = resp
+        .and_then(Value::as_array)
+        .map(Vec::as_slice)
+        .unwrap_or(&[]);
+    let unknown_len = resp
         .get("unknown")
-        .and_then(|u| u.as_array())
-        .cloned()
-        .unwrap_or_default();
+        .and_then(Value::as_array)
+        .map_or(0, Vec::len);
 
     let mut malformed = 0usize;
     let lines: Vec<String> = magnets_arr
@@ -198,7 +210,7 @@ fn resolved_magnets_from_response(resp: &Value) -> Result<(Vec<String>, usize), 
             }
         })
         .collect();
-    Ok((lines, unknown_arr.len() + malformed))
+    Ok((lines, unknown_len + malformed))
 }
 
 /// Result of `copy_rd_links_bulk`. Only `copied` is exposed — Rust filters
@@ -218,25 +230,30 @@ pub struct CopyRdLinksBulkResult {
 ///
 /// Empty input is a no-op: returns `copied = 0` without error so the UI
 /// can present a "nothing to copy" message uniformly. Links are NOT logged.
+fn prepare_rd_links_clipboard(links: &[String]) -> Option<(String, usize)> {
+    let filtered: Vec<&str> = links
+        .iter()
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+        .collect();
+    if filtered.is_empty() {
+        return None;
+    }
+    Some((filtered.join("\n"), filtered.len()))
+}
+
 #[tauri::command]
 pub async fn copy_rd_links_bulk(
     app: AppHandle,
     links: Vec<String>,
 ) -> Result<CopyRdLinksBulkResult, String> {
-    let filtered: Vec<String> = links
-        .into_iter()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .collect();
-    let copied = filtered.len();
-    if copied == 0 {
+    let Some((joined, copied)) = prepare_rd_links_clipboard(&links) else {
         return Ok(CopyRdLinksBulkResult { copied: 0 });
-    }
-    let joined = filtered.join("\n");
+    };
     app.clipboard()
         .write_text(joined)
         .map_err(|e| e.to_string())?;
-    // `filtered` and `joined` drop here.
+    // `joined` drops here.
     Ok(CopyRdLinksBulkResult { copied })
 }
 
@@ -329,6 +346,12 @@ pub async fn rd_test_token(
     rd_test_token_with(&sidecar, token).await
 }
 
+fn parse_rd_user(mut resp: Value) -> Result<RdUserInfo, String> {
+    ensure_ok(&resp)?;
+    let user = resp.get_mut("user").map(Value::take).unwrap_or(Value::Null);
+    serde_json::from_value(user).map_err(|e| e.to_string())
+}
+
 /// Body of [`rd_test_token`], taking the manager directly so tests can drive
 /// it with `SidecarManager::dead_for_tests`.
 async fn rd_test_token_with(sidecar: &SidecarManager, token: String) -> Result<RdUserInfo, String> {
@@ -336,10 +359,7 @@ async fn rd_test_token_with(sidecar: &SidecarManager, token: String) -> Result<R
     let resp = sidecar
         .request("rd_user", json!({ "token": token }))
         .await?;
-    ensure_ok(&resp)?;
-    let user = resp.get("user").cloned().unwrap_or(Value::Null);
-    let info: RdUserInfo = serde_json::from_value(user).map_err(|e| e.to_string())?;
-    Ok(info)
+    parse_rd_user(resp)
 }
 
 /// Persist a token to the credential store + push to the running sidecar.
@@ -385,10 +405,7 @@ pub async fn rd_clear_token(sidecar: State<'_, SidecarManager>) -> Result<(), St
 #[tauri::command]
 pub async fn rd_check_user(sidecar: State<'_, SidecarManager>) -> Result<RdUserInfo, String> {
     let resp = sidecar.request("rd_user", Value::Null).await?;
-    ensure_ok(&resp)?;
-    let user = resp.get("user").cloned().unwrap_or(Value::Null);
-    let info: RdUserInfo = serde_json::from_value(user).map_err(|e| e.to_string())?;
-    Ok(info)
+    parse_rd_user(resp)
 }
 
 #[derive(Default, Deserialize)]
@@ -431,19 +448,22 @@ pub enum RdSendOutcome {
     },
 }
 
-/// Send one magnet (by handle_id) to RD. Returns either the unrestricted
-/// links (cache hit / quick cache) or a Pending outcome. In the pending
-/// case the entry is also persisted to pending_torrents.json so the
-/// frontend's "retry" loop can find it on next launch.
-#[tauri::command]
-pub async fn rd_send_magnet(
-    sidecar: State<'_, SidecarManager>,
-    path_manager: State<'_, PathManager>,
-    handle_id: String,
-    options: Option<RdSendOptions>,
-) -> Result<RdSendOutcome, String> {
-    let opts = options.unwrap_or_default();
+fn take_rd_links(resp: &mut Value) -> Result<Vec<RdLink>, String> {
+    match resp.get_mut("links").map(Value::take) {
+        Some(v) => serde_json::from_value(v).map_err(|e| e.to_string()),
+        None => Ok(Vec::new()),
+    }
+}
 
+enum ParsedRdSend {
+    Completed(RdSendOutcome),
+    Pending {
+        outcome: RdSendOutcome,
+        entry: PendingEntry,
+    },
+}
+
+fn build_rd_send_payload(handle_id: &str, opts: &RdSendOptions) -> Value {
     let mut payload = json!({ "handle_id": handle_id });
     if let Some(s) = &opts.strategy {
         payload["strategy"] = json!(s);
@@ -454,8 +474,10 @@ pub async fn rd_send_magnet(
     if let Some(n) = opts.cache_wait {
         payload["cache_wait"] = json!(n);
     }
+    payload
+}
 
-    let resp = sidecar.request("rd_send_magnet", payload).await?;
+fn parse_rd_send_response(mut resp: Value, opts: RdSendOptions) -> Result<ParsedRdSend, String> {
     ensure_ok(&resp)?;
 
     let status = resp
@@ -466,18 +488,14 @@ pub async fn rd_send_magnet(
     let name = str_field(&resp, "name");
 
     if status == "completed" {
-        let links_val = resp.get("links").cloned().unwrap_or(json!([]));
-        let links: Vec<RdLink> =
-            serde_json::from_value(links_val).map_err(|e| e.to_string())?;
-        return Ok(RdSendOutcome::Completed {
+        let links = take_rd_links(&mut resp)?;
+        return Ok(ParsedRdSend::Completed(RdSendOutcome::Completed {
             torrent_id,
             name,
             links,
-        });
+        }));
     }
 
-    // Pending: persist to disk so the frontend can rebuild its retry
-    // queue on next launch.
     let rd_status = str_field(&resp, "rd_status");
     let progress = resp
         .get("progress")
@@ -498,17 +516,42 @@ pub async fn rd_send_magnet(
     );
     entry.last_rd_status = rd_status.clone();
     entry.last_progress = progress;
-    pending::add(&path_manager.data_dir, entry)?;
 
-    Ok(RdSendOutcome::Pending {
-        torrent_id,
-        name,
-        rd_status,
-        progress,
+    Ok(ParsedRdSend::Pending {
+        outcome: RdSendOutcome::Pending {
+            torrent_id,
+            name,
+            rd_status,
+            progress,
+        },
+        entry,
     })
 }
 
-#[derive(Serialize)]
+/// Send one magnet (by handle_id) to RD. Returns either the unrestricted
+/// links (cache hit / quick cache) or a Pending outcome. In the pending
+/// case the entry is also persisted to pending_torrents.json so the
+/// frontend's "retry" loop can find it on next launch.
+#[tauri::command]
+pub async fn rd_send_magnet(
+    sidecar: State<'_, SidecarManager>,
+    path_manager: State<'_, PathManager>,
+    handle_id: String,
+    options: Option<RdSendOptions>,
+) -> Result<RdSendOutcome, String> {
+    let opts = options.unwrap_or_default();
+    let payload = build_rd_send_payload(&handle_id, &opts);
+    let resp = sidecar.request("rd_send_magnet", payload).await?;
+    match parse_rd_send_response(resp, opts)? {
+        ParsedRdSend::Completed(outcome) => Ok(outcome),
+        ParsedRdSend::Pending { outcome, entry } => {
+            pending::add(&path_manager.data_dir, entry)?;
+            Ok(outcome)
+        }
+    }
+}
+
+#[derive(Debug, Serialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum RdCheckOutcome {
     Completed {
@@ -527,6 +570,37 @@ pub enum RdCheckOutcome {
     },
 }
 
+fn parse_rd_check_response(mut resp: Value, torrent_id: String) -> Result<RdCheckOutcome, String> {
+    ensure_ok(&resp)?;
+
+    let status = resp.get("status").and_then(|s| s.as_str()).unwrap_or("");
+    if status == "completed" {
+        let name = str_field(&resp, "name");
+        let links = take_rd_links(&mut resp)?;
+        return Ok(RdCheckOutcome::Completed {
+            torrent_id,
+            name,
+            links,
+        });
+    }
+    if status == "missing" {
+        return Ok(RdCheckOutcome::Missing { torrent_id });
+    }
+
+    let name = str_field(&resp, "name");
+    let rd_status = str_field(&resp, "rd_status");
+    let progress = resp
+        .get("progress")
+        .and_then(|n| n.as_f64())
+        .unwrap_or(0.0);
+    Ok(RdCheckOutcome::Pending {
+        torrent_id,
+        name,
+        rd_status,
+        progress,
+    })
+}
+
 /// Re-poll a previously-pending torrent. Always updates pending_torrents.json:
 ///   - on `completed` or `missing` → entry removed.
 ///   - on `pending` → entry's last_progress / last_rd_status / last_checked_at refreshed.
@@ -542,41 +616,22 @@ pub async fn rd_check_pending(
         payload["strategy"] = json!(s);
     }
     let resp = sidecar.request("rd_check_pending", payload).await?;
-    ensure_ok(&resp)?;
-
-    let status = resp.get("status").and_then(|s| s.as_str()).unwrap_or("");
-    if status == "completed" {
-        // Persisted entry no longer needed.
-        pending::remove(&path_manager.data_dir, &torrent_id)?;
-        let name = str_field(&resp, "name");
-        let links_val = resp.get("links").cloned().unwrap_or(json!([]));
-        let links: Vec<RdLink> =
-            serde_json::from_value(links_val).map_err(|e| e.to_string())?;
-        return Ok(RdCheckOutcome::Completed {
+    let outcome = parse_rd_check_response(resp, torrent_id)?;
+    match &outcome {
+        RdCheckOutcome::Completed { torrent_id, .. }
+        | RdCheckOutcome::Missing { torrent_id } => {
+            pending::remove(&path_manager.data_dir, torrent_id)?;
+        }
+        RdCheckOutcome::Pending {
             torrent_id,
-            name,
-            links,
-        });
+            rd_status,
+            progress,
+            ..
+        } => {
+            pending::update_status(&path_manager.data_dir, torrent_id, rd_status, *progress)?;
+        }
     }
-    if status == "missing" {
-        pending::remove(&path_manager.data_dir, &torrent_id)?;
-        return Ok(RdCheckOutcome::Missing { torrent_id });
-    }
-
-    // pending — refresh persisted snapshot
-    let name = str_field(&resp, "name");
-    let rd_status = str_field(&resp, "rd_status");
-    let progress = resp
-        .get("progress")
-        .and_then(|n| n.as_f64())
-        .unwrap_or(0.0);
-    pending::update_status(&path_manager.data_dir, &torrent_id, &rd_status, progress)?;
-    Ok(RdCheckOutcome::Pending {
-        torrent_id,
-        name,
-        rd_status,
-        progress,
-    })
+    Ok(outcome)
 }
 
 #[tauri::command]
@@ -637,7 +692,7 @@ pub async fn apply_legacy_import(
 
     let mut report = LegacyImportReport::default();
     let preview = legacy_import::preview(&src);
-    report.warnings.extend(preview.warnings.clone());
+    report.warnings.extend(preview.warnings);
 
     if preview.env_present {
         import_env_block(&app, &path_manager.data_dir, &sidecar, &src, &mut report).await;
@@ -821,6 +876,30 @@ async fn import_rd_token(
     }
 }
 
+fn merge_and_clamp_settings_value(
+    existing: Option<Value>,
+    patch: &Map<String, Value>,
+) -> Value {
+    let mut base = existing.unwrap_or_else(|| {
+        serde_json::to_value(crate::settings::Settings::default()).unwrap_or(Value::Null)
+    });
+    legacy_import::apply_settings_patch(&mut base, patch);
+    blank_rd_api_token(&mut base);
+    // Round-trip through the typed shape so the imported values land on disk
+    // already clamped. A legacy `.env` can carry RD_CACHE_WAIT=1, and
+    // assign_u32_setting only checks that it parses as u32 — writing that
+    // through untouched leaves a settings.json that makes every later RD send
+    // fail inside sidecar_manager's timeout gate. Non-deserializable payloads
+    // keep the raw value: the importer's job is best-effort migration, not
+    // validation, and read_settings clamps on the way out regardless.
+    if let Ok(typed) = crate::settings::Settings::deserialize(&base) {
+        if let Ok(v) = serde_json::to_value(crate::settings::clamp_rd_settings(typed)) {
+            base = v;
+        }
+    }
+    base
+}
+
 /// Merge a non-secret `.env` settings patch into the tauri-plugin-store
 /// settings.json. Always blanks `rd.api_token` belt-and-suspenders.
 fn import_env_settings_patch(
@@ -838,23 +917,7 @@ fn import_env_settings_patch(
             return None;
         }
     };
-    let mut base = store.get("settings").unwrap_or_else(|| {
-        serde_json::to_value(crate::settings::Settings::default()).unwrap_or(Value::Null)
-    });
-    legacy_import::apply_settings_patch(&mut base, patch);
-    blank_rd_api_token(&mut base);
-    // Round-trip through the typed shape so the imported values land on disk
-    // already clamped. A legacy `.env` can carry RD_CACHE_WAIT=1, and
-    // assign_u32_setting only checks that it parses as u32 — writing that
-    // through untouched leaves a settings.json that makes every later RD send
-    // fail inside sidecar_manager's timeout gate. Non-deserializable payloads
-    // keep the raw value: the importer's job is best-effort migration, not
-    // validation, and read_settings clamps on the way out regardless.
-    if let Ok(typed) = serde_json::from_value::<crate::settings::Settings>(base.clone()) {
-        if let Ok(v) = serde_json::to_value(crate::settings::clamp_rd_settings(typed)) {
-            base = v;
-        }
-    }
+    let base = merge_and_clamp_settings_value(store.get("settings"), patch);
     store.set("settings", base.clone());
     if let Err(e) = store.save() {
         report.warnings.push(format!("settings save: {e}"));
@@ -1457,6 +1520,434 @@ mod tests_task_contracts {
         let (lines, unknown) = resolved_magnets_from_response(&resp).unwrap();
         assert_eq!(lines, vec!["magnet:?xt=urn:btih:aaa".to_string()]);
         assert_eq!(unknown, 4);
+    }
+
+    #[test]
+    fn parse_rd_user_extracts_user_and_propagates_error_code() {
+        let info = parse_rd_user(json!({
+            "ok": true,
+            "user": { "username": "alice", "type": "premium", "expiration": "2027-01-01", "points": 42 }
+        }))
+        .unwrap();
+        assert_eq!(info.username, "alice");
+        assert_eq!(info.r#type, "premium");
+        assert_eq!(info.points, 42);
+
+        let err = parse_rd_user(json!({
+            "ok": false,
+            "error": { "code": "bad_token" }
+        }))
+        .unwrap_err();
+        assert_eq!(err, "bad_token");
+    }
+
+    #[test]
+    fn take_rd_links_handles_missing_and_present_arrays() {
+        let mut missing = json!({ "ok": true });
+        assert!(take_rd_links(&mut missing).unwrap().is_empty());
+
+        let mut present = json!({
+            "ok": true,
+            "links": [
+                { "original": "o", "download": "d", "filename": "f.mp4", "filesize": 10, "streamable": 1 }
+            ]
+        });
+        let links = take_rd_links(&mut present).unwrap();
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].download, "d");
+    }
+
+    fn temp_dir(tag: &str) -> PathBuf {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static COUNTER: AtomicUsize = AtomicUsize::new(0);
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let dir = std::env::temp_dir().join(format!(
+            "javdbmagnet-{tag}-{}-{}",
+            std::process::id(),
+            id
+        ));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn parse_fetch_javdb_response_handles_ok_missing_result_and_errors() {
+        let ok_res = parse_fetch_javdb_response(json!({
+            "ok": true,
+            "result": { "code": "ABC-123", "magnets": [] }
+        }))
+        .unwrap();
+        assert_eq!(ok_res["code"], json!("ABC-123"));
+
+        let ok_null = parse_fetch_javdb_response(json!({ "ok": true })).unwrap();
+        assert_eq!(ok_null, Value::Null);
+
+        let err_msg = parse_fetch_javdb_response(json!({
+            "ok": false,
+            "error": { "code": "cloudflare_block", "message": "WAF blocked" }
+        }))
+        .unwrap_err();
+        assert_eq!(err_msg, "WAF blocked");
+
+        let err_fallback = parse_fetch_javdb_response(json!({ "ok": false })).unwrap_err();
+        assert_eq!(err_fallback, "unknown error");
+    }
+
+    #[test]
+    fn extract_resolved_magnet_validates_ok_and_string_field() {
+        let m = extract_resolved_magnet(json!({
+            "ok": true,
+            "magnet": "magnet:?xt=urn:btih:1234"
+        }))
+        .unwrap();
+        assert_eq!(m, "magnet:?xt=urn:btih:1234");
+
+        for bad in [
+            json!({ "ok": true }),
+            json!({ "ok": true, "magnet": null }),
+            json!({ "ok": true, "magnet": 99 }),
+        ] {
+            assert_eq!(
+                extract_resolved_magnet(bad).unwrap_err(),
+                "response missing magnet field"
+            );
+        }
+
+        assert_eq!(
+            extract_resolved_magnet(json!({
+                "ok": false,
+                "error": { "code": "unknown_handle" }
+            }))
+            .unwrap_err(),
+            "unknown_handle"
+        );
+    }
+
+    #[test]
+    fn parse_register_magnets_response_parses_defaults_and_errors() {
+        let res = parse_register_magnets_response(json!({
+            "ok": true,
+            "registered": [
+                { "handle_id": "h-1", "magnet_redacted": "magnet:?xt=...1" },
+                { "handle_id": "h-2", "magnet_redacted": "magnet:?xt=...2", "name": "SNOS-192", "deduped": true }
+            ],
+            "invalid": ["not-a-magnet"]
+        }))
+        .unwrap();
+        assert_eq!(res.registered.len(), 2);
+        assert_eq!(res.registered[0].name, "");
+        assert!(!res.registered[0].deduped);
+        assert_eq!(res.registered[1].name, "SNOS-192");
+        assert!(res.registered[1].deduped);
+        assert_eq!(res.invalid, vec!["not-a-magnet"]);
+
+        let empty = parse_register_magnets_response(json!({ "ok": true })).unwrap();
+        assert!(empty.registered.is_empty());
+        assert!(empty.invalid.is_empty());
+
+        let err = parse_register_magnets_response(json!({
+            "ok": false,
+            "error": { "code": "bad_request" }
+        }))
+        .unwrap_err();
+        assert_eq!(err, "bad_request");
+
+        assert!(parse_register_magnets_response(json!({
+            "ok": true,
+            "registered": [123]
+        }))
+        .is_err());
+    }
+
+    #[test]
+    fn parse_forget_magnets_response_handles_counts_missing_and_errors() {
+        assert_eq!(
+            parse_forget_magnets_response(&json!({ "ok": true, "forgot": 7 })).unwrap(),
+            7
+        );
+        assert_eq!(
+            parse_forget_magnets_response(&json!({ "ok": true })).unwrap(),
+            0
+        );
+        assert_eq!(
+            parse_forget_magnets_response(&json!({
+                "ok": false,
+                "error": { "code": "bad_request" }
+            }))
+            .unwrap_err(),
+            "bad_request"
+        );
+    }
+
+    #[test]
+    fn prepare_rd_links_clipboard_trims_filters_and_counts() {
+        assert!(prepare_rd_links_clipboard(&[]).is_none());
+        assert!(prepare_rd_links_clipboard(&["  ".into(), "\n\t".into()]).is_none());
+
+        let (joined, count) = prepare_rd_links_clipboard(&[
+            "  https://dl/1  ".into(),
+            "".into(),
+            "   ".into(),
+            "\thttps://dl/2\n".into(),
+        ])
+        .expect("non-empty links");
+        assert_eq!(count, 2);
+        assert_eq!(joined, "https://dl/1\nhttps://dl/2");
+    }
+
+    #[test]
+    fn rd_send_helpers_build_payload_and_parse_completed_or_pending() {
+        let opts = RdSendOptions {
+            strategy: Some("largest".into()),
+            min_size_mb: Some(750),
+            cache_wait: Some(30),
+            code: Some("SNOS-192".into()),
+            size_label: Some("4.5GB".into()),
+        };
+        let payload = build_rd_send_payload("h-9", &opts);
+        assert_eq!(
+            payload,
+            json!({
+                "handle_id": "h-9",
+                "strategy": "largest",
+                "min_size_mb": 750,
+                "cache_wait": 30
+            })
+        );
+
+        let completed = parse_rd_send_response(
+            json!({
+                "ok": true,
+                "status": "completed",
+                "torrent_id": "T-1",
+                "name": "movie.mp4",
+                "links": [{ "original": "o", "download": "d", "filename": "movie.mp4" }]
+            }),
+            RdSendOptions::default(),
+        )
+        .unwrap();
+        match completed {
+            ParsedRdSend::Completed(RdSendOutcome::Completed {
+                torrent_id,
+                name,
+                links,
+            }) => {
+                assert_eq!(torrent_id, "T-1");
+                assert_eq!(name, "movie.mp4");
+                assert_eq!(links.len(), 1);
+            }
+            _ => panic!("expected Completed"),
+        }
+
+        let pending = parse_rd_send_response(
+            json!({
+                "ok": true,
+                "status": "pending",
+                "torrent_id": "T-2",
+                "name": "slow.mp4",
+                "rd_status": "downloading",
+                "progress": 62.5
+            }),
+            opts,
+        )
+        .unwrap();
+        match pending {
+            ParsedRdSend::Pending {
+                outcome:
+                    RdSendOutcome::Pending {
+                        torrent_id,
+                        name,
+                        rd_status,
+                        progress,
+                    },
+                entry,
+            } => {
+                assert_eq!(torrent_id, "T-2");
+                assert_eq!(name, "slow.mp4");
+                assert_eq!(rd_status, "downloading");
+                assert!((progress - 62.5).abs() < 1e-6);
+                assert_eq!(entry.code, "SNOS-192");
+                assert_eq!(entry.size_label, "4.5GB");
+                assert_eq!(entry.strategy, "smart");
+            }
+            _ => panic!("expected Pending"),
+        }
+    }
+
+    #[test]
+    fn parse_rd_check_response_handles_completed_missing_pending_and_err() {
+        match parse_rd_check_response(
+            json!({
+                "ok": true,
+                "status": "completed",
+                "name": "done.mp4",
+                "links": [{ "original": "o", "download": "d", "filename": "done.mp4" }]
+            }),
+            "T-1".into(),
+        )
+        .unwrap()
+        {
+            RdCheckOutcome::Completed {
+                torrent_id,
+                name,
+                links,
+            } => {
+                assert_eq!(torrent_id, "T-1");
+                assert_eq!(name, "done.mp4");
+                assert_eq!(links.len(), 1);
+            }
+            other => panic!("expected Completed, got {other:?}"),
+        }
+
+        match parse_rd_check_response(json!({ "ok": true, "status": "missing" }), "T-2".into())
+            .unwrap()
+        {
+            RdCheckOutcome::Missing { torrent_id } => assert_eq!(torrent_id, "T-2"),
+            other => panic!("expected Missing, got {other:?}"),
+        }
+
+        match parse_rd_check_response(
+            json!({ "ok": true, "status": "pending", "rd_status": "queued" }),
+            "T-3".into(),
+        )
+        .unwrap()
+        {
+            RdCheckOutcome::Pending {
+                torrent_id,
+                name,
+                rd_status,
+                progress,
+            } => {
+                assert_eq!(torrent_id, "T-3");
+                assert_eq!(name, "");
+                assert_eq!(rd_status, "queued");
+                assert_eq!(progress, 0.0);
+            }
+            other => panic!("expected Pending, got {other:?}"),
+        }
+
+        assert_eq!(
+            parse_rd_check_response(
+                json!({ "ok": false, "error": { "code": "rd_no_token" } }),
+                "T-4".into()
+            )
+            .unwrap_err(),
+            "rd_no_token"
+        );
+    }
+
+    #[test]
+    fn merge_and_clamp_settings_value_clamps_and_blanks_token() {
+        let mut patch = Map::new();
+        patch.insert(
+            "rd".into(),
+            json!({
+                "api_token": "INJECTED",
+                "cache_wait_seconds": 1,
+                "min_size_mb": 5_000_000,
+                "file_pick": "largest"
+            }),
+        );
+        let merged = merge_and_clamp_settings_value(
+            Some(json!({
+                "version": 1,
+                "ui": { "theme": "dark", "scale": "1.25" },
+                "rd": { "api_token": "OLD", "file_pick": "smart", "min_size_mb": 500, "cache_wait_seconds": 15 }
+            })),
+            &patch,
+        );
+        assert_eq!(merged["rd"]["api_token"], json!(""));
+        assert_eq!(merged["rd"]["cache_wait_seconds"], json!(5));
+        assert_eq!(merged["rd"]["min_size_mb"], json!(1_000_000));
+        assert_eq!(merged["rd"]["file_pick"], json!("largest"));
+        assert_eq!(merged["ui"]["theme"], json!("dark"));
+
+        // Non-deserializable existing settings still applies patch & blanks token.
+        let mut high_patch = Map::new();
+        high_patch.insert("rd".into(), json!({ "cache_wait_seconds": 9999 }));
+        let fallback_default = merge_and_clamp_settings_value(None, &high_patch);
+        assert_eq!(fallback_default["rd"]["cache_wait_seconds"], json!(300));
+        assert_eq!(fallback_default["rd"]["api_token"], json!(""));
+    }
+
+    #[test]
+    fn legacy_import_validators_and_blocks_handle_happy_and_error_paths() {
+        assert_eq!(
+            preview_legacy_import("   ".into()).unwrap_err(),
+            "source_dir is empty"
+        );
+
+        let src = temp_dir("legacy-src");
+        let data = temp_dir("legacy-data");
+
+        assert_eq!(
+            validate_legacy_source("  ", &data).unwrap_err(),
+            "source_dir is empty"
+        );
+        assert!(
+            validate_legacy_source(&src.join("missing").to_string_lossy(), &data)
+                .unwrap_err()
+                .contains("not a directory")
+        );
+        assert_eq!(
+            validate_legacy_source(&data.to_string_lossy(), &data).unwrap_err(),
+            "source_dir must not be the app data directory"
+        );
+        assert_eq!(
+            validate_legacy_source(&format!("  {}  ", src.display()), &data).unwrap(),
+            src
+        );
+
+        let prev = preview_legacy_import(src.to_string_lossy().into_owned()).unwrap();
+        assert!(prev.source_dir_valid);
+        assert!(!prev.env_present);
+
+        // cookies block: copy + same-path refusal + missing source warning
+        std::fs::write(src.join("cookies.txt"), "_jdb_session=test\n").unwrap();
+        let mut report = LegacyImportReport::default();
+        import_cookies_block(&data, &src, &mut report);
+        assert!(report.cookies_imported);
+        assert!(data.join("cookies.txt").exists());
+        assert!(report.warnings.iter().any(|w| w.contains("restart")));
+
+        let mut same_report = LegacyImportReport::default();
+        import_cookies_block(&data, &data, &mut same_report);
+        assert!(!same_report.cookies_imported);
+        assert!(same_report.warnings.iter().any(|w| w.contains("same path")));
+
+        // pending block: merges & skips duplicates; corrupt file warns
+        std::fs::write(
+            src.join("pending_torrents.json"),
+            json!([
+                { "torrent_id": "T1", "code": "ABC-1", "magnet": "magnet:?xt=urn:btih:leak" },
+                { "torrent_id": "T1", "code": "ABC-dup" }
+            ])
+            .to_string(),
+        )
+        .unwrap();
+        import_pending_block(&data, &src, &mut report);
+        assert_eq!(report.pending_imported, 1);
+        assert_eq!(report.pending_skipped, 1);
+        assert_eq!(pending::load(&data).unwrap().len(), 1);
+
+        let empty_src = temp_dir("legacy-empty");
+        let mut missing_report = LegacyImportReport::default();
+        import_pending_block(&data, &empty_src, &mut missing_report);
+        assert!(missing_report
+            .warnings
+            .iter()
+            .any(|w| w.contains("read pending JSON failed")));
+    }
+
+    #[test]
+    fn err_code_ensure_ok_and_str_field_cover_malformed_shapes() {
+        assert_eq!(_err_code(&json!({})), "unknown");
+        assert_eq!(_err_code(&json!({ "error": { "code": 123 } })), "unknown");
+        assert!(ensure_ok(&json!({ "ok": true })).is_ok());
+        assert_eq!(ensure_ok(&json!({ "ok": "true" })).unwrap_err(), "unknown");
+        assert_eq!(str_field(&json!({ "a": 42 }), "a"), "");
+        assert_eq!(str_field(&json!({ "a": "ok" }), "a"), "ok");
     }
 }
 

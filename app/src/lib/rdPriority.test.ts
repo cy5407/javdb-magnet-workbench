@@ -277,6 +277,38 @@ describe("pickRdCandidate", () => {
     pickRdCandidate(rows, preferBigger);
     expect(rows.map((r) => r.handle_id)).toEqual(before);
   });
+
+  it("keeps the earlier prefix_hd row over later prefix_hd and prefix_only rows", () => {
+    const rows = [
+      row({ handle_id: "p1-early", name: "hhd800.com@ABC-123 1080p", size: "4GB", date: "2024-01-01" }),
+      row({ handle_id: "p1-late", name: "489155.com@ABC-123 1080p", size: "8GB", date: "2025-01-01" }),
+      row({ handle_id: "p-only", name: "hhd800.com@ABC-123", tags: ["無碼"], date: "2020-01-01" }),
+    ];
+    const picked = pickRdCandidate(rows, preferBigger);
+    expect(picked?.row.handle_id).toBe("p1-early");
+    expect(picked?.tier).toBe("prefix_hd");
+  });
+
+  it("tier 3 keeps earlier prefix_only over later prefix_only and trailing plain rows", () => {
+    const rows = [
+      row({ handle_id: "p-early", name: "hhd800.com@ABC-123", size: "2GB", date: "2023-02-01" }),
+      row({ handle_id: "p-late", name: "489155.com@ABC-123", size: "9GB", date: "2025-02-01" }),
+      row({ handle_id: "plain-old", name: "ABC-123", size: "9GB", date: "2018-01-01" }),
+    ];
+    const picked = pickRdCandidate(rows, preferBigger);
+    expect(picked?.row.handle_id).toBe("p-early");
+    expect(picked?.tier).toBe("no_hd_fallback");
+  });
+
+  it("tier 3 keeps earlier plain row over later plain row when no prefixes exist", () => {
+    const rows = [
+      row({ handle_id: "plain-early", name: "ABC-123", date: "2021-01-01" }),
+      row({ handle_id: "plain-late", name: "ABC-123", date: "2026-01-01" }),
+    ];
+    const picked = pickRdCandidate(rows);
+    expect(picked?.row.handle_id).toBe("plain-early");
+    expect(picked?.tier).toBe("no_hd_fallback");
+  });
 });
 
 describe("summarizeRdLikelihood", () => {

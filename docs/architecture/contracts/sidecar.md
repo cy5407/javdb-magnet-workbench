@@ -81,7 +81,7 @@ Top-level constants ([`build_sidecar.py:28-38`](../../../spikes/pyinstaller_side
 
 **Note**: `clean()` removes the **entire** `app/src-tauri/binaries/` directory, not just the sidecar exe. If other binaries land there later, this becomes destructive — `(unverified; appears to be acceptable today because the directory only holds the sidecar)`.
 
-### `build()` ([`build_sidecar.py:98-133`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L98-L133))
+### `build()` ([`build_sidecar.py:98-136`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L98-L136))
 
 **Purpose**: Invoke PyInstaller to package `sidecar/sidecar.py` into a single-file Windows console exe.
 
@@ -94,7 +94,7 @@ Top-level constants ([`build_sidecar.py:28-38`](../../../spikes/pyinstaller_side
 
 **Calls**: `Path.exists()`, `subprocess.check_call(cmd, cwd=REPO_ROOT)`.
 
-PyInstaller command ([`build_sidecar.py:104-131`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L104-L131)):
+PyInstaller command ([`build_sidecar.py:104-134`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L104-L134)):
 
 ```
 <python> -m PyInstaller
@@ -113,12 +113,13 @@ PyInstaller command ([`build_sidecar.py:104-131`](../../../spikes/pyinstaller_si
     --hidden-import realdebrid
     --hidden-import app_logging
     --hidden-import rd_outcome_log         # top-level import, Analysis finds it anyway; listed so the bundle is explicit
+    --exclude-module chardet                 # LGPL; force requests to use charset-normalizer (MIT)
     <repo>/sidecar/sidecar.py
 ```
 
 `cwd=REPO_ROOT` is set so relative imports resolve from the repo root.
 
-### `post_build()` ([`build_sidecar.py:136-153`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L136-L153))
+### `post_build()` ([`build_sidecar.py:139-156`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L139-L156))
 
 **Purpose**: Verify the exe was produced; print size, usage hint, and log-dir hint to stderr.
 
@@ -131,7 +132,7 @@ PyInstaller command ([`build_sidecar.py:104-131`](../../../spikes/pyinstaller_si
 
 **Calls**: `Path.exists()`, `Path.stat()`, `print(..., file=sys.stderr)`.
 
-### Entry point: `if __name__ == "__main__":` ([`build_sidecar.py:156-162`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L156-L162))
+### Entry point: `if __name__ == "__main__":` ([`build_sidecar.py:159-165`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L159-L165))
 
 Sequence:
 1. `pinned = ensure_pinned_deps()` — fail fast on missing / mismatched packages.
@@ -149,7 +150,7 @@ Sequence:
 - `spikes/pyinstaller_sidecar/build/` — PyInstaller intermediates.
 - `spikes/pyinstaller_sidecar/sidecar-x86_64-pc-windows-msvc.spec` — generated spec file.
 
-**Files explicitly NOT bundled**: `.env`, `cookies.txt` (no `--add-data` flags). Confirmed by absence in [`build_sidecar.py:104-131`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L104-L131).
+**Files explicitly NOT bundled**: `.env`, `cookies.txt` (no `--add-data` flags). Confirmed by absence in [`build_sidecar.py:104-134`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L104-L134).
 
 ---
 

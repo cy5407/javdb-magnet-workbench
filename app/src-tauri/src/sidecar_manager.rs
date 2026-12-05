@@ -88,10 +88,13 @@ impl SidecarInner {
     }
 }
 
-/// Route one complete stdout JSON line to its matching pending waiter.
+/// Route one parsed stdout JSON response to its matching pending waiter.
 /// Returns `false` if protocol corruption caused the sidecar to be marked dead.
-fn dispatch_stdout_line(inner: &mut SidecarInner, response_line: &str) -> bool {
-    let resp: Value = match serde_json::from_str(response_line) {
+fn dispatch_parsed_response(
+    inner: &mut SidecarInner,
+    parsed: Result<Value, serde_json::Error>,
+) -> bool {
+    let resp = match parsed {
         Ok(v) => v,
         Err(e) => {
             inner.mark_dead(format!("response parse failed: {e}"));
@@ -109,6 +112,13 @@ fn dispatch_stdout_line(inner: &mut SidecarInner, response_line: &str) -> bool {
             false
         }
     }
+}
+
+/// Route one complete stdout JSON line to its matching pending waiter.
+/// Returns `false` if protocol corruption caused the sidecar to be marked dead.
+#[cfg(test)]
+fn dispatch_stdout_line(inner: &mut SidecarInner, response_line: &str) -> bool {
+    dispatch_parsed_response(inner, serde_json::from_str(response_line))
 }
 
 impl Drop for SidecarInner {
@@ -218,16 +228,28 @@ pub fn sidecar_command<R: Runtime>(
         .envs(sidecar_env(paths)))
 }
 
+/// Find the next `\n`-terminated line starting at `start` in `buffer`.
+/// Returns `Some((line_end, next_start))` where `buffer[start..line_end]`
+/// excludes any trailing `\r?\n` and `next_start` is the byte after `\n`.
+fn next_line_bounds(buffer: &[u8], start: usize) -> Option<(usize, usize)> {
+    let rel = buffer[start..].iter().position(|b| *b == b'\n')?;
+    let nl = start + rel;
+    let line_end = if nl > start && buffer[nl - 1] == b'\r' {
+        nl - 1
+    } else {
+        nl
+    };
+    Some((line_end, nl + 1))
+}
+
 /// Drain one `\n`-terminated line from `buffer`, stripping the trailing
 /// `\n` and any preceding `\r`. Returns `None` when no newline is present.
+#[cfg(test)]
 fn drain_line(buffer: &mut Vec<u8>) -> Option<String> {
-    let idx = buffer.iter().position(|b| *b == b'\n')?;
-    let mut line_bytes: Vec<u8> = buffer.drain(..=idx).collect();
-    line_bytes.pop();
-    if line_bytes.last() == Some(&b'\r') {
-        line_bytes.pop();
-    }
-    Some(String::from_utf8_lossy(&line_bytes).to_string())
+    let (line_end, next_start) = next_line_bounds(buffer, 0)?;
+    let line = String::from_utf8_lossy(&buffer[..line_end]).into_owned();
+    buffer.drain(..next_start);
+    Some(line)
 }
 
 impl SidecarManager {
@@ -260,11 +282,22 @@ impl SidecarManager {
                 match event {
                     CommandEvent::Stdout(bytes) => {
                         buffer.extend_from_slice(&bytes);
-                        while let Some(line) = drain_line(&mut buffer) {
+                        let mut start = 0;
+                        while let Some((line_end, next_start)) = next_line_bounds(&buffer, start) {
+                            // Parse JSON outside the mutex so large payloads do not
+                            // block concurrent `request()` stdin writes.
+                            let line = String::from_utf8_lossy(&buffer[start..line_end]);
+                            let parsed = serde_json::from_str::<Value>(line.as_ref());
+                            start = next_start;
                             let mut guard = reader_inner.lock().await;
-                            if !dispatch_stdout_line(&mut guard, &line) {
+                            if !dispatch_parsed_response(&mut guard, parsed) {
                                 return;
                             }
+                        }
+                        if start == buffer.len() {
+                            buffer.clear();
+                        } else if start > 0 {
+                            buffer.drain(..start);
                         }
                     }
                     CommandEvent::Stderr(_) => {
@@ -328,9 +361,8 @@ impl SidecarManager {
             obj.insert("cmd".to_string(), Value::String(cmd.to_string()));
             obj.insert("request_id".to_string(), Value::String(req_id.clone()));
 
-            let line = serde_json::to_string(&Value::Object(obj))
+            let mut bytes = serde_json::to_vec(&obj)
                 .map_err(|e| format!("serialize failed: {e}"))?;
-            let mut bytes = line.into_bytes();
             bytes.push(b'\n');
 
             let (tx, rx) = oneshot::channel();
@@ -386,9 +418,10 @@ fn require_ok(resp: &Value, what: &str) -> Result<(), String> {
     if resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
         return Ok(());
     }
-    let fallback = format!("{what} failed");
-    let msg = error_message(resp).unwrap_or(&fallback);
-    Err(format!("sidecar {what} failed: {msg}"))
+    match error_message(resp) {
+        Some(msg) => Err(format!("sidecar {what} failed: {msg}")),
+        None => Err(format!("sidecar {what} failed: {what} failed")),
+    }
 }
 
 #[cfg(test)]
@@ -675,6 +708,81 @@ mod tests {
         ] {
             assert!(sidecar_env(&paths).is_empty(), "for {paths}");
         }
+    }
+
+    #[test]
+    fn next_line_bounds_scans_consecutive_lines_and_partial_tail() {
+        let buf = b"{\"a\":1}\r\n\n{\"b\":2}\n{\"partial\":";
+        let (e1, s1) = next_line_bounds(buf, 0).expect("line 1");
+        assert_eq!(&buf[0..e1], br#"{"a":1}"#);
+
+        let (e2, s2) = next_line_bounds(buf, s1).expect("empty line 2");
+        assert_eq!(&buf[s1..e2], b"");
+
+        let (e3, s3) = next_line_bounds(buf, s2).expect("line 3");
+        assert_eq!(&buf[s2..e3], br#"{"b":2}"#);
+
+        assert!(next_line_bounds(buf, s3).is_none());
+    }
+
+    #[test]
+    fn next_line_bounds_handles_leading_crlf_and_standalone_cr() {
+        let buf = b"\r\nabc\rdef\n";
+        let (e1, s1) = next_line_bounds(buf, 0).expect("leading crlf");
+        assert_eq!(&buf[0..e1], b"");
+        let (e2, s2) = next_line_bounds(buf, s1).expect("standalone cr preserved");
+        assert_eq!(&buf[s1..e2], b"abc\rdef");
+        assert_eq!(s2, buf.len());
+    }
+
+    #[test]
+    fn dispatch_stdout_line_missing_or_non_string_request_id_marks_dead() {
+        for line in [r#"{"ok":true}"#, r#"{"ok":true,"request_id":123}"#] {
+            let mut inner = SidecarInner {
+                child: None,
+                pending: HashMap::new(),
+                request_counter: 1,
+                dead: None,
+            };
+            let (tx, mut rx) = oneshot::channel();
+            inner.pending.insert("r-1".to_string(), tx);
+
+            assert!(!dispatch_stdout_line(&mut inner, line));
+            assert!(inner.dead.as_deref().unwrap().contains("unexpected request_id: None"));
+            assert!(rx.try_recv().unwrap().is_err());
+        }
+    }
+
+    #[test]
+    fn require_ok_and_error_message_cover_success_fallback_and_non_bool() {
+        assert!(require_ok(&json!({"ok": true}), "hello").is_ok());
+
+        let fallback = require_ok(&json!({"ok": false}), "handshake").unwrap_err();
+        assert_eq!(fallback, "sidecar handshake failed: handshake failed");
+
+        let non_bool = require_ok(&json!({"ok": "true"}), "ping").unwrap_err();
+        assert_eq!(non_bool, "sidecar ping failed: ping failed");
+
+        assert_eq!(error_message(&json!({})), None);
+        assert_eq!(error_message(&json!({"error": "str"})), None);
+        assert_eq!(error_message(&json!({"error": {"message": 123}})), None);
+        assert_eq!(
+            error_message(&json!({"error": {"message": "boom"}})),
+            Some("boom")
+        );
+    }
+
+    #[tokio::test]
+    async fn request_validates_timeout_before_dead_check_and_rejects_when_dead() {
+        let sidecar = SidecarManager::dead_for_tests("test down");
+        let bad_wait = sidecar
+            .request("rd_send_magnet", json!({"cache_wait": 1}))
+            .await
+            .unwrap_err();
+        assert!(bad_wait.contains("below floor"), "got: {bad_wait}");
+
+        let dead_err = sidecar.request("ping", Value::Null).await.unwrap_err();
+        assert_eq!(dead_err, "sidecar is dead: test down");
     }
 
     // sidecar_command's wiring tests live in tests/sidecar_command.rs: they

@@ -11,7 +11,7 @@
 1. **磁力未被 RD 快取**（其他人沒下載過）→ RD 真的在從 BT 下載，需要 5–30 分鐘
 2. `cache_wait_seconds` 設太短，**RD 還在判定就被本機放棄**
 3. RD 遲遲沒把 magnet 轉成檔案清單（`magnet_conversion` 卡住，常見於 seeder 很少的磁力），cache_wait 內連選檔都來不及
-4. RD Premium 過期 → 401 全失敗（但這會走 error 不是 pending；詳見 [rd-token.md](rd-token.md)）
+4. RD Premium 過期 → HTTP 403 全失敗（這會走 error 不是 pending；詳見 [rd-token.md](rd-token.md)）
 
 ## 檢查
 
@@ -61,7 +61,7 @@ Select-String -Path "$env:LOCALAPPDATA\JavDBMagnet\logs\debug.log*" `
 3. 已完成 → 自動移出 pending、產生直連，並自動複製到剪貼簿
 4. 還在下載 → 待處理表格的「RD 狀態」「進度」欄更新為 RD 端最新值
 
-如果 30 分鐘還是 `downloading 0%`，那磁力大概率沒 seeder，到 RD 後台刪掉是合理動作。
+如果 30 分鐘還是 `downloading 0%`，那磁力多半沒 seeder，到 RD 後台刪掉是合理動作。
 
 ### cache_wait 太短
 

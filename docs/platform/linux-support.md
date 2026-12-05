@@ -16,13 +16,13 @@
 | 2 | Linux sidecar binary 不存在 | build script 失敗 | **阻斷** |
 | 3 | `JAVDB_LOG_DIR` 從未被設定 | ~~所有 Python 日誌靜默消失~~ **已修**（spawn 時由 `sidecar_manager.rs` 注入） | ✅ 完成 |
 | 4 | 「打開資料夾」只實作 Windows | 回錯誤訊息，不崩 | 功能退化 |
-| 5 | 憑證儲存需要 keyring daemon | 無頭環境會失敗 | 環境相依 |
+| 5 | 憑證儲存需要 keyring daemon | 無圖形介面（headless）環境會失敗 | 環境相依 |
 | 6 | 打包腳本寫死 Windows | 無法產出 Linux 安裝檔 | 建置流程 |
 
-實測結論：第 1 項已修，正式 build／package 仍須補上 2。若目的只是執行 Rust lib gate，
+實測結論：第 1 項已修，正式 build／package 仍須補上 2。若目的只是執行 Rust 測試，
 可用 `TAURI_CONFIG='{"bundle":{"externalBin":[]}}' cargo test --lib` 排除打包期
-externalBin 檢查；在可用的 D-Bus keyring 環境下 **81 passed / 0 failed**（2026-08-01 實測；lib 單元測試
-目前共 89 個）。
+externalBin 檢查；在可用的 D-Bus keyring 環境下 **81 passed / 0 failed**（2026-08-01 實測；目前
+`lib` 單元測試共 127 個，加上 `tests/sidecar_command.rs` 整合測試 2 個共 129 個，可改用 `--no-fail-fast --tests` 一次執行）。
 
 ---
 
@@ -69,8 +69,7 @@ keyring = { version = "3", features = ["linux-native-sync-persistent", "crypto-r
 ```
 
 **驗證**：套用後 `cargo check` 越過此錯誤，`cargo test --lib` 得到 81 passed。
-這個修改對 Windows 是純減法（不再拉入 macOS／Linux 後端），理論上不影響現有行為，
-但**尚未在 Windows 上實測**。
+這個修改對 Windows 是純減法（不再拉入 macOS／Linux 後端），2026-08-01 當下尚未在 Windows 上實測；**已於 2026-08-02 在 Windows 實測通過**（見 [`windows-build.md`](windows-build.md) 第 1 節）。
 
 ## 2. Linux sidecar binary（阻斷）
 
@@ -150,7 +149,7 @@ debug.log  rd_outcomes.jsonl
 
 ## 4. 「打開資料夾」只實作 Windows（功能退化）
 
-`app/src-tauri/src/commands.rs:1285-1309` 的 `open_in_explorer` 只有
+`app/src-tauri/src/commands.rs:1344-1368` 的 `open_in_explorer` 只有
 `#[cfg(target_os = "windows")]` 分支呼叫 `explorer.exe`，其他平台回
 `open_in_explorer not implemented for this OS`。
 
@@ -161,7 +160,7 @@ debug.log  rd_outcomes.jsonl
 
 RD token 與 JavDB cookies 存在 OS keyring（`secret_store.rs` / `cookie_store.rs`）。
 Linux 走 D-Bus Secret Service，需要 GNOME Keyring 或 KWallet 在跑。
-無頭／容器環境沒有 daemon 時 `keyring::Entry` 會失敗，且**目前沒有降級路徑**。
+無圖形介面（headless）／容器環境沒有 daemon 時 `keyring::Entry` 會失敗，且**目前沒有降級路徑**。
 
 ## 6. 打包與發布腳本（建置流程）
 
@@ -183,11 +182,10 @@ Tauri v2 在 Linux 需要 WebKitGTK。本次驗證機器上皆已具備：
 
 ---
 
-## 未驗證的部分（誠實標示）
+## 尚未驗證的部分
 
 - **GUI 實際啟動與操作**：只做到 `cargo check` / `cargo test --lib` 與 sidecar
   協定 smoke，**沒有真的把視窗開起來點過**。
-- **Windows 迴歸**：第 1 項的 Cargo.toml 修改未在 Windows 上實測。
 - **無 D-Bus／無 Secret Service 的降級行為**：尚未提供或驗證。具備 D-Bus keyring
   的 Linux 環境已由 `commands.rs` 的 `tests_cookies_e2e`（Rust cookies 端對端測試，目前 13 個）
   驗證實際讀寫與還原。
@@ -195,7 +193,7 @@ Tauri v2 在 Linux 需要 WebKitGTK。本次驗證機器上皆已具備：
 
 ## 若決定支援 Linux，建議順序
 
-1. 第 1 項已完成；Linux 開發機可用文件開頭列出的 `TAURI_CONFIG=... cargo test --lib`
-   執行 Rust lib gate。
+1. 第 1 項已完成；Linux 開發機可用本頁開頭列出的 `TAURI_CONFIG=... cargo test --no-fail-fast --tests`（或 `--lib`）
+   執行 Rust 測試。
 2. 第 3 項（`JAVDB_LOG_DIR`）已完成；剩下的是在 Linux 上重跑第 3 節的實測。
 3. 第 2、4、5、6 項屬於「真的要出 Linux 版」才需要，不必為了開發便利而做。

@@ -178,6 +178,19 @@ export interface ScrapeOptions {
   now?: () => number;
 }
 
+function clampRetryAfterMs(retryAfterMs: number | null): number | null {
+  return retryAfterMs !== null && retryAfterMs > 0
+    ? Math.min(retryAfterMs, MAX_RETRY_AFTER_MS)
+    : null;
+}
+
+function applyRetryAfterFloor(
+  baseWaitMs: number,
+  explicitMs: number | null,
+): number {
+  return explicitMs !== null ? Math.max(baseWaitMs, explicitMs) : baseWaitMs;
+}
+
 // Production wrapper around Tauri invoke; unit tests always inject a fake fetcher.
 /* c8 ignore next 2 */
 const defaultFetcher = (url: string, batchId: string): Promise<FetchResult> =>
@@ -410,10 +423,7 @@ class AdaptiveConcurrencyGate {
 
   recordThrottle(epoch: number, retryAfterMs: number | null = null): number {
     const now = this.resolved.now();
-    const explicitMs =
-      retryAfterMs !== null && retryAfterMs > 0
-        ? Math.min(retryAfterMs, MAX_RETRY_AFTER_MS)
-        : null;
+    const explicitMs = clampRetryAfterMs(retryAfterMs);
     // Coalesce simultaneous failures from the same flight epoch so a single
     // burst of 429/403 responses halves concurrency and bumps streak once,
     // while still allowing a sibling's larger Retry-After to extend cooldown.
@@ -429,7 +439,7 @@ class AdaptiveConcurrencyGate {
       // still in flight; enforce at least retryWaitRange (or larger Retry-After)
       // rather than returning 0ms or a sub-floor Retry-After.
       const fallback = randomDelayMs(...this.resolved.retryWaitRange);
-      const lateWaitMs = explicitMs !== null ? Math.max(fallback, explicitMs) : fallback;
+      const lateWaitMs = applyRetryAfterFloor(fallback, explicitMs);
       if (lateWaitMs > 0) {
         this.cooldownUntil = Math.max(this.cooldownUntil, now + lateWaitMs);
       }
@@ -445,7 +455,7 @@ class AdaptiveConcurrencyGate {
     const backoffMs = Math.min(base * mult, cap);
     // Honor server Retry-After when longer than our backoff, without letting a
     // tiny/clock-skewed Retry-After undercut the anti-blocking floor.
-    const waitMs = explicitMs !== null ? Math.max(backoffMs, explicitMs) : backoffMs;
+    const waitMs = applyRetryAfterFloor(backoffMs, explicitMs);
     if (waitMs > 0) {
       this.cooldownUntil = Math.max(this.cooldownUntil, now + waitMs);
     }
@@ -537,14 +547,12 @@ async function fetchGroupWithRetry(
         holdingSlot = false;
         gate.release();
       }
-      const explicitMs =
-        retryAfterMs !== null && retryAfterMs > 0
-          ? Math.min(retryAfterMs, MAX_RETRY_AFTER_MS)
-          : null;
-      const fallbackBackoff = randomDelayMs(...resolved.retryWaitRange);
-      const seqBackoff =
-        explicitMs !== null ? Math.max(fallbackBackoff, explicitMs) : fallbackBackoff;
-      const backoff = waitMs ?? seqBackoff;
+      const backoff =
+        waitMs ??
+        applyRetryAfterFloor(
+          randomDelayMs(...resolved.retryWaitRange),
+          clampRetryAfterMs(retryAfterMs),
+        );
       await resolved.sleep(backoff);
       if (resolved.signal?.aborted) {
         group.status = "pending";

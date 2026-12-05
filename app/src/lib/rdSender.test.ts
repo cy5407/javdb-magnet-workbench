@@ -686,6 +686,33 @@ describe("applyRetryEventToProgressRows", () => {
     expect(out[0].error_code).toBe("rd_torrent_missing");
     expect(out[0].completed_at).toBe(FIRST_COMPLETED_AT);
   });
+
+  it("does not guess when multiple legacy in_pending rows without torrent_id share the same code", () => {
+    const rows = [
+      progress({ handle_id: "h-1", code: "DUP-001", status: "in_pending" }),
+      progress({ handle_id: "h-2", code: "DUP-001", status: "in_pending" }),
+    ];
+    const ev = completedEvent({
+      torrent_id: "tid-dup",
+      entry: entry({ torrent_id: "tid-dup", code: "DUP-001" }),
+    });
+    const out = applyRetryEventToProgressRows(rows, ev, "2026-06-20T09:00:00.000Z");
+    expect(out).toBe(rows);
+    expect(out.every((r) => r.status === "in_pending")).toBe(true);
+  });
+
+  it("sendBatch with concurrency >= 2 and pre-aborted signal skips fetching", async () => {
+    const ctrl = new AbortController();
+    ctrl.abort();
+    const fetcher = vi.fn(async () => ok("never"));
+    const out = await sendBatch([item(1), item(2)], () => {}, {
+      signal: ctrl.signal,
+      concurrency: 2,
+      fetcher,
+    });
+    expect(fetcher).not.toHaveBeenCalled();
+    expect(out.every((r) => r.status === "pending")).toBe(true);
+  });
 });
 
 describe("rdErrorMessage", () => {

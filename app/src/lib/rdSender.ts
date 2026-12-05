@@ -78,6 +78,7 @@ export function sortCompletedRowsByCompletionTime<T extends { completed_at?: str
   rows: T[],
   missingCompletedAtFallback: string,
 ): T[] {
+  if (rows.length <= 1) return rows.slice();
   return rows
     .map((row, index) => ({
       row,
@@ -255,15 +256,15 @@ function findRetryProgressIndex(
   const torrentIndex = rows.findIndex((row) => row.torrent_id === ev.torrent_id);
   if (torrentIndex >= 0) return torrentIndex;
 
-  const codeMatches = rows
-    .map((row, index) => ({ row, index }))
-    .filter(
-      ({ row }) =>
-        !row.torrent_id &&
-        row.status === "in_pending" &&
-        row.code === ev.entry.code,
-    );
-  return codeMatches.length === 1 ? codeMatches[0].index : -1;
+  let matchIndex = -1;
+  for (let i = 0; i < rows.length; i++) {
+    const row = rows[i];
+    if (!row.torrent_id && row.status === "in_pending" && row.code === ev.entry.code) {
+      if (matchIndex >= 0) return -1;
+      matchIndex = i;
+    }
+  }
+  return matchIndex;
 }
 
 export function applyRetryEventToProgressRows(

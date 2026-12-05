@@ -101,13 +101,10 @@ pub fn parse_env(content: &str) -> ParsedEnv {
         if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        let (key, value) = match line.split_once('=') {
-            Some(kv) => kv,
-            None => {
-                out.warnings
-                    .push(format!("ignored malformed line: {line}"));
-                continue;
-            }
+        let Some((key, value)) = line.split_once('=') else {
+            out.warnings
+                .push(format!("ignored malformed line: {line}"));
+            continue;
         };
         let unquoted = strip_matched_quotes(value.trim());
         dispatch_env_entry(key.trim(), unquoted, &mut rd, &mut ui, &mut out);
@@ -333,7 +330,7 @@ fn read_env_for_preview(env_path: &Path) -> (bool, Vec<String>, Vec<String>) {
 /// Read pending JSON for `preview`: returns `(count, optional_warning)`.
 fn read_pending_count(pending_path: &Path) -> (usize, Option<String>) {
     match fs::read_to_string(pending_path) {
-        Ok(s) => match serde_json::from_str::<Vec<Value>>(&s) {
+        Ok(s) => match serde_json::from_str::<Vec<serde::de::IgnoredAny>>(&s) {
             Ok(arr) => (arr.len(), None),
             Err(_) => (0, Some("pending_torrents.json is not a JSON array".into())),
         },
@@ -717,5 +714,90 @@ RD_MIN_SIZE_MB=700
         let raw = serde_json::to_string(&base).unwrap();
         assert!(!raw.contains("OLD_LEAK"), "{raw}");
         assert!(!raw.contains("INJECTED_TOKEN"), "{raw}");
+    }
+
+    #[test]
+    fn parse_env_handles_quote_edge_cases_and_blank_string_settings() {
+        let env = "UI_THEME=\"\"\nUI_SCALE=''\nRD_FILE_PICK=a\nUI_THEME='dark\"\n";
+        let p = parse_env(env);
+        // Blank quoted UI_SCALE='' is ignored, single-char value 'a' stays intact,
+        // and mismatched quote "'dark\"" is not stripped.
+        assert_eq!(p.settings_patch["rd"]["file_pick"], json!("a"));
+        assert_eq!(p.settings_patch["ui"]["theme"], json!("'dark\""));
+        assert!(p.settings_patch["ui"].get("scale").is_none());
+    }
+
+    #[test]
+    fn sanitize_pending_entry_handles_non_objects_and_defaults() {
+        assert!(sanitize_pending_entry(&json!(123)).is_none());
+        assert!(sanitize_pending_entry(&json!("str")).is_none());
+
+        let entry = sanitize_pending_entry(&json!({
+            "torrent_id": "  T99  ",
+            "strategy": "",
+            "added_at": "",
+            "last_checked_at": "2026-06-01T00:00:00Z"
+        }))
+        .expect("valid entry");
+        assert_eq!(entry.torrent_id, "T99");
+        assert_eq!(entry.strategy, "smart");
+        assert!(!entry.added_at.is_empty());
+        assert_eq!(
+            entry.last_checked_at.as_deref(),
+            Some("2026-06-01T00:00:00Z")
+        );
+    }
+
+    #[test]
+    fn merge_legacy_pending_skips_corrupt_items_and_rejects_non_array() {
+        let mixed = json!([
+            { "torrent_id": "A" },
+            { "code": "missing-id" },
+            123
+        ])
+        .to_string();
+        let (merged, imported, skipped) = merge_legacy_pending(&mixed, &[]).unwrap();
+        assert_eq!(merged.len(), 1);
+        assert_eq!(imported, 1);
+        assert_eq!(skipped, 2);
+
+        let err = merge_legacy_pending("{}", &[]).unwrap_err();
+        assert!(err.contains("parse pending JSON"));
+    }
+
+    #[test]
+    fn preview_handles_empty_dir_and_corrupt_pending_json() {
+        let empty = temp_dir();
+        let p_empty = preview(&empty);
+        assert!(p_empty.source_dir_valid);
+        assert!(!p_empty.env_present);
+        assert!(!p_empty.cookies_present);
+        assert!(!p_empty.pending_present);
+        assert!(p_empty.warnings.is_empty());
+
+        let corrupt = temp_dir();
+        write(corrupt.join(LEGACY_PENDING_FILE), "{}").unwrap();
+        let p_corrupt = preview(&corrupt);
+        assert!(p_corrupt.pending_present);
+        assert_eq!(p_corrupt.pending_count, 0);
+        assert!(p_corrupt
+            .warnings
+            .iter()
+            .any(|w| w.contains("not a JSON array")));
+    }
+
+    #[test]
+    fn apply_settings_patch_handles_scalar_and_non_object_targets() {
+        let mut base = json!({ "version": 1, "ui": "corrupt" });
+        let mut patch = Map::new();
+        patch.insert("version".into(), json!(2));
+        patch.insert("ui".into(), json!({ "theme": "dark" }));
+        apply_settings_patch(&mut base, &patch);
+        assert_eq!(base["version"], json!(2));
+        assert_eq!(base["ui"], json!("corrupt"));
+
+        let mut non_obj = Value::Null;
+        apply_settings_patch(&mut non_obj, &patch);
+        assert_eq!(non_obj, Value::Null);
     }
 }

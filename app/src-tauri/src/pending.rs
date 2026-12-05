@@ -91,11 +91,11 @@ fn pending_path(data_dir: &Path) -> PathBuf {
 /// Read the pending list from disk. Missing file returns `[]`.
 pub fn load(data_dir: &Path) -> Result<Vec<PendingEntry>, String> {
     let path = pending_path(data_dir);
-    if !path.exists() {
-        return Ok(Vec::new());
-    }
-    let metadata = fs::metadata(&path)
-        .map_err(|e| format!("stat {}: {e}", path.display()))?;
+    let metadata = match fs::metadata(&path) {
+        Ok(m) => m,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("stat {}: {e}", path.display())),
+    };
     if metadata.len() > MAX_PENDING_FILE_BYTES {
         return Err(format!(
             "{} exceeds max size ({} > {} bytes)",
@@ -285,5 +285,42 @@ mod tests {
         fs::write(&path, body).unwrap();
         let list = load(&d).expect("under-limit file must load");
         assert!(list.is_empty());
+    }
+
+    #[test]
+    fn load_whitespace_only_returns_empty_and_invalid_json_errors() {
+        let d = temp_dir();
+        let path = pending_path(&d);
+        fs::write(&path, "   \r\n\t ").unwrap();
+        assert!(load(&d).unwrap().is_empty());
+
+        fs::write(&path, "{not an array").unwrap();
+        let err = load(&d).expect_err("corrupt JSON must error");
+        assert!(err.contains("parse"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn remove_existing_preserves_other_entries_and_update_missing_is_noop() {
+        let d = temp_dir();
+        add(&d, sample("A")).unwrap();
+        add(&d, sample("B")).unwrap();
+
+        let unchanged = update_status(&d, "MISSING", "downloaded", 100.0).unwrap();
+        assert_eq!(unchanged.len(), 2);
+        assert_eq!(unchanged[0].last_rd_status, "");
+
+        let remaining = remove(&d, "A").unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].torrent_id, "B");
+        assert_eq!(load(&d).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn save_creates_missing_dir_and_leaves_no_tmp_file() {
+        let base = temp_dir();
+        let nested = base.join("nested").join("data");
+        save(&nested, &[sample("A")]).unwrap();
+        assert!(pending_path(&nested).exists());
+        assert!(!pending_path(&nested).with_extension("json.tmp").exists());
     }
 }

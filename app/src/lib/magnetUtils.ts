@@ -51,10 +51,7 @@ export function isManualGroup(group: Pick<ScrapedGroup, "url">): boolean {
   return group.url.startsWith("manual://");
 }
 
-/** Case-insensitive haystack search across name / size / tags / date. */
-export function matchesKeyword(row: MagnetRow, keyword: string): boolean {
-  if (!keyword) return true;
-  const needle = keyword.toLowerCase();
+function matchesNormalizedKeyword(row: MagnetRow, needle: string): boolean {
   if (row.name.toLowerCase().includes(needle)) return true;
   if (row.size.toLowerCase().includes(needle)) return true;
   if (row.date.toLowerCase().includes(needle)) return true;
@@ -62,6 +59,12 @@ export function matchesKeyword(row: MagnetRow, keyword: string): boolean {
     if (t.toLowerCase().includes(needle)) return true;
   }
   return false;
+}
+
+/** Case-insensitive haystack search across name / size / tags / date. */
+export function matchesKeyword(row: MagnetRow, keyword: string): boolean {
+  if (!keyword) return true;
+  return matchesNormalizedKeyword(row, keyword.toLowerCase());
 }
 
 /**
@@ -84,14 +87,23 @@ export function filterRows(
   rows: MagnetRow[],
   filter: FilterState,
 ): MagnetRow[] {
+  const needle = filter.keyword ? filter.keyword.toLowerCase() : "";
+  const minGb =
+    filter.min_size_gb !== null && filter.min_size_gb > 0
+      ? filter.min_size_gb
+      : null;
+  const maxGb =
+    filter.max_size_gb !== null && filter.max_size_gb > 0
+      ? filter.max_size_gb
+      : null;
+
   return rows.filter((row) => {
-    if (!matchesKeyword(row, filter.keyword)) return false;
+    if (needle && !matchesNormalizedKeyword(row, needle)) return false;
     if (filter.hd_only && !isHd(row)) return false;
-    if (filter.min_size_gb !== null && filter.min_size_gb > 0) {
-      if (parseSizeGb(row.size) < filter.min_size_gb) return false;
-    }
-    if (filter.max_size_gb !== null && filter.max_size_gb > 0) {
-      if (parseSizeGb(row.size) > filter.max_size_gb) return false;
+    if (minGb !== null || maxGb !== null) {
+      const sizeGb = parseSizeGb(row.size);
+      if (minGb !== null && sizeGb < minGb) return false;
+      if (maxGb !== null && sizeGb > maxGb) return false;
     }
     return true;
   });
@@ -109,16 +121,26 @@ export function filterRows(
  * Empty input → empty output. Returns a NEW array.
  */
 /**
- * Single-best pick via a comparator. The comparator returns true when
- * `cur` is strictly better than `acc`, so leftmost-on-tie is preserved
- * (matches the original `>`/`<` reduce semantics).
+ * Single-best pick via a pre-extracted score. `isBetter` returns true when
+ * `cur` is strictly better than `best`, preserving leftmost-on-tie while
+ * computing each row's score only once.
  */
-function pickBy(
+function pickByScore<S>(
   rows: MagnetRow[],
-  isBetter: (cur: MagnetRow, acc: MagnetRow) => boolean,
+  scoreOf: (row: MagnetRow) => S,
+  isBetter: (cur: S, best: S) => boolean,
 ): MagnetRow[] {
-  if (rows.length === 0) return [];
-  return [rows.reduce((acc, cur) => (isBetter(cur, acc) ? cur : acc), rows[0])];
+  let bestRow = rows[0];
+  let bestScore = scoreOf(bestRow);
+  for (let i = 1; i < rows.length; i++) {
+    const curRow = rows[i];
+    const curScore = scoreOf(curRow);
+    if (isBetter(curScore, bestScore)) {
+      bestRow = curRow;
+      bestScore = curScore;
+    }
+  }
+  return [bestRow];
 }
 
 /**
@@ -141,19 +163,17 @@ export function applyGroupPick(
   if (pick === "all") return rows.slice();
 
   if (pick === "largest") {
-    return pickBy(rows, (a, b) => parseSizeGb(a.size) > parseSizeGb(b.size));
+    return pickByScore(rows, (r) => parseSizeGb(r.size), (a, b) => a > b);
   }
   if (pick === "smallest") {
-    return pickBy(rows, (a, b) => parseSizeGb(a.size) < parseSizeGb(b.size));
+    return pickByScore(rows, (r) => parseSizeGb(r.size), (a, b) => a < b);
   }
   if (pick === "fewest_files") {
-    return pickBy(rows, (a, b) => {
-      const ac = parseFileCount(a.size);
-      const bc = parseFileCount(b.size);
-      if (ac !== bc) return ac < bc;
-      // tie-break: prefer larger file size (more likely to be the main video)
-      return parseSizeGb(a.size) > parseSizeGb(b.size);
-    });
+    return pickByScore(
+      rows,
+      (r) => ({ files: parseFileCount(r.size), sizeGb: parseSizeGb(r.size) }),
+      (a, b) => (a.files !== b.files ? a.files < b.files : a.sizeGb > b.sizeGb),
+    );
   }
   if (pick === "rd_ready") {
     // `rows` is non-empty by the guard above, so pickRdReadyRow always
@@ -178,18 +198,23 @@ export function sortRows(
 ): MagnetRow[] {
   if (column === null) return rows.slice();
   const dir = direction === "asc" ? 1 : -1;
+  if (column === "size") {
+    return rows
+      .map((row) => ({ row, key: parseSizeGb(row.size) }))
+      .sort((a, b) => (a.key - b.key) * dir)
+      .map((entry) => entry.row);
+  }
+  if (column === "tags") {
+    return rows
+      .map((row) => ({ row, key: row.tags.join(",") }))
+      .sort((a, b) => a.key.localeCompare(b.key) * dir)
+      .map((entry) => entry.row);
+  }
   return rows.slice().sort((a, b) => {
-    let cmp = 0;
-    if (column === "size") {
-      cmp = parseSizeGb(a.size) - parseSizeGb(b.size);
-    } else if (column === "name") {
-      cmp = a.name.localeCompare(b.name);
-    } else if (column === "tags") {
-      cmp = a.tags.join(",").localeCompare(b.tags.join(","));
-    } else {
-      // SortColumn type ensures the remaining value is "date".
-      cmp = a.date.localeCompare(b.date);
-    }
+    const cmp =
+      column === "name"
+        ? a.name.localeCompare(b.name)
+        : a.date.localeCompare(b.date);
     return cmp * dir;
   });
 }

@@ -343,14 +343,11 @@
     // stays on screen, stays checked, and fails with unknown_handle at send
     // time. The full magnet lives only in the sidecar, so the user cannot
     // recover it from the UI.
-    const survivingManualIds = new Set(
-      groups
-        .filter(isManualGroup)
-        .flatMap((g) => g.result?.magnets.map((m) => m.handle_id) ?? []),
-    );
+    const prevManualGroups = manualGroups;
+    const survivingManualIds = manualHandleIds;
     const staleIds: string[] = [];
-    for (const g of groups) {
-      if (!isManualGroup(g) && g.result) {
+    for (const g of webGroups) {
+      if (g.result) {
         for (const m of g.result.magnets) {
           if (!survivingManualIds.has(m.handle_id)) staleIds.push(m.handle_id);
         }
@@ -369,7 +366,7 @@
         error: null,
         finished_at: null,
       })),
-      ...groups.filter(isManualGroup),
+      ...prevManualGroups,
     ];
     // The web rows the panel was triaging are gone (and their handles are
     // about to be forgotten), so a panel left open would be describing a
@@ -554,10 +551,10 @@
   }
 
   async function copySelected() {
-    const selected = dedupeByHandleId(allSelectableRows).filter((m) =>
-      selectedHandles[m.handle_id],
-    );
-    const ids = selected.map((m) => m.handle_id);
+    const ids: string[] = [];
+    for (const m of uniqueSelectableRows) {
+      if (selectedHandles[m.handle_id]) ids.push(m.handle_id);
+    }
     if (ids.length === 0) return;
     try {
       const result = await invoke<CopyBulkResult>("copy_magnets_bulk", {
@@ -657,25 +654,19 @@
     // Unchecking "every web row" would therefore reach through the shared key
     // and silently drop the pasted instruction — so twins are excluded here,
     // which is also what makes the「手貼 N 筆維持原狀」message true.
-    const manualHandleIds = new Set(
-      groups
-        .filter(isManualGroup)
-        .flatMap((g) => g.result?.magnets.map((m) => m.handle_id) ?? []),
-    );
-    setRowsSelected(
-      webGroups
-        .flatMap((g) => g.result?.magnets ?? [])
-        .filter((m) => !manualHandleIds.has(m.handle_id)),
-      false,
-    );
+    for (const g of webGroups) {
+      for (const m of g.result?.magnets ?? []) {
+        if (!manualHandleIds.has(m.handle_id)) {
+          selectedHandles[m.handle_id] = false;
+        }
+      }
+    }
     for (const handleId of rdPickedHandles) setRowSelected(handleId, true);
 
     const skipped = rdCandidates.filter(
       (c) => !isManualGroup(c.group) && c.candidate.tier === "no_hd_fallback",
     ).length;
-    const manualCount = dedupeByHandleId(
-      groups.filter(isManualGroup).flatMap((g) => g.result?.magnets ?? []),
-    ).length;
+    const manualCount = manualHandleIds.size;
     const fragments = [`已勾選 ${rdPickedHandles.size} 筆 RD 優先候選`];
     if (skipped > 0) fragments.push(`${skipped} 組因無高清候選被跳過`);
     if (manualCount > 0) fragments.push(`手貼 ${manualCount} 筆維持原狀`);
@@ -683,7 +674,14 @@
   }
 
   function selectedInRows(rows: MagnetRow[]): number {
-    return dedupeByHandleId(rows).filter((m) => selectedHandles[m.handle_id]).length;
+    const seen = new Set<string>();
+    let count = 0;
+    for (const m of rows) {
+      if (seen.has(m.handle_id)) continue;
+      seen.add(m.handle_id);
+      if (selectedHandles[m.handle_id]) count += 1;
+    }
+    return count;
   }
 
   function rowSelected(handleId: string): boolean {
@@ -763,7 +761,16 @@
   // Scrape status counters cover WEB groups only: manual (pasted) groups
   // are not part of a batch-scrape run and would inflate ✓/磁力 counts
   // (e.g. "✓ 3" after scraping 2 URLs).
+  function countSelectedIds(ids: Iterable<string>): number {
+    let count = 0;
+    for (const id of ids) {
+      if (selectedHandles[id]) count += 1;
+    }
+    return count;
+  }
+
   let webGroups = $derived(groups.filter((g) => !isManualGroup(g)));
+  let manualGroups = $derived(groups.filter(isManualGroup));
   let okCount = $derived(webGroups.filter((g) => g.status === "ok").length);
   let errCount = $derived(webGroups.filter((g) => g.status === "error").length);
   let totalRawMagnets = $derived(
@@ -775,31 +782,41 @@
   // that gap as「重複 N 已合併」.
   let webVisibleRows = $derived(webGroups.flatMap((g) => processedRows(g)));
   let manualVisibleRows = $derived(
-    groups.filter(isManualGroup).flatMap((g) => processedRows(g)),
+    manualGroups.flatMap((g) => processedRows(g)),
   );
   let allVisibleRows = $derived([...webVisibleRows, ...manualVisibleRows]);
   // Web-only unique handles for the scrape status bar, so「磁力：X / Y」
   // keeps numerator and denominator in the same (web) universe — totalRawMagnets
   // deliberately excludes manual rows.
-  let webVisibleMagnets = $derived(dedupeByHandleId(webVisibleRows).length);
+  let webVisibleMagnets = $derived.by(() => {
+    const seen = new Set<string>();
+    for (const m of webVisibleRows) seen.add(m.handle_id);
+    return seen.size;
+  });
   let allSelectableRows = $derived(
     groups.flatMap((g) => g.result?.magnets ?? []),
   );
+  let uniqueSelectableRows = $derived(dedupeByHandleId(allSelectableRows));
   let webHandleIds = $derived(
     new Set(webGroups.flatMap((g) => g.result?.magnets.map((m) => m.handle_id) ?? [])),
   );
-  let selectableMagnets = $derived(dedupeByHandleId(allSelectableRows).length);
-  let selectedMagnets = $derived(
-    dedupeByHandleId(allSelectableRows).filter((m) => selectedHandles[m.handle_id]).length,
+  let manualHandleIds = $derived(
+    new Set(manualGroups.flatMap((g) => g.result?.magnets.map((m) => m.handle_id) ?? [])),
   );
+  let selectableMagnets = $derived(uniqueSelectableRows.length);
+  let selectedMagnets = $derived.by(() => {
+    let count = 0;
+    for (const m of uniqueSelectableRows) {
+      if (selectedHandles[m.handle_id]) count += 1;
+    }
+    return count;
+  });
   let sendButtonLabel = $derived.by(() => {
     if (manualVisibleRows.length === 0) {
       return `送出已勾選 ${selectedMagnets} 筆到 RD`;
     }
-    const selectedWeb = dedupeByHandleId(webGroups.flatMap((g) => g.result?.magnets ?? []))
-      .filter((m) => selectedHandles[m.handle_id]).length;
-    const selectedManual = dedupeByHandleId(groups.filter(isManualGroup).flatMap((g) => g.result?.magnets ?? []))
-      .filter((m) => selectedHandles[m.handle_id]).length;
+    const selectedWeb = countSelectedIds(webHandleIds);
+    const selectedManual = countSelectedIds(manualHandleIds);
     const dup = selectedWeb + selectedManual - selectedMagnets;
     const dupPart = dup > 0 ? `，重複 ${dup} 已合併` : "";
     return `送出已勾選 ${selectedMagnets} 筆到 RD（網頁 ${selectedWeb}＋手貼 ${selectedManual}${dupPart}）`;
@@ -979,24 +996,26 @@
    *     same JAV code, while their `name` is the magnet filename.
    */
   function buildSelectedSendItems(): RdSendItem[] {
-    const raw: RdSendItem[] = [];
+    const seen = new Set<string>();
+    const out: RdSendItem[] = [];
     for (const g of groups) {
       const rows = g.result?.magnets ?? [];
       const groupCode = g.result?.code ?? "";
-      const isPasteGroup = g.url.startsWith("manual://");
+      const isPasteGroup = isManualGroup(g);
       for (const m of rows) {
-        if (!selectedHandles[m.handle_id]) continue;
+        if (!selectedHandles[m.handle_id] || seen.has(m.handle_id)) continue;
+        seen.add(m.handle_id);
         const code = isPasteGroup
           ? (m.name || groupCode || "(unknown)")
           : (groupCode || m.name || "(unknown)");
-        raw.push({
+        out.push({
           handle_id: m.handle_id,
           code,
           size_label: m.size,
         });
       }
     }
-    return dedupeByHandleId(raw);
+    return out;
   }
 
   async function sendSelectedToRd() {
@@ -1086,9 +1105,10 @@
         (ev: RdSendBatchEvent) => {
           rdSendProgress[ev.index - 1] = ev.item;
           if (ev.item.status !== "sending") {
-            const settled = rdSendProgress.filter(
-              (r) => r.status !== "sending" && r.status !== "pending",
-            ).length;
+            let settled = 0;
+            for (const r of rdSendProgress) {
+              if (r.status !== "sending" && r.status !== "pending") settled += 1;
+            }
             rdSendDone = { done: settled, total: ev.total };
           }
         },
@@ -1654,21 +1674,29 @@
     }
   }
 
-  let rdCompletedCount = $derived(
-    rdSendProgress.filter((r) => r.status === "completed").length,
-  );
-  let rdPendingCount = $derived(
-    rdSendProgress.filter((r) => r.status === "in_pending").length,
-  );
-  let rdErrorCount = $derived(
-    rdSendProgress.filter((r) => r.status === "error").length,
-  );
-  let rdDownloadLinkCount = $derived(
-    rdSendProgress.reduce(
-      (acc, r) => acc + (r.status === "completed" ? r.links.filter((l) => l.download).length : 0),
-      0,
-    ),
-  );
+  let rdProgressStats = $derived.by(() => {
+    let completed = 0;
+    let pending = 0;
+    let error = 0;
+    let downloadLinks = 0;
+    for (const r of rdSendProgress) {
+      if (r.status === "completed") {
+        completed += 1;
+        for (const l of r.links) {
+          if (l.download) downloadLinks += 1;
+        }
+      } else if (r.status === "in_pending") {
+        pending += 1;
+      } else if (r.status === "error") {
+        error += 1;
+      }
+    }
+    return { completed, pending, error, downloadLinks };
+  });
+  let rdCompletedCount = $derived(rdProgressStats.completed);
+  let rdPendingCount = $derived(rdProgressStats.pending);
+  let rdErrorCount = $derived(rdProgressStats.error);
+  let rdDownloadLinkCount = $derived(rdProgressStats.downloadLinks);
   /** Display-only ordering for the progress table. `rdSendProgress` itself is
    * never reordered — the send loop writes it by original index and pending
    * retry reconciles against it. */

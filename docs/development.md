@@ -9,7 +9,7 @@
 - 介面是 Tauri 2 + Svelte 5，後端是 Rust；JavDB 抓取與 RD API 由打包成
   `sidecar.exe` 的 Python 程式負責，兩者以 stdin/stdout 的 JSON-lines 溝通。
 - 以 portable zip 發佈：不寫 Program Files、不建捷徑、不寫 installer registry。
-- 版本號在 `app/package.json`、`app/src-tauri/tauri.conf.json`。
+- 版本號在 `app/package.json`、`app/src-tauri/tauri.conf.json` 與 `app/src-tauri/Cargo.toml`。
 
 ```
 ┌──────────────────────────────┐
@@ -33,7 +33,7 @@
 
 - 每行一個 UTF-8 JSON 物件。請求以 `cmd` 指定命令，回應帶 `ok`、`request_id`；
   失敗時帶 `error: {code, message, internal}`。
-- 指令：`hello`、`handshake`、`ping`、`fetch_javdb`、`resolve_magnet(s)`、
+- 指令：`hello`、`handshake`、`ping`、`fetch_javdb`、`resolve_magnet`、`resolve_magnets`、
   `forget_magnets`、`register_magnets`、`update_settings`、`set_cookies`、`cancel`、
   `shutdown`、`rd_user`、`rd_set_token`、`rd_send_magnet`、`rd_check_pending`。
 - stderr 只放診斷訊息；cookie、RD token、完整 magnet 與完整 traceback 都不會
@@ -59,13 +59,13 @@
 
 | 規則 | 做法 |
 |---|---|
-| RD token、JavDB cookies 不落純文字 | 存 Windows Credential Manager（`keyring` crate）；`settings.json` 的 `rd.api_token` 永遠是空字串 |
+| RD token、JavDB cookies 不存成純文字 | 存 Windows Credential Manager（`keyring` crate）；`settings.json` 的 `rd.api_token` 永遠是空字串 |
 | 完整 magnet 不存進設定檔、pending 檔、日誌，也不回傳給前端 | sidecar 以 `handle_id` 代替；`realdebrid.py` 記錄請求時把 magnet 記成 `<redacted>`；日誌只保留 BTIH 前 8 碼當關聯鍵 |
 | `pending_torrents.json` 不含 magnet | Rust 單元測試 `entries_have_no_magnet_field` |
 | 日誌不含完整 magnet／BTIH | `rd_outcome_log.py` 寫出前逐行過濾；`tests/test_rd_outcome_log_e2e.py` 實際掃描 |
 | 剪貼簿只由 Rust 寫入 | 前端不直接用 clipboard plugin |
 | Tauri capability 最小化 | `capabilities/default.json` 只開 `core:default`，加上只允許開啟 `https://real-debrid.com/apitoken` 的 `shell:allow-open` |
-| 出貨物不夾帶機密 | 打包時掃描兩個 exe 與所有 tracked 文字檔（見[建置與發佈](#建置與發佈)） |
+| 打包產物不夾帶機密 | 打包時掃描兩個 exe 與所有 tracked 文字檔（見[建置與發佈](#建置與發佈)） |
 
 BTIH 前 8 碼仍可能在公開 torrent 索引上比對到，公開貼 log 前請留意。
 
@@ -110,7 +110,7 @@ python scripts\rd_log_report.py --log <log 目錄內的 rd_outcomes.jsonl> --thr
 
 - Windows 10/11（主要開發與發佈平台）
 - Python 3.12（CI 用 3.12）
-- Node 20 以上與 npm
+- Node 24 以上與 npm（CI 用 Node 24）
 - Rust stable + MSVC toolchain
 - PowerShell（`npm run release` 走 Windows PowerShell 5.1；驗證腳本會同時用 `powershell` 和 `pwsh` 跑機密掃描紅測）
 
@@ -128,7 +128,7 @@ npm ci
 
 - `requirements-sidecar.txt`：sidecar 執行與 PyInstaller 打包的固定版本。
   `build_sidecar.py` 打包前會核對已安裝版本，不符就直接失敗。
-- 不要把 LGPL 的 `chardet` 加回來：requests 只要匯入得到它就會優先使用，會把 LGPL
+- 不要把 LGPL 的 `chardet` 加回來：requests 只要匯入得到就會優先使用，會把 LGPL
   模組打包進單一檔案的 `sidecar.exe`。`build_sidecar.py` 已用 `--exclude-module chardet`
   排除，requests 會改用 charset-normalizer（MIT）。
 - `requirements-ci.txt`：pytest 與 coverage。
@@ -252,7 +252,7 @@ repo 根目錄的 `javdbmagnet.exe`／`sidecar.exe` 是上一次發佈建置的�
 ├─ app/                        Tauri + Svelte
 │  ├─ src/                     Svelte 介面（App.svelte）與 lib/（scraper、rdSender、rdPriority…）
 │  └─ src-tauri/               Rust 後端
-│     ├─ src/                  commands、settings、pending、secret/cookie store、sidecar_manager、legacy_import
+│     ├─ src/                  commands、settings、pending、path_manager、secret/cookie store、sidecar_manager、legacy_import
 │     ├─ tests/                整合測試（sidecar_command.rs）
 │     ├─ capabilities/         Tauri 權限
 │     └─ tauri.conf.json
@@ -262,7 +262,7 @@ repo 根目錄的 `javdbmagnet.exe`／`sidecar.exe` 是上一次發佈建置的�
 ├─ rd_outcome_log.py           成效日誌
 ├─ app_logging.py              日誌初始化與目錄解析
 ├─ spikes/pyinstaller_sidecar/ sidecar 打包腳本（build_sidecar.py）
-├─ scripts/                    build-release / verify-windows-build / test-release-scan / rd_log_report
+├─ scripts/                    build-release / verify-windows-build / test-release-scan / rd_log_report / gen_third_party_notices / verify_wiki_citations
 ├─ tests/                      Python 測試（pytest）
 ├─ legacy/                     已退役的 tkinter GUI，只供參考
 ├─ vendor/                     wayland-scanner 安全修補（Cargo [patch]）

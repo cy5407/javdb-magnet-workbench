@@ -2361,5 +2361,155 @@ class MainCli(unittest.TestCase):
         run_daemon.assert_called_once()
 
 
+class SidecarEdgeCasesAndLifecycle(unittest.TestCase):
+    """Additional boundary, error, and lifecycle paths in sidecar.py."""
+
+    def test_forget_magnets_rejects_non_list_handle_ids(self):
+        state = sd.DaemonState()
+        for bad in ("h-1", 123, {"h": 1}):
+            resp = _call(state, {"cmd": "forget_magnets", "request_id": "r", "handle_ids": bad})
+            self.assertFalse(resp["ok"])
+            self.assertEqual(resp["error"]["code"], "bad_request")
+
+    def test_rd_set_token_same_token_preserves_pooled_session(self):
+        state = sd.DaemonState()
+        state.handshake_done = True
+        state.rd_token = "LEAKABLE"
+        kept = mock.MagicMock()
+        kept.headers = {"Authorization": "Bearer LEAKABLE"}
+        state.rd_session = kept
+
+        resp = _call(state, {"cmd": "rd_set_token", "request_id": "r", "token": "LEAKABLE"})
+        self.assertTrue(resp["ok"])
+        self.assertTrue(resp["set"])
+        self.assertIs(state.rd_session, kept)
+        kept.close.assert_not_called()
+
+    def test_rd_check_pending_requires_handshake(self):
+        state = sd.DaemonState()
+        resp = _call(state, {"cmd": "rd_check_pending", "request_id": "r", "torrent_id": "T1"})
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"]["code"], "bad_request")
+
+    def test_begin_scrape_meta_batch_drops_stale_javdb_only_metadata(self):
+        state = sd.DaemonState()
+        state.handshake_done = True
+        state.active_scrape_batch_id = "batch-1"
+        state.magnet_meta["h-web-only"] = {"source": "javdb", "_batch_id": "batch-1"}
+        state.magnet_meta["h-manual-shared"] = {"source": "javdb", "_batch_id": "batch-1"}
+        state.manual_meta["h-manual-shared"] = {"source": "manual", "name": "kept"}
+
+        sd._begin_scrape_meta_batch(state, "batch-2")
+        self.assertNotIn("h-web-only", state.magnet_meta)
+        self.assertEqual(state.magnet_meta["h-manual-shared"], {"source": "manual", "name": "kept"})
+        self.assertEqual(state.active_scrape_batch_id, "batch-2")
+
+    def test_fetch_javdb_with_pool_evicts_session_when_fetch_raises(self):
+        from javdb_scraper import JavDBSessionPool
+
+        created = []
+
+        def fake_create():
+            s = mock.MagicMock()
+            created.append(s)
+            return s, "curl_cffi"
+
+        state = sd.DaemonState()
+        state.handshake_done = True
+        state.javdb_pool = JavDBSessionPool(max_size=2, factory=fake_create)
+
+        with mock.patch.object(sd, "fetch_magnets", side_effect=TimeoutError("boom")):
+            resp = sd.cmd_fetch_javdb(state, {
+                "request_id": "r", "url": "https://javdb.com/v/x", "batch_id": "b1",
+            })
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"]["code"], "network")
+        self.assertEqual(resp["error"]["message"], "fetch failed: TimeoutError")
+        created[0].close.assert_called_once()
+
+    def test_close_helpers_swallow_close_exceptions(self):
+        state = sd.DaemonState()
+        bad_pool = mock.MagicMock()
+        bad_pool.close_all.side_effect = RuntimeError("pool fail")
+        state.javdb_pool = bad_pool
+        sd._close_javdb_pool(state)
+
+        bad_sess = mock.MagicMock()
+        bad_sess.headers = {}
+        bad_sess.close.side_effect = RuntimeError("sess fail")
+        state.rd_session = bad_sess
+        sd._close_rd_session(state)
+        self.assertIsNone(state.rd_session)
+
+    def test_run_daemon_prunes_done_futures_and_handles_worker_broken_pipe(self):
+        # 1. Completed future is pruned when a later concurrent fetch_javdb arrives.
+        # 2. BrokenPipeError inside concurrent worker sets pipe_broken and exits cleanly.
+        lines = [
+            json.dumps({"cmd": "handshake", "request_id": "r0", "cookies": "a=1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "f1", "url": "https://example.invalid/1", "batch_id": "b1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "f2", "url": "https://example.invalid/2", "batch_id": "b1"}),
+        ]
+
+        class SlowLinesStdin:
+            def __init__(self, items):
+                self._items = list(items)
+                self._idx = 0
+
+            def readline(self):
+                if self._idx >= len(self._items):
+                    return ""
+                if self._idx == 2:
+                    # Give f1 a brief moment to complete before f2 is submitted so
+                    # the done-future pruning branch runs.
+                    import time as _t
+                    _t.sleep(0.05)
+                item = self._items[self._idx]
+                self._idx += 1
+                return item + "\n"
+
+        out_buf = io.StringIO()
+        sd.run_daemon(SlowLinesStdin(lines), out_buf)
+        parsed = [json.loads(ln) for ln in out_buf.getvalue().splitlines() if ln.strip()]
+        self.assertEqual({r["request_id"] for r in parsed}, {"r0", "f1", "f2"})
+
+        # Now test BrokenPipeError on stdout inside a concurrent fetch_javdb worker.
+        # Include a synchronous barrier command (ping) and a trailing sentinel
+        # (register_magnets) so `run_daemon` only skips the trailing command if
+        # `pipe_broken.set()` actually stops the read loop (EOF would be 4 reads).
+        pipe_lines = [
+            json.dumps({"cmd": "handshake", "request_id": "r0", "cookies": "a=1"}),
+            json.dumps({"cmd": "fetch_javdb", "request_id": "f-pipe", "url": "https://example.invalid/1", "batch_id": "b1"}),
+            json.dumps({"cmd": "ping", "request_id": "p-drain"}),
+            json.dumps({
+                "cmd": "register_magnets",
+                "request_id": "never-runs",
+                "magnets": ["magnet:?xt=urn:btih:0000000000000000000000000000000000000001"],
+            }),
+        ]
+
+        class CountingStdin:
+            def __init__(self, items):
+                self._items = list(items)
+                self.reads = 0
+
+            def readline(self):
+                if self.reads >= len(self._items):
+                    return ""
+                item = self._items[self.reads]
+                self.reads += 1
+                return item + "\n"
+
+        pipe_state = sd.DaemonState()
+        pipe_stdin = CountingStdin(pipe_lines)
+        mock_stdout = mock.MagicMock()
+        # Allow handshake emit, fail concurrent worker emit with BrokenPipeError,
+        # and allow any barrier ping emit if it already entered before worker set pipe_broken.
+        mock_stdout.flush.side_effect = [None, BrokenPipeError("pipe closed"), None, None]
+        sd.run_daemon(pipe_stdin, mock_stdout, state=pipe_state)
+        self.assertGreaterEqual(mock_stdout.flush.call_count, 2)
+        self.assertLessEqual(pipe_stdin.reads, 3)
+        self.assertEqual(pipe_state.magnets, {})
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

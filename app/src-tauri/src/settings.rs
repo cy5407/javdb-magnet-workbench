@@ -9,8 +9,8 @@ use tauri_plugin_store::StoreExt;
 
 use crate::path_manager::PathManager;
 use crate::sidecar_manager::{MAX_RD_CACHE_WAIT_SECS, MIN_RD_CACHE_WAIT_SECS};
+use crate::STORE_FILE;
 
-const STORE_FILE: &str = "settings.json";
 const SETTINGS_KEY: &str = "settings";
 
 #[derive(Debug, Serialize, Deserialize, Clone)]

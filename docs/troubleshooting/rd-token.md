@@ -35,7 +35,7 @@ cmdkey /list | Select-String -Pattern "JavDBMagnet"
 
 ### 3. 看帳號是否仍 Premium
 
-[real-debrid.com](https://real-debrid.com) 登入後右上角看「Premium until ...」日期。過期 → 解掉就是 free 帳號。
+[real-debrid.com](https://real-debrid.com) 登入後右上角看「Premium until ...」日期。過期後就會降回 free 帳號。
 
 ### 4. 看 sidecar 怎麼說
 
@@ -88,4 +88,4 @@ cmdkey /delete:RD_API_TOKEN.JavDBMagnet
 
 - 不要把 token 貼到任何別處（git commit、群組訊息、雲端筆記）
 - 設一個日曆提醒看 RD Premium 到期日
-- 出問題時優先看 UI 上的錯誤訊息與 `debug.log` 的 HTTP 狀態碼再對症下藥；別反射性 regenerate token
+- 出問題時優先看 UI 上的錯誤訊息與 `debug.log` 的 HTTP 狀態碼再對症下藥；別直覺就去重新產生 token

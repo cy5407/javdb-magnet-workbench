@@ -463,6 +463,53 @@ class ParseJavDBHtmlEdgeCases(unittest.TestCase):
         self.assertEqual(magnets[0]["name"], "")
         self.assertEqual(magnets[0]["size"], "")
 
+    def test_non_void_self_closing_tags_preserve_text_and_siblings(self):
+        html = (
+            '<h2 class="title"><span class="current-title">A<i />B</span></h2>'
+            '<div class="panel-block"><span class="value"><span>CODE</span><b /><a href="#">-1</a></span></div>'
+            '<div id="magnets-content">'
+            '<div class="item" />'
+            '<div class="item"><div class="magnet-name">'
+            '<a href="magnet:?xt=urn:btih:AAAA1111"><span class="name" /><span class="meta">2GB</span></a>'
+            '</div></div></div>'
+        )
+        title, code, magnets = parse_javdb_html(html)
+        self.assertEqual(title, "AB")
+        self.assertEqual(code, "CODE-1")
+        self.assertEqual(len(magnets), 1)
+        self.assertEqual(magnets[0]["name"], "")
+        self.assertEqual(magnets[0]["size"], "2GB")
+
+    def test_unclosed_script_or_style_returns_empty(self):
+        for html in (
+            '<script>var x = "<div class=\'panel-block\'></div>";',
+            '<style>.magnets-content { color: red; }',
+        ):
+            with self.subTest(html=html):
+                self.assertEqual(parse_javdb_html(html), ("未知", "", []))
+
+    def test_attribute_marker_outside_tag_falls_back_to_full_parse(self):
+        html = (
+            'panel-block text before tags'
+            '<h2 class="title"><span class="current-title">FALLBACK</span></h2>'
+            '<div class="panel-block"><span class="value"><a href="#">FB-01</a></span></div>'
+        )
+        self.assertEqual(parse_javdb_html(html), ("FALLBACK", "FB-01", []))
+
+    def test_void_tags_and_unmatched_end_tags_do_not_corrupt_stack(self):
+        html = (
+            '<h2 class="title"><span class="current-title">T1<br><img src="x">T2</span></h2>'
+            '</bogus>'
+            '<div id="magnets-content">'
+            '<div class="item"><div class="magnet-name">'
+            '<a href="magnet:?xt=urn:btih:BBBB2222"><span class="name">M</bogus></span></a>'
+            '</div></div></div>'
+        )
+        title, _code, magnets = parse_javdb_html(html)
+        self.assertEqual(title, "T1T2")
+        self.assertEqual(len(magnets), 1)
+        self.assertEqual(magnets[0]["name"], "M")
+
 
 class SessionPoolTests(unittest.TestCase):
     def test_reuses_released_session_and_closes_on_close_all(self):
@@ -512,6 +559,28 @@ class SessionPoolTests(unittest.TestCase):
         pool.release(s_fresh, e_f, g_f)
         pool.close_all()
         s_fresh.close.assert_called_once()
+
+    def test_release_beyond_max_size_closes_excess_and_swallows_close_error(self):
+        def factory():
+            s = mock.MagicMock()
+            return s, "curl_cffi"
+
+        pool = JavDBSessionPool(max_size=1, factory=factory)
+        s1, e1, g1 = pool.acquire()
+        s2, e2, g2 = pool.acquire()
+        s2.close.side_effect = RuntimeError("close boom")
+
+        pool.release(s1, e1, g1)
+        pool.release(s2, e2, g2)  # queue.Full -> closes s2 quietly
+        s1.close.assert_not_called()
+        s2.close.assert_called_once()
+
+        # Stale queued item is discarded quietly when generation advances
+        pool._pool.get_nowait()
+        pool._pool.put_nowait((s2, e2, g2 - 1))
+        s3, _e3, _g3 = pool.acquire()
+        self.assertIsNot(s3, s2)
+        self.assertEqual(s2.close.call_count, 2)
 
 
 class FetchMagnetsRetryAfterTests(unittest.TestCase):
@@ -568,6 +637,8 @@ class FetchMagnetsRetryAfterTests(unittest.TestCase):
             (429, {"Retry-After": "-5"}),
             (429, {"Retry-After": "nan"}),
             (429, {"Retry-After": "inf"}),
+            (429, {"Retry-After": ""}),
+            (429, {"Retry-After": None}),
             (429, {}),
             (403, {"Retry-After": "5"}),
             (500, {"Retry-After": "5"}),
@@ -579,6 +650,19 @@ class FetchMagnetsRetryAfterTests(unittest.TestCase):
                 session.get.return_value = resp
                 result = fetch_magnets("https://javdb.com/v/x", session, {})
                 self.assertNotIn("retry_after", result)
+
+    def test_429_naive_http_date_treated_as_utc(self):
+        session = mock.MagicMock()
+        resp = _resp(429, "")
+        future_naive = datetime.now(timezone.utc).replace(tzinfo=None) + timedelta(seconds=10)
+        resp.headers = {"Retry-After": future_naive.strftime("%a, %d %b %Y %H:%M:%S")}
+        session.get.return_value = resp
+        result = fetch_magnets("https://javdb.com/v/x", session, {})
+        self.assertEqual(result["error"], "HTTP 429")
+        ra = result.get("retry_after")
+        self.assertIsNotNone(ra)
+        self.assertGreater(ra, 0.0)
+        self.assertLessEqual(ra, 12.0)
 
 
 class LazyRequestsImportTests(unittest.TestCase):

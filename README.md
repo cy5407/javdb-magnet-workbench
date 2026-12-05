@@ -31,7 +31,7 @@ RD 已經不提供「查詢是否已快取」的功能，所以程式用規則**
 ## 安裝
 
 需要：Windows 10 1809 以上或 Windows 11、WebView2 Runtime（Windows 11 內建）、
-Real-Debrid 帳號（只抓磁力不送 RD 就不需要）、約 30 MB 磁碟空間。
+Real-Debrid 帳號（只抓磁力不送 RD 就不需要）、約 45 MB 磁碟空間。
 
 1. 到 [GitHub Releases](https://github.com/cy5407/javdb-magnet-workbench/releases) 下載
    `JavDBMagnet_<版本>_portable.zip`，解壓到任意資料夾。目前 Releases 最新是 **v0.3.0**；
@@ -66,7 +66,7 @@ Get-FileHash -Algorithm SHA256 .\JavDBMagnet_*_portable.zip
 
 按「建立 cookies.txt 範本」，再按「打開資料目錄」用記事本編輯 `cookies.txt`
 （照檔內說明貼在最後一行，存成 UTF-8），回程式按「重新整理 / 套用變更」。
-內容會加密存好，明文檔隨即刪除。
+內容會加密存好，明文檔案隨即刪除。
 </details>
 
 Cloudflare 的 cookie 幾小時就會過期，被擋的時候重貼一次最快。
@@ -104,7 +104,7 @@ Token、設定、cookies、待處理清單都會搬過來，舊檔案不會被�
 | RD Token | Windows 認證管理員：`RD_API_TOKEN.JavDBMagnet` |
 | JavDB Cookies | Windows 認證管理員：`JAVDB_COOKIES.JavDBMagnet` |
 
-「4. 設定」的「儲存位置」有按鈕可以直接打開這些資料夾。
+「4. 設定」的「儲存位置」會顯示實際路徑，展開「JavDB Cookies」後有「打開資料目錄」與「打開 logs 目錄」按鈕可以直接打開。
 
 **不要分享或同步到雲端**：`cookies.txt`（登入憑證）、`pending_torrents.json`（送過的種子）、
 `logs\rd_outcomes.jsonl`（含番號與檔名，等於觀看紀錄）。
