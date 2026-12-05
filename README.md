@@ -34,8 +34,7 @@ RD 已經不提供「查詢是否已快取」的功能，所以程式用規則**
 Real-Debrid 帳號（只抓磁力不送 RD 就不需要）、約 45 MB 磁碟空間。
 
 1. 到 [GitHub Releases](https://github.com/cy5407/javdb-magnet-workbench/releases) 下載
-   `JavDBMagnet_<版本>_portable.zip`，解壓到任意資料夾。目前 Releases 最新是 **v0.3.0**；
-   0.3.1 還沒發佈，要用請照[開發者文件](docs/development.md#建置與發佈)自行建置。
+   `JavDBMagnet_<版本>_portable.zip`，解壓到任意資料夾（目前最新發佈為 **v0.4.0**）。
 2. 雙擊資料夾裡的 `javdbmagnet.exe`。旁邊的 `sidecar.exe` 不能刪或搬走。
 
 程式沒有數位簽章，第一次執行可能跳 SmartScreen 警告。可以先用 release 附的

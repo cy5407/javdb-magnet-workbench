@@ -163,6 +163,14 @@ magnet:?xt=urn:btih:01234567...
 magnet:?xt=urn:btih:ABCDEF01...
 Bearer floor
 Bearer pattern
+magnet:?xt=urn:btih:web
+magnet:?xt=urn:btih:shared
+magnet:?xt=urn:btih:1
+magnet:?xt=urn:btih:2
+magnet:?xt=urn:btih:3
+magnet:?xt=urn:btih:1234
+magnet:?xt=urn:btih:leak
+_jdb_session=test\n").unwrap()
 # [binary]
 # ONLY what the shipped exe legitimately embeds: the cookies.txt help text
 # from commands.rs::COOKIES_TEMPLATE, as the binary scan decodes it (ASCII,
