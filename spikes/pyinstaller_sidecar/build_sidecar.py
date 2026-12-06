@@ -12,7 +12,7 @@
 - 不會打包 .env / cookies.txt 進 exe
 - PyInstaller 中間檔放在 spikes/pyinstaller_sidecar/build/、.spec 也放在同層
 - M3 起 entry 已從 spikes/python_sidecar_protocol/sidecar.py 改為 sidecar/sidecar.py；
-  舊 spike 已 retired (見 spikes/python_sidecar_protocol/NOTES.md)
+  舊 spike 已 retired（現行協定契約見 docs/architecture/contracts/sidecar-runtime.md）
 """
 
 import importlib.metadata
@@ -121,6 +121,7 @@ def build():
         # javdb_magnet_gui，故 Tk/widgets 不會被 PyInstaller bundle 進 sidecar.exe。
         "--hidden-import", "javdb_scraper",
         "--hidden-import", "realdebrid",
+        "--hidden-import", "p115",
         "--hidden-import", "app_logging",
         # rd_outcome_log 是 sidecar.py 的頂層 import，Analysis 本來就抓得到
         # （已在 Linux 上實測：未列此項建出的 sidecar 仍正確產生 rd_outcomes.jsonl）。
@@ -147,7 +148,7 @@ def post_build():
     print("\nUsage (M3 daemon):", file=sys.stderr)
     print("  Tauri spawns this exe as an externalBin sidecar; the daemon", file=sys.stderr)
     print("  reads JSON-line commands from stdin and writes responses to", file=sys.stderr)
-    print("  stdout. See docs/superpowers/specs/2026-05-10-tauri-rewrite-design.md §5.", file=sys.stderr)
+    print("  stdout. See docs/architecture/contracts/sidecar-runtime.md.", file=sys.stderr)
     print("\nLog destination:", file=sys.stderr)
     print("  Set $env:JAVDB_LOG_DIR or rely on the "
           "%LOCALAPPDATA%\\JavDBMagnet\\logs fallback.", file=sys.stderr)

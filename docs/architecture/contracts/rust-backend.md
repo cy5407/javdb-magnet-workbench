@@ -4,7 +4,7 @@ Reference document for the Tauri 2.x Rust backend powering JavDBMagnet. Each fun
 
 All file:line references are absolute to the workspace root.
 
-Last refreshed against HEAD `7a66e1e` working tree on 2026-12-05.
+Last refreshed against HEAD `d67c907` (release 0.4.0) on 2026-12-06.
 
 ---
 
@@ -173,7 +173,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ### `fn main()`  *(build.rs:3)*
 
-**Purpose**: Cargo build-script entry for Tauri build metadata/resource generation, plus embedding the Common Controls v6 manifest into **test targets only** on MSVC (tauri-build embeds it into the app binary only; the mock App in `tests/sidecar_command.rs` links comctl32's `TaskDialogIndirect` and would otherwise die with `STATUS_ENTRYPOINT_NOT_FOUND` / 0xC0000139). See [docs/platform/windows-build.md](docs/platform/windows-build.md) §3.
+**Purpose**: Cargo build-script entry for Tauri build metadata/resource generation, plus embedding the Common Controls v6 manifest into **test targets only** on MSVC (tauri-build embeds it into the app binary only; the mock App in `tests/sidecar_command.rs` links comctl32's `TaskDialogIndirect` and would otherwise die with `STATUS_ENTRYPOINT_NOT_FOUND` / 0xC0000139). See [windows-build.md](../../platform/windows-build.md) §3.
 
 **Contract**:
 - Params: none.

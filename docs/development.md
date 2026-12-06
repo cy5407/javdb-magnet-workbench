@@ -269,6 +269,5 @@ repo 根目錄的 `javdbmagnet.exe`／`sidecar.exe` 是上一次發佈建置的�
 └─ docs/
    ├─ architecture/            跨層契約（現行行為的權威來源）
    ├─ platform/                Windows 建置、Linux 支援
-   ├─ troubleshooting/         疑難排解
-   └─ specs/ sessions/ reviews/ 歷史紀錄
+   └─ troubleshooting/         疑難排解
 ```

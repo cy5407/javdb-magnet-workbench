@@ -5,7 +5,7 @@
     python scripts/rd_log_report.py [--log PATH] [--threshold-ms 5000]
                                     [--min-n 10] [--include-repeats]
 
-規格：docs/specs/2026-08-01-rd-outcome-log.md
+契約：docs/architecture/contracts/python-legacy.md §3
 
 分工（§2）：日誌只存觀測，**假設全部寫在這裡**。下面的前綴清單與解析度正則是
 分析用的一份獨立副本，與 app/src/lib/rdPriority.ts 的產品規則刻意分離 —— 你要

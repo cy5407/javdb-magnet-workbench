@@ -283,9 +283,8 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 - Errors: none.
 
 **Why not `redact_magnet()`**: that returns `magnet:?xt=urn:btih:<8hex>...`, and the
-release redaction gates ([log-redaction-verification.md:44](../../troubleshooting/log-redaction-verification.md),
-[m6a-release-smoke.md:53](../../sessions/m6a-release-smoke.md)) grep the whole log
-directory for exactly `magnet:\?xt|urn:btih` expecting zero hits. Bare hex carries
+release redaction gate ([log-redaction-verification.md:44](../../troubleshooting/log-redaction-verification.md))
+greps the whole log directory for exactly `magnet:\?xt|urn:btih` expecting zero hits. Bare hex carries
 the same joining power without turning a passing gate into a permanent false alarm.
 
 **Called by**: `cmd_rd_send_magnet`.
@@ -322,7 +321,7 @@ coexist in one send.)
 **Deliberately stores raw values only** — no prefix match, no HD verdict. The
 heuristic's single source of truth is `app/src/lib/rdPriority.ts`, and a frozen
 verdict would lock old log rows into whatever the rules were the day they were
-written. See [the outcome-log spec §2](../../specs/2026-08-01-rd-outcome-log.md).
+written. See [`python-legacy.md` §3](python-legacy.md#3-rd_outcome_logpy).
 
 **Called by**: `cmd_fetch_javdb`.
 

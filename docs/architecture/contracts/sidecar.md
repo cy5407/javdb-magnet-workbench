@@ -195,8 +195,8 @@ End-to-end, from invocation to artifact:
 3. **Prepare `release/`** — removes previous `.zip` / `.msi` / `.exe`, `SHA256SUMS.txt`, `release-manifest.json`, and `release/JavDBMagnet/`.
 4. **Build sidecar** — `npm run sidecar:build` in `app/`; fails unless `app/src-tauri/binaries/sidecar-x86_64-pc-windows-msvc.exe` exists afterwards.
 5. **Build app** — `npx tauri build --no-bundle` (enables `tauri/custom-protocol`; `RUSTFLAGS` gets `--remap-path-prefix` scrubs); expects `app/src-tauri/target/release/javdbmagnet.exe`.
-6. **Stage** — copies `javdbmagnet.exe`, copies the sidecar **renamed to plain `sidecar.exe`**, writes `README.txt` into `release/JavDBMagnet/`.
-7. **Audit** — staging folder may contain only `javdbmagnet.exe`, `sidecar.exe`, `README.txt`.
+6. **Stage** — copies `javdbmagnet.exe`, copies the sidecar **renamed to plain `sidecar.exe`**, writes `README.txt`, copies `LICENSE` as `LICENSE.txt`, and generates `THIRD_PARTY_NOTICES.txt` into `release/JavDBMagnet/`.
+7. **Audit** — staging folder may contain only `javdbmagnet.exe`, `sidecar.exe`, `README.txt`, `LICENSE.txt`, `THIRD_PARTY_NOTICES.txt`.
 8. **Binary scan** of both exes, then **source secret scan** of tracked text files.
 9. **Zip** → `release/JavDBMagnet_<version>_portable.zip` (`<version>` from `app/package.json`).
 10. **SHA256** for the zip + both exes → `release/SHA256SUMS.txt`.

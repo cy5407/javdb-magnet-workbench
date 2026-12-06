@@ -1,6 +1,6 @@
 # Function Contracts & Call Traces — Index
 
-**Branch**: `claude/docs-code-alignment-8xcd4e` · **Generated**: 2026-05-14 · **Last refreshed**: 2026-12-05 against HEAD `7a66e1e` working tree (release 0.3.1 + PR #11) — index, inventory, call graph and punch list re-verified against source. **Scope**: every function in the production Tauri/Svelte/Rust/Python sidecar path, plus historical reference for the retired Tk GUI under `legacy/`.
+**Branch**: `master` · **Generated**: 2026-05-14 · **Last refreshed**: 2026-12-06 against HEAD `d67c907` (release 0.4.0) — index, inventory, call graph and punch list re-verified against source. **Scope**: every function in the production Tauri/Svelte/Rust/Python sidecar path, plus historical reference for the retired Tk GUI under `legacy/`.
 
 This document is the **entry point** to a per-layer reference set. Each layer file documents every function with: purpose, params/returns, side effects, errors, async behavior, and the **call trace** (which functions it invokes, including cross-language bridges like `invoke()` and sidecar stdio).
 
@@ -45,7 +45,7 @@ Code that actually executes when an end-user runs `javdbmagnet.exe` and clicks s
 | Sidecar runtime daemon | `sidecar/sidecar.py` | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) |
 | JavDB scraper library | `javdb_scraper.py` (M9; imported by sidecar daemon + tests; pure HTTP+parse, zero Tk/app_logging deps; stdlib logger `javdb_scraper` only) | [`contracts/python-legacy.md`](contracts/python-legacy.md) §`javdb_scraper.py` |
 | RD client + logging helpers | `realdebrid.py`, `app_logging.py` (imported by sidecar daemon) | [`contracts/python-legacy.md`](contracts/python-legacy.md) |
-| RD outcome log | `rd_outcome_log.py` (imported by sidecar daemon; appends `rd_outcomes.jsonl` next to `debug.log`) | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) §1 + [spec](../specs/2026-08-01-rd-outcome-log.md) |
+| RD outcome log | `rd_outcome_log.py` (imported by sidecar daemon; appends `rd_outcomes.jsonl` next to `debug.log`) | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) §1 + [`contracts/python-legacy.md`](contracts/python-legacy.md) §3 |
 
 ### Bucket 2 — Build scripts (contract owners, build-time only)
 

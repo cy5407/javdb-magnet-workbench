@@ -3,7 +3,7 @@
 Reference for refactoring on `codex/function-contracts-analysis`. Every exported and non-exported function in
 the Svelte+TypeScript frontend library modules is documented with its contract and call trace.
 
-Last refreshed against HEAD `7a66e1e` working tree on 2026-12-05 (line numbers and `App.svelte` call sites
+Last refreshed against HEAD `d67c907` (release 0.4.0) on 2026-12-06 (line numbers and `App.svelte` call sites
 re-verified against that tree).
 
 The companion `App.svelte` (which consumes everything here) is documented separately by another

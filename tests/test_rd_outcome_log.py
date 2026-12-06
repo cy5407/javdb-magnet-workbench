@@ -1,6 +1,6 @@
 """rd_outcome_log 與 scripts/rd_log_report 的單元與邊界測試。
 
-規格：docs/specs/2026-08-01-rd-outcome-log.md
+契約：docs/architecture/contracts/python-legacy.md §3
 
 重點在三類不變量：
   1. redaction —— 這份日誌寫進 log 目錄，而既有的發布 gate 會 grep 整個目錄找

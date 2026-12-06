@@ -5,7 +5,7 @@
 - 「測試連線」按了顯示「測試失敗：Real-Debrid Token 無效或已過期」（error code `rd_token_invalid`）
 - 「送出已勾選 N 筆到 RD」後全部 row 標「失敗」，訊息欄顯示「Real-Debrid Token 無效或已過期」或「需要 Real-Debrid Premium 帳號」
 - 「查詢帳號」顯示「查詢失敗：…」
-- 「儲存」顯示「儲存失敗：（其他錯誤：rd_token_format_invalid）」
+- 「儲存」顯示「儲存失敗：Real-Debrid Token 格式無效（僅限英數且長度 ≤ 255）」（error code `rd_token_format_invalid`）
 - 上次明明可以，今天突然不行
 
 ## 常見根因

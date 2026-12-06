@@ -1,6 +1,6 @@
 """RD 送出成效日誌 —— 一行一次觀測的 JSONL，供事後分析啟發式的命中率。
 
-規格：docs/specs/2026-08-01-rd-outcome-log.md
+契約：docs/architecture/contracts/python-legacy.md §3
 
 設計原則（§2）：**只記觀測，不記判定**。這裡不寫 `rd_class` / `tier` / `is_hd`
 之類的衍生結論，只寫 JavDB 原樣給的 `name` / `tags` / `date` / `size` 與 RD 實際
@@ -9,7 +9,7 @@
 訊號也不必改格式。假設寫在 scripts/rd_log_report.py，觀測寫在這裡。
 
 安全（§6）：本檔寫進 log 目錄，而 docs/troubleshooting/log-redaction-verification.md
-與 docs/sessions/m6a-release-smoke.md 的發布 gate 會 grep 整個 log 目錄找
+的發布 gate 會 grep 整個 log 目錄找
 `magnet:\\?xt|urn:btih` 並預期零輸出。因此每一行寫出前都會過一次
 `_FORBIDDEN_RX`，命中就整行丟棄 —— 這是 defense in depth，比照 pending.rs 對
 落地檔做 raw-text 斷言的做法：真正的保證來自呼叫端不傳 magnet，但序列化器或

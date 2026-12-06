@@ -151,8 +151,8 @@ class FetchMagnetsHttpError(unittest.TestCase):
 
 
 class FetchMagnetsRedirectDefense(unittest.TestCase):
-    """Guards the allow_redirects=False fix from
-    docs/security-audit-2026-05-30.md §2 — a hostile 3xx must not auto-follow
+    """Guards the allow_redirects=False fix (see
+    docs/architecture/contracts/python-legacy.md) — a hostile 3xx must not auto-follow
     and leak cf_clearance / _jdb_session cookies to the redirect target.
     """
 

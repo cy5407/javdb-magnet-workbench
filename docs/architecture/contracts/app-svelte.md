@@ -1,7 +1,7 @@
 # `app/src/App.svelte` — Function & State Contract Reference
 
 **Source**: [`app/src/App.svelte`](../../../app/src/App.svelte) (3462 lines, single-file Svelte 5 component)
-**Last refreshed**: against HEAD `7a66e1e` working tree on 2026-12-05 (originally written on `codex/function-contracts-analysis` against a 2177-line revision).
+**Last refreshed**: against HEAD `d67c907` (release 0.4.0) on 2026-12-06 (originally written on `codex/function-contracts-analysis` against a 2177-line revision).
 
 The file is organized as:
 
