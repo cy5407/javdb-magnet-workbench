@@ -14,8 +14,8 @@
     "windows": [
       {
         "title": "JavDBMagnet",
-        "width": 900,
-        "height": 700,
+        "width": 1080,
+        "height": 760,
         "minWidth": 700,
         "minHeight": 550
       }

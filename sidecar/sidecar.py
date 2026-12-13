@@ -41,14 +41,15 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:  # pragma: no cover — module-init path tweak, runs once on import
     sys.path.insert(0, str(ROOT))
 
-# Daemon-boundary responsibility: ensure stdout speaks UTF-8 even when the
-# inheriting console (Windows cmd / PowerShell) defaults to a code page
-# that would mangle JavDB titles or magnet `dn=` values. Keep this OUT of
-# javdb_scraper.py — that's a pure library and should not touch stdio.
-if sys.stdout and hasattr(sys.stdout, "reconfigure"):
-    sys.stdout.reconfigure(encoding="utf-8", errors="replace")
+# Daemon-boundary responsibility: ensure stdio speaks UTF-8 on Windows
+# (e.g. cp950) so CJK/emoji titles, magnets, and ed2k URIs never corrupt.
+# Keep this OUT of javdb_scraper.py — that's a pure library.
+for _stream in (sys.stdin, sys.stdout, sys.stderr):
+    if _stream and hasattr(_stream, "reconfigure"):
+        _stream.reconfigure(encoding="utf-8", errors="replace")
 
 from javdb_scraper import JavDBSessionPool, create_session, fetch_magnets, parse_size_gb  # noqa: E402
+import p115  # noqa: E402
 import rd_outcome_log  # noqa: E402
 
 PROTOCOL_VERSION = 1
@@ -73,6 +74,21 @@ MAX_SCRAPE_BATCH_ID_LEN = 128
 MIN_RD_CACHE_WAIT_SECS = 5
 MAX_RD_CACHE_WAIT_SECS = 300
 MAX_RD_MIN_SIZE_MB = 1_000_000
+
+# KEEP IN SYNC with p115.py, app/src-tauri/src/{p115_store,settings,commands}.rs,
+# and frontend validators.
+P115_COOKIES_MAX_BYTES = p115.P115_COOKIES_MAX_BYTES
+ALLOWED_P115_QR_APPS = p115.ALLOWED_P115_QR_APPS
+DEFAULT_P115_QR_APP = p115.DEFAULT_P115_QR_APP
+MAX_P115_WP_PATH_ID_LEN = p115.MAX_P115_WP_PATH_ID_LEN
+MAX_REGISTER_ED2K = p115.MAX_REGISTER_ED2K
+MAX_ED2K_URI_LEN = p115.MAX_ED2K_URI_LEN
+MAX_ED2K_FILE_SIZE = p115.MAX_ED2K_FILE_SIZE
+MAX_P115_BATCH_SIZE = p115.MAX_P115_BATCH_SIZE
+P115_QR_POLL_DEADLINE_SECS = p115.P115_QR_POLL_DEADLINE_SECS
+P115_API_DEADLINE_SECS = p115.P115_API_DEADLINE_SECS
+P115_TASK_LIST_MIN_PAGE = p115.P115_TASK_LIST_MIN_PAGE
+P115_TASK_LIST_MAX_PAGE = p115.P115_TASK_LIST_MAX_PAGE
 
 
 # ---------------------------------------------------------------------------
@@ -221,6 +237,11 @@ class DaemonState:
         self.start_time = time.time()
         self.rd_session = None
         self.javdb_pool: Optional[JavDBSessionPool] = None
+        # 115 cloud offline state (strictly isolated from RD/magnets)
+        self.p115_cookies: dict[str, str] = {}
+        self.p115_session = None
+        self.ed2k_links: dict[str, str] = {}
+        self.ed2k_to_handle: dict[str, str] = {}
         self.lock = threading.RLock()
 
 
@@ -274,6 +295,16 @@ _HANDSHAKE_TOKEN_WARNING = {
     ),
 }
 
+_HANDSHAKE_P115_COOKIES_WARNING = {
+    "code": "p115_cookies_invalid",
+    # Generic message — never echoes the dirty cookie value.
+    "message": (
+        "p115_cookies from handshake was not well-formed "
+        "(expected <=2048 bytes containing UID/CID/SEID/KID without CR/LF); "
+        "the value has been dropped and 115 is not logged in"
+    ),
+}
+
 
 def cmd_handshake(state: DaemonState, req: dict) -> dict:
     cookies_raw = req.get("cookies")
@@ -298,6 +329,23 @@ def cmd_handshake(state: DaemonState, req: dict) -> dict:
     if state.rd_token != rd_token:
         _close_rd_session(state)
     state.rd_token = rd_token
+
+    raw_p115 = req.get("p115_cookies")
+    if raw_p115 is None or raw_p115 == "":
+        new_p115_cookies: dict[str, str] = {}
+    elif isinstance(raw_p115, str):
+        parsed_p115 = p115.parse_and_validate_p115_cookies(raw_p115)
+        if parsed_p115 is not None:
+            new_p115_cookies = parsed_p115[0]
+        else:
+            warnings.append(dict(_HANDSHAKE_P115_COOKIES_WARNING))
+            new_p115_cookies = {}
+    else:
+        warnings.append(dict(_HANDSHAKE_P115_COOKIES_WARNING))
+        new_p115_cookies = {}
+    if state.p115_cookies != new_p115_cookies:
+        _close_p115_session(state)
+    state.p115_cookies = new_p115_cookies
 
     settings_raw = req.get("settings")
     state.settings = _normalize_runtime_settings(settings_raw)
@@ -899,7 +947,7 @@ def _parse_decimal_int(value) -> int | None:
 
 
 def _normalize_runtime_settings(settings) -> dict:
-    """Copy settings and clamp persisted RD numerics at the sidecar boundary.
+    """Copy settings and clamp persisted RD / 115 fields at the sidecar boundary.
 
     This function protects both writers of state.settings (handshake and
     update_settings). Request-local overrides have their own parsing path;
@@ -910,26 +958,37 @@ def _normalize_runtime_settings(settings) -> dict:
         return {}
     normalized = dict(settings)
     rd_raw = settings.get("rd")
-    if not isinstance(rd_raw, dict):
-        return normalized
-    rd = dict(rd_raw)
-    bounds = {
-        "cache_wait_seconds": (MIN_RD_CACHE_WAIT_SECS, MAX_RD_CACHE_WAIT_SECS),
-        "min_size_mb": (0, MAX_RD_MIN_SIZE_MB),
-    }
-    for key, (floor, ceiling) in bounds.items():
-        if key not in rd:
-            continue
-        # Parse any signed integer first, then clamp. Using `floor` as
-        # the parser minimum would discard cache_wait=1 and fall back to 15,
-        # whereas Rust's persisted-settings contract deliberately maps it to
-        # the nearest valid value (5).
-        value = _parse_decimal_int(rd.get(key))
-        if value is None:
-            rd.pop(key, None)
-        else:
-            rd[key] = max(floor, min(value, ceiling))
-    normalized["rd"] = rd
+    if isinstance(rd_raw, dict):
+        rd = dict(rd_raw)
+        bounds = {
+            "cache_wait_seconds": (MIN_RD_CACHE_WAIT_SECS, MAX_RD_CACHE_WAIT_SECS),
+            "min_size_mb": (0, MAX_RD_MIN_SIZE_MB),
+        }
+        for key, (floor, ceiling) in bounds.items():
+            if key not in rd:
+                continue
+            # Parse any signed integer first, then clamp. Using `floor` as
+            # the parser minimum would discard cache_wait=1 and fall back to 15,
+            # whereas Rust's persisted-settings contract deliberately maps it to
+            # the nearest valid value (5).
+            value = _parse_decimal_int(rd.get(key))
+            if value is None:
+                rd.pop(key, None)
+            else:
+                rd[key] = max(floor, min(value, ceiling))
+        normalized["rd"] = rd
+
+    p115_raw = settings.get("p115")
+    if isinstance(p115_raw, dict):
+        p115_cfg = dict(p115_raw)
+        qr_app = p115_cfg.get("qr_app")
+        if not isinstance(qr_app, str) or qr_app not in ALLOWED_P115_QR_APPS:
+            p115_cfg["qr_app"] = DEFAULT_P115_QR_APP
+        wp_path_id = p115_cfg.get("wp_path_id")
+        if not isinstance(wp_path_id, str) or not p115.is_valid_wp_path_id(wp_path_id):
+            p115_cfg["wp_path_id"] = ""
+        normalized["p115"] = p115_cfg
+
     return normalized
 
 
@@ -1308,8 +1367,320 @@ def _close_rd_session(state: DaemonState) -> None:
         state.rd_session = None
 
 
+# ---------------------------------------------------------------------------
+# 115 Cloud Offline commands
+# ---------------------------------------------------------------------------
+
+def _is_valid_p115_cookies(raw: str) -> bool:
+    return p115.is_valid_p115_cookies(raw)
+
+
+def _p115_settings(state: DaemonState) -> dict:
+    settings = state.settings
+    if not isinstance(settings, dict):
+        return {}
+    cfg = settings.get("p115")
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _close_p115_session(state: DaemonState) -> None:
+    session = getattr(state, "p115_session", None)
+    if session is not None:
+        try:
+            headers = getattr(session, "headers", None)
+            if hasattr(headers, "pop"):
+                headers.pop("Cookie", None)
+            session.close()
+        except Exception:
+            pass
+        state.p115_session = None
+
+
+def _p115_client(state: DaemonState, deadline: float | None = None) -> p115.P115Client:
+    """Build a P115Client reusing state.p115_session with synchronized Cookie header."""
+    if not state.p115_cookies:
+        raise p115.P115Error("p115_not_logged_in", "115 cookies not configured")
+    if getattr(state, "p115_session", None) is None:
+        import requests
+        state.p115_session = requests.Session()
+    session = state.p115_session
+    client = p115.P115Client(cookies=state.p115_cookies, deadline=deadline, session=session)
+    if hasattr(client, "session") and client.session is not None:
+        client.session.headers["Cookie"] = p115.format_p115_cookie_header(state.p115_cookies)
+        client._shared_session = True
+    return client
+
+
+def _intern_ed2k(state: DaemonState, parsed: dict[str, Any]) -> tuple[str, bool]:
+    key = parsed["dedupe_key"]
+    existing = state.ed2k_to_handle.get(key)
+    if existing is not None:
+        return existing, True
+    handle_id = f"e-{uuid.uuid4()}"
+    state.ed2k_links[handle_id] = parsed["uri"]
+    state.ed2k_to_handle[key] = handle_id
+    return handle_id, False
+
+
+def cmd_p115_qr_start(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_qr_start")
+    deadline = time.monotonic() + P115_API_DEADLINE_SECS
+    client = p115.P115Client(deadline=deadline)
+    try:
+        qr = client.qr_start()
+    except p115.P115Error as e:
+        return _err(req, e.code, e.message)
+    finally:
+        client.close()
+    return _ok(req, {"qr": qr})
+
+
+def cmd_p115_qr_poll(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_qr_poll")
+    uid = req.get("uid")
+    ts = req.get("time")
+    sign = req.get("sign")
+    if not isinstance(uid, str) or not uid or len(uid) > 256:
+        return _err(req, "bad_request", "uid must be a non-empty string (<=256 chars)")
+    if not isinstance(sign, str) or not sign or len(sign) > 256:
+        return _err(req, "bad_request", "sign must be a non-empty string (<=256 chars)")
+    if type(ts) is not int or ts <= 0:
+        return _err(req, "bad_request", "time must be a positive integer")
+
+    deadline = time.monotonic() + P115_QR_POLL_DEADLINE_SECS
+    client = p115.P115Client(deadline=deadline)
+    try:
+        poll = client.qr_poll(uid, ts, sign)
+    except p115.P115Error as e:
+        return _err(req, e.code, e.message)
+    finally:
+        client.close()
+    return _ok(req, {"poll": poll})
+
+
+def cmd_p115_qr_exchange(state: DaemonState, req: dict) -> dict:
+    """Pure token exchange: never mutates state.p115_cookies or state.p115_session."""
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_qr_exchange")
+    uid = req.get("uid")
+    app = req.get("app")
+    if not isinstance(uid, str) or not uid or len(uid) > 256:
+        return _err(req, "bad_request", "uid must be a non-empty string (<=256 chars)")
+    if not isinstance(app, str) or app not in ALLOWED_P115_QR_APPS:
+        return _err(req, "bad_request", f"app must be one of {ALLOWED_P115_QR_APPS}")
+
+    deadline = time.monotonic() + P115_API_DEADLINE_SECS
+    client = p115.P115Client(deadline=deadline)
+    try:
+        exchange = client.qr_exchange(uid, app)
+    except p115.P115Error as e:
+        return _err(req, e.code, e.message)
+    finally:
+        client.close()
+    return _ok(req, {"exchange": exchange})
+
+
+def cmd_p115_set_cookies(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_set_cookies")
+    cookies = req.get("cookies")
+    if cookies is None or cookies == "":
+        _close_p115_session(state)
+        state.p115_cookies = {}
+        return _ok(req, {"set": False, "uid_masked": ""})
+    if not isinstance(cookies, str):
+        return _err(req, "bad_request", "cookies must be a string or null")
+    parsed = p115.parse_and_validate_p115_cookies(cookies)
+    if parsed is None:
+        return _err(req, "p115_cookies_invalid", "p115_cookies_invalid")
+    new_cookies, _ = parsed
+    if state.p115_cookies != new_cookies:
+        _close_p115_session(state)
+    state.p115_cookies = new_cookies
+    return _ok(req, {
+        "set": True,
+        "uid_masked": p115.mask_p115_uid(new_cookies["UID"]),
+    })
+
+
+def cmd_p115_check_session(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_check_session")
+    if not state.p115_cookies:
+        return _err(req, "p115_not_logged_in", "115 cookies not configured")
+    deadline = time.monotonic() + P115_API_DEADLINE_SECS
+    client = _p115_client(state, deadline=deadline)
+    try:
+        session_info = client.check_session()
+    except p115.P115Error as e:
+        if e.code == "p115_auth_expired":
+            _close_p115_session(state)
+        return _err(req, e.code, e.message)
+    finally:
+        client.close()
+    return _ok(req, {"session": session_info})
+
+
+def cmd_p115_register_ed2k(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_register_ed2k")
+    links_in = req.get("links")
+    if not isinstance(links_in, list):
+        return _err(req, "bad_request", "links must be a list of strings")
+    if len(links_in) > MAX_REGISTER_ED2K:
+        return _err(req, "bad_request", f"too many links (max {MAX_REGISTER_ED2K})")
+
+    registered: list[dict[str, Any]] = []
+    invalid: list[str] = []
+
+    for raw in links_in:
+        if not isinstance(raw, str):
+            invalid.append(str(raw)[:64])
+            continue
+        parsed = p115.parse_ed2k_uri(raw)
+        if parsed is None:
+            invalid.append(raw.strip()[:64])
+            continue
+        handle_id, deduped = _intern_ed2k(state, parsed)
+        registered.append({
+            "handle_id": handle_id,
+            "name": parsed["name"],
+            "size_bytes": parsed["size_bytes"],
+            "ed2k_redacted": parsed["redacted"],
+            "deduped": deduped,
+        })
+
+    return _ok(req, {"registered": registered, "invalid": invalid})
+
+
+def cmd_p115_forget_ed2k(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_forget_ed2k")
+    handle_ids = req.get("handle_ids")
+    if handle_ids is None:
+        forgot = len(state.ed2k_links)
+        state.ed2k_links.clear()
+        state.ed2k_to_handle.clear()
+        return _ok(req, {"forgot": forgot})
+    if not isinstance(handle_ids, list) or not all(isinstance(h, str) for h in handle_ids):
+        return _err(req, "bad_request", "handle_ids must be a list of strings or null")
+
+    forgot = 0
+    for hid in handle_ids:
+        uri = state.ed2k_links.pop(hid, None)
+        if uri is not None:
+            parsed = p115.parse_ed2k_uri(uri)
+            if parsed is not None:
+                if state.ed2k_to_handle.get(parsed["dedupe_key"]) == hid:
+                    state.ed2k_to_handle.pop(parsed["dedupe_key"], None)
+            forgot += 1
+    return _ok(req, {"forgot": forgot})
+
+
+def cmd_p115_add_offline(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_add_offline")
+    if not state.p115_cookies:
+        return _err(req, "p115_not_logged_in", "115 cookies not configured")
+
+    handle_ids = req.get("handle_ids")
+    if (
+        not isinstance(handle_ids, list)
+        or len(handle_ids) == 0
+        or len(handle_ids) > MAX_P115_BATCH_SIZE
+        or not all(isinstance(h, str) and h for h in handle_ids)
+    ):
+        return _err(
+            req,
+            "bad_request",
+            f"handle_ids must be a non-empty list of <= {MAX_P115_BATCH_SIZE} strings",
+        )
+
+    if "wp_path_id" in req and req["wp_path_id"] is not None:
+        wp_path_id = req["wp_path_id"]
+        if not isinstance(wp_path_id, str) or not p115.is_valid_wp_path_id(wp_path_id):
+            return _err(req, "bad_request", "wp_path_id must be empty or <=32 ASCII digits")
+    else:
+        cfg_wp = _p115_settings(state).get("wp_path_id", "")
+        wp_path_id = cfg_wp if isinstance(cfg_wp, str) and p115.is_valid_wp_path_id(cfg_wp) else ""
+
+    items: list[tuple[str, str]] = []
+    unknown_handles: list[str] = []
+    for hid in handle_ids:
+        uri = state.ed2k_links.get(hid)
+        if uri is None:
+            unknown_handles.append(hid)
+        else:
+            items.append((hid, uri))
+
+    # All unknown handles: zero upstream HTTP calls.
+    if not items:
+        return _ok(req, {
+            "batch": {
+                "results": [],
+                "unknown_handles": unknown_handles,
+                "circuit_break": None,
+            }
+        })
+
+    deadline = time.monotonic() + P115_API_DEADLINE_SECS
+    client = _p115_client(state, deadline=deadline)
+    try:
+        out = client.add_offline_urls(items, wp_path_id=wp_path_id)
+    except p115.P115Error as e:
+        if e.code == "p115_auth_expired":
+            _close_p115_session(state)
+        return _err(req, e.code, e.message)
+    finally:
+        client.close()
+
+    if out.get("circuit_break") == "p115_auth_expired":
+        _close_p115_session(state)
+
+    return _ok(req, {
+        "batch": {
+            "results": out["results"],
+            "unknown_handles": unknown_handles,
+            "circuit_break": out.get("circuit_break"),
+        }
+    })
+
+
+def cmd_p115_task_list(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before p115_task_list")
+    if not state.p115_cookies:
+        return _err(req, "p115_not_logged_in", "115 cookies not configured")
+    page_raw = req.get("page", 1)
+    if page_raw is None:
+        page = 1
+    elif type(page_raw) is int and P115_TASK_LIST_MIN_PAGE <= page_raw <= P115_TASK_LIST_MAX_PAGE:
+        page = page_raw
+    else:
+        return _err(
+            req,
+            "bad_request",
+            f"page must be an integer in {P115_TASK_LIST_MIN_PAGE}..{P115_TASK_LIST_MAX_PAGE}",
+        )
+
+    deadline = time.monotonic() + P115_API_DEADLINE_SECS
+    client = _p115_client(state, deadline=deadline)
+    try:
+        tl = client.task_list(page=page)
+    except p115.P115Error as e:
+        if e.code == "p115_auth_expired":
+            _close_p115_session(state)
+        return _err(req, e.code, e.message)
+    finally:
+        client.close()
+    return _ok(req, {"task_list": tl})
+
+
 def cmd_shutdown(state: DaemonState, req: dict) -> dict:
     _close_rd_session(state)
+    _close_p115_session(state)
     _close_javdb_pool(state)
     return _ok(req)
 
@@ -1331,6 +1702,15 @@ DISPATCH = {
     "rd_set_token": cmd_rd_set_token,
     "rd_send_magnet": cmd_rd_send_magnet,
     "rd_check_pending": cmd_rd_check_pending,
+    "p115_qr_start": cmd_p115_qr_start,
+    "p115_qr_poll": cmd_p115_qr_poll,
+    "p115_qr_exchange": cmd_p115_qr_exchange,
+    "p115_set_cookies": cmd_p115_set_cookies,
+    "p115_check_session": cmd_p115_check_session,
+    "p115_register_ed2k": cmd_p115_register_ed2k,
+    "p115_forget_ed2k": cmd_p115_forget_ed2k,
+    "p115_add_offline": cmd_p115_add_offline,
+    "p115_task_list": cmd_p115_task_list,
 }
 
 
@@ -1455,6 +1835,7 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
         _drain_in_flight()
         executor.shutdown(wait=True)
         _close_rd_session(state)
+        _close_p115_session(state)
         _close_javdb_pool(state)
         if owns_pool:
             state.javdb_pool = None

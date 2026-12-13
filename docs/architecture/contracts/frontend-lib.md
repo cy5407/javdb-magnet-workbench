@@ -24,7 +24,10 @@ sites in `app/src/App.svelte`".
 | [lib/rdPriority.ts](app/src/lib/rdPriority.ts) | Local heuristics for "which magnet is Real-Debrid most likely to already have cached?" — per-row class, per-group pick, badge text. Owns the single definition of "HD". Pure, and the only lib module another lib module imports. |
 | [lib/scraper.ts](app/src/lib/scraper.ts) | Batch driver for the JavDB scrape flow. Wraps `invoke('fetch_javdb', …)` with pacing + single-retry on rate limit. Also exposes textarea parsers and the run-id-guarded progress reducer `applyScrapeProgressForRun`. |
 | [lib/rdSender.ts](app/src/lib/rdSender.ts) | Batch driver for Real-Debrid send + pending re-poll. Wraps `invoke('rd_send_magnet', …)` and `invoke('rd_check_pending', …)`. Includes the zh-Hant error-code → message mapper, the retry-event → progress-row reconciler, and the progress-table display helpers (link extraction, completion ordering, `completed_at` formatting). |
-| [lib/settingsValidation.ts](app/src/lib/settingsValidation.ts) | Pure validators for the Settings editor. Returns null-or-error-string per field; aggregates into a map for the whole draft. |
+| [lib/ed2k.ts](app/src/lib/ed2k.ts) | Linear `ed2k://` URI validator, `Number.MAX_SAFE_INTEGER` (`2^53 - 1`) size bound, leading-zero-normalized dedupe key, safe `decodeURIComponent` fallback, and mixed `magnet:` + `ed2k://` splitter (`parseMixedLinks`). Pure, zero side effects. |
+| [lib/qrSvg.ts](app/src/lib/qrSvg.ts) | Zero-dependency ISO/IEC 18004 Byte Mode EC-M (v1–v10) QR matrix encoder and inline `<svg>` generator. Zero external or `data:` URIs (preserves strict `tauri.conf.json:24` CSP). |
+| [lib/p115Sender.ts](app/src/lib/p115Sender.ts) | Sequential (`concurrency = 1`) chunked batch driver for 115 offline downloads (`≤20` per chunk, `2000–3500 ms` jitter, `AbortSignal`, pure error-code and `batch.circuit_break` immediate circuit-breaker). Wraps `invoke('p115_add_offline', …)`. |
+| [lib/settingsValidation.ts](app/src/lib/settingsValidation.ts) | Pure validators for the Settings editor (including `p115.qr_app` allowlist `tv`/`linux`/`mac`/`windows` and `p115.wp_path_id` numeric ≤32). Returns null-or-error-string per field; aggregates into a map for the whole draft. |
 | [lib/errText.ts](app/src/lib/errText.ts) | The one-line `e instanceof Error ? e.message : String(e)` idiom, factored out of every `catch (e)` site that surfaces an error to the UI. |
 | [lib/flashAction.ts](app/src/lib/flashAction.ts) | Reactive controller behind every button's transient "✓" confirmation. Owns the flash-key set and the per-key debounce timers. |
 | [vite-env.d.ts](app/src/vite-env.d.ts) | Ambient triple-slash references for Svelte + Vite client types. No runtime, no exports. |
@@ -62,16 +65,19 @@ row classes), not only through `magnetUtils.ts`.
 | `rdPriority.ts` | `RD_CACHE_PREFIXES`, `hasCachePrefix`, `hasHdResolution`, `isHdRow`, `rdDateKey`, `classifyRow`, `rdBadge`, `pickRdCandidate`, `summarizeRdLikelihood` | `RdRowClass`, `RdPickTier`, `RdCandidate` |
 | `scraper.ts` | `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `MAX_RETRY_AFTER_MS`, `DEFAULT_CF_BLOCK_TRIP_THRESHOLD`, `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE`, `isRateLimitError`, `isCloudflareBlockError`, `parseRetryAfterMs`, `randomDelayMs`, `parseUrlBatch`, `parseMagnetBatch`, `applyScrapeProgressForRun`, `scrapeBatch` | `JitterFn`, `SleepFn`, `ScrapeProgressEvent`, `ScrapeUiSnapshot`, `ScrapeOptions` |
 | `rdSender.ts` | `collectDownloadLinksFromRow`, `sortCompletedRowsByCompletionTime`, `buildRdDisplayRows`, `formatCompletedAt`, `sendBatch`, `applyRetryEventToProgressRows`, `retryPending`, `rdErrorMessage` | `RdSendOptions`, `RdSendItem`, `RdSendBatchEvent`, `RdSendBatchOptions`, `RdRetryEvent`, `RdRetryOptions` |
-| `settingsValidation.ts` | `FILE_PICK_VALUES`, `THEME_VALUES`, `SCALE_PRESETS`, `MAX_MIN_SIZE_MB`, `validateMinSizeMb`, `validateCacheWaitSeconds`, `validateScale`, `validateFilePick`, `validateTheme`, `validateSettingsDraft` | `FilePickValue`, `ThemeValue` |
+| `ed2k.ts` | `MAX_ED2K_URI_LEN`, `MAX_ED2K_FILE_SIZE`, `parseEd2kUri`, `isValidEd2kUri`, `parseEd2kKey`, `parseMixedLinks` | `ParsedEd2k`, `MixedLinksResult` |
+| `qrSvg.ts` | `encodeQrMatrix`, `encodeQrSvgData`, `renderQrSvg` | `QrMatrix`, `QrSvgData` |
+| `p115Sender.ts` | `MAX_P115_BATCH_SIZE`, `MAX_P115_FRONTEND_BATCH`, `P115_CHUNK_DELAY_MIN_MS`, `P115_CHUNK_DELAY_MAX_MS`, `P115_CIRCUIT_BREAK_CODES`, `isP115CircuitBreakCode`, `sendP115OfflineBatch`, `p115ErrorMessage` | `P115BatchProgressEvent`, `P115BatchSummary`, `P115SendBatchOptions` |
+| `settingsValidation.ts` | `FILE_PICK_VALUES`, `THEME_VALUES`, `P115_QR_APP_VALUES`, `DEFAULT_P115_QR_APP`, `MAX_P115_WP_PATH_ID_LEN`, `SCALE_PRESETS`, `MAX_MIN_SIZE_MB`, `validateMinSizeMb`, `validateCacheWaitSeconds`, `validateScale`, `validateFilePick`, `validateTheme`, `validateP115QrApp`, `validateP115WpPathId`, `validateSettingsDraft` | `FilePickValue`, `ThemeValue`, `P115QrAppValue` |
 | `errText.ts` | `errText` | — |
 | `flashAction.ts` | `createFlashController` | `FlashController` |
-| `types.ts` | `defaultFilterState` | `Theme`, `PathInfo`, `UiSettings`, `RdSettings`, `Settings`, `MagnetRow`, `FetchResult`, `PingResponse`, `CopyBulkResult`, `CopyRdLinksBulkResult`, `LegacyImportPreview`, `CookiesStatus`, `LegacyImportReport`, `ScrapedGroup`, `GroupPick`, `FilterState`, `SortColumn`, `SortDirection`, `RdUserInfo`, `RdLink`, `RdSendOutcome`, `RdCheckOutcome`, `PendingEntry`, `RdSendProgress` |
+| `types.ts` | `defaultFilterState` | `Theme`, `PathInfo`, `UiSettings`, `RdSettings`, `P115QrApp`, `P115Settings`, `Settings`, `MagnetRow`, `FetchResult`, `PingResponse`, `CopyBulkResult`, `CopyRdLinksBulkResult`, `LegacyImportPreview`, `CookiesStatus`, `LegacyImportReport`, `ScrapedGroup`, `GroupPick`, `FilterState`, `SortColumn`, `SortDirection`, `RdUserInfo`, `RdLink`, `RdSendOutcome`, `RdCheckOutcome`, `PendingEntry`, `RdSendProgress`, `P115HasCookiesResult`, `P115QrStartResult`, `P115QrPollStatus`, `P115QrPollResult`, `P115LoginResult`, `P115SessionStatus`, `Ed2kRow`, `RegisterEd2kResult`, `P115OfflineItemResult`, `P115CircuitBreakCode`, `P115AddOfflineResult`, `P115TaskStatus`, `P115TaskItem`, `P115TaskListResult` |
 
 ### 1.4 Bridge to Rust
 
 #### Tauri `invoke` calls in `lib/*`
 
-Only three `invoke` call sites live inside `lib/*`. Every other backend call originates from
+Only four `invoke` call sites live inside `lib/*`. Every other backend call originates from
 `App.svelte`.
 
 | Command name | File:line | Payload | Return type | Wrapper function |
@@ -79,11 +85,13 @@ Only three `invoke` call sites live inside `lib/*`. Every other backend call ori
 | `fetch_javdb` | [scraper.ts:197](app/src/lib/scraper.ts:197) | `{ url: string, batchId: string }` | `FetchResult` | `defaultFetcher` (private) used by `scrapeBatch` (via `resolveScrapeOptions`) |
 | `rd_send_magnet` | [rdSender.ts:138](app/src/lib/rdSender.ts:138) | `{ handleId: string, options: RdSendOptions }` | `RdSendOutcome` | `defaultFetcher` (private) used by `sendBatch` |
 | `rd_check_pending` | [rdSender.ts:144](app/src/lib/rdSender.ts:144) | `{ torrentId: string, strategy?: string }` | `RdCheckOutcome` | `defaultCheckFetcher` (private) used by `retryPending` |
+| `p115_add_offline` | [p115Sender.ts:69](app/src/lib/p115Sender.ts:69) | `{ handleIds: string[], wpPathId?: string }` | `P115AddOfflineResult` | `defaultFetcher` (private) used by `sendP115OfflineBatch` (forwards `wpPathId` whenever `!== undefined`, including explicit `""`) |
 
 Tauri maps the camelCase payload keys onto the Rust parameters `batch_id` / `handle_id` /
-`torrent_id` ([commands.rs:36](app/src-tauri/src/commands.rs:36),
+`torrent_id` / `handle_ids` / `wp_path_id` ([commands.rs:36](app/src-tauri/src/commands.rs:36),
 [commands.rs:443](app/src-tauri/src/commands.rs:443),
-[commands.rs:538](app/src-tauri/src/commands.rs:538)). All three wrappers are exposed as
+[commands.rs:538](app/src-tauri/src/commands.rs:538),
+[commands.rs:1805](app/src-tauri/src/commands.rs:1805)). All four wrappers are exposed as
 injectable seams via the `fetcher` option, so tests stub them without monkey-patching
 `@tauri-apps/api/core`.
 
@@ -106,6 +114,7 @@ through caller-supplied `onProgress` callbacks. (App.svelte does not import
   `formatCompletedAt` ([rdSender.ts:123-132](app/src/lib/rdSender.ts:123)).
 - `String.prototype.localeCompare` (via [magnetUtils.ts:210-217](app/src/lib/magnetUtils.ts:210)).
 - `SvelteSet` from `svelte/reactivity` (via [flashAction.ts:11](app/src/lib/flashAction.ts:11)).
+- `TextEncoder` (via [ed2k.ts:16, 45](app/src/lib/ed2k.ts:45) for UTF-8 byte-length validation, and [qrSvg.ts:400](app/src/lib/qrSvg.ts:400) for Byte-mode QR encoding).
 - No `fetch`, no `crypto.subtle`, no `navigator.clipboard`, no `localStorage` in `lib/*`.
 
 ---
@@ -146,14 +155,22 @@ Mirrors Rust `UiSettings`.
 
 Mirrors Rust `RdSettings`. Validation rules: see [settingsValidation.ts](app/src/lib/settingsValidation.ts).
 
-#### `interface Settings` *(types.ts:29-33)*
+#### `type P115QrApp = "tv" | "linux" | "mac" | "windows"` *(types.ts:29)*
+Allowed 115 QR login terminal slots; mirrors Rust `ALLOWED_P115_QR_APPS` and Python `ALLOWED_P115_QR_APPS`.
+
+#### `interface P115Settings` *(types.ts:31-34)*
+- `qr_app: P115QrApp`
+- `wp_path_id: string`
+
+#### `interface Settings` *(types.ts:36-41)*
 - `version: number`
 - `ui: UiSettings`
 - `rd: RdSettings`
+- `p115: P115Settings`
 
 Mirrors Rust `Settings` (the same shape `read_settings` returns and `write_settings` accepts). Rust
-`clamp_rd_settings` ([settings.rs:78](app/src-tauri/src/settings.rs:78)) clamps
-`rd.cache_wait_seconds` to `[5, 300]` and `rd.min_size_mb` to `≤ 1_000_000` on both read and write.
+`clamp_rd_settings` ([settings.rs:127](app/src-tauri/src/settings.rs:127)) clamps
+`rd.cache_wait_seconds` to `[5, 300]`, `rd.min_size_mb` to `≤ 1_000_000`, and normalizes `p115` via `normalize_p115_settings` on both read and write.
 
 ### 2.2 Magnet payloads from the sidecar
 
@@ -304,7 +321,20 @@ Per-row state in the UI's "send to RD" progress panel.
 - `completed_at?: string` — UTC ISO-8601 stamped by the frontend when the row first completes
   (`sendBatch` / `applyRetryEventToProgressRows`); drives `buildRdDisplayRows` ordering.
 - `torrent_id?: string` — captured on completed *or* pending outcomes, so a later
-  pending-retry can reconcile the row by `torrent_id`.
+  torrent_id?: string`.
+
+### 2.6 115 Cloud Offline types *(types.ts:266-357)*
+
+- `P115HasCookiesResult`: `{ present: boolean }`.
+- `P115QrStartResult`: `{ uid, time, sign, qrcode }`.
+- `P115QrPollStatus`: `"waiting" | "scanned" | "confirmed" | "cancelled" | "expired"`; `P115QrPollResult`: `{ status, raw_status: number | null }`.
+- `P115LoginResult`: `{ logged_in: boolean, uid_masked: string, app: P115QrApp }`.
+- `P115SessionStatus`: `{ valid: boolean, uid_masked: string, has_sign: boolean }`.
+- `Ed2kRow`: `{ handle_id, name, size_bytes, ed2k_redacted, deduped }`; `RegisterEd2kResult`: `{ registered: Ed2kRow[], invalid: string[] }`.
+- `P115OfflineItemResult`: `{ handle_id, status: "added" | "already_exists" | "failed", info_hash, errcode, message }`.
+- `P115CircuitBreakCode`: `"p115_auth_expired" | "p115_captcha_required" | "p115_rate_limited" | "p115_quota_exceeded"`.
+- `P115AddOfflineResult`: `{ results: P115OfflineItemResult[], unknown_handles: string[], circuit_break: P115CircuitBreakCode | null }`.
+- `P115TaskStatus`: `"failed" | "queued" | "downloading" | "completed" | "parsing" | "unknown"`; `P115TaskItem`: `{ info_hash, name, size_bytes, status, raw_status, percent_done, file_id }`; `P115TaskListResult`: `{ page, page_count, count, tasks: P115TaskItem[] }`.
 
 ---
 
@@ -1504,11 +1534,12 @@ Module-level constants:
   `FilePickValue = (typeof FILE_PICK_VALUES)[number]`.
 - `THEME_VALUES = ["light", "dark"] as const` —
   [settingsValidation.ts:18](app/src/lib/settingsValidation.ts:18). Type alias `ThemeValue`.
+- `P115_QR_APP_VALUES = ["tv", "linux", "mac", "windows"] as const` — [settingsValidation.ts:21](app/src/lib/settingsValidation.ts:21). Type alias `P115QrAppValue`, plus `DEFAULT_P115_QR_APP = "tv"` (`:23`) and `MAX_P115_WP_PATH_ID_LEN = 32` (`:24`).
 - `SCALE_PRESETS = ["auto", "1.0", "1.25", "1.5", "1.75", "2.0", "2.5", "3.0"] as const` —
-  [settingsValidation.ts:21-30](app/src/lib/settingsValidation.ts:21). UI dropdown options.
+  [settingsValidation.ts:26-35](app/src/lib/settingsValidation.ts:26). UI dropdown options.
 - Private: `SCALE_MIN = 0.5`, `SCALE_MAX = 3` —
-  [settingsValidation.ts:32-33](app/src/lib/settingsValidation.ts:32).
-- `MAX_MIN_SIZE_MB = 1_000_000` — [settingsValidation.ts:34](app/src/lib/settingsValidation.ts:34).
+  [settingsValidation.ts:37-38](app/src/lib/settingsValidation.ts:37).
+- `MAX_MIN_SIZE_MB = 1_000_000` — [settingsValidation.ts:39](app/src/lib/settingsValidation.ts:39).
   Ceiling for `rd.min_size_mb`; same value as Rust `clamp_rd_settings` and sidecar
   `MAX_RD_MIN_SIZE_MB`. `App.svelte`'s min-size `<input>` carries the matching `max="1000000"`.
 
@@ -1591,7 +1622,17 @@ from the tuple).
 
 ---
 
-#### `validateSettingsDraft(draft: Settings): Record<string, string>` *(settingsValidation.ts:104)*
+#### `validateP115QrApp(value: string): string | null` *(settingsValidation.ts:101)*
+
+**Purpose**: Membership check against `P115_QR_APP_VALUES` (`tv` / `linux` / `mac` / `windows`).
+
+#### `validateP115WpPathId(value: string): string | null` *(settingsValidation.ts:109)*
+
+**Purpose**: Validate `p115.wp_path_id` — must be `""` or pure ASCII digits up to `MAX_P115_WP_PATH_ID_LEN` (`32`). Used both in `validateSettingsDraft` and directly in `App.svelte` (`p115WpPathIdError` derived + `saveP115DefaultWpPathId` / `sendSelectedToP115`).
+
+---
+
+#### `validateSettingsDraft(draft: Settings): Record<string, string>` *(settingsValidation.ts:132)*
 
 **Purpose**: Aggregate every per-field validator into a `field-id → error-message` map. Empty
 map means the draft is valid.
@@ -1600,13 +1641,13 @@ map means the draft is valid.
 - Params: `draft: Settings` — the full editor state.
 - Returns: `Record<string, string>` — keys are stable UI ids: `"rd.file_pick"`,
   `"rd.min_size_mb"`, `"rd.cache_wait_seconds"`, `"ui.theme"`,
-  `"ui.scale"`. Missing key = that field is valid.
+  `"ui.scale"`, `"p115.qr_app"`, `"p115.wp_path_id"`. Missing key = that field is valid.
 - Note: `rd.api_token` is **not** validated here (the field is intentionally write-only and
   may be empty meaning "leave as-is"; the Rust side handles its semantics).
 - Side effects: none. Errors: none. Async: no.
 
 **Calls**: `validateFilePick`, `validateMinSizeMb`, `validateCacheWaitSeconds`,
-`validateTheme`, `validateScale`.
+`validateTheme`, `validateScale`, `validateP115QrApp`, `validateP115WpPathId`.
 
 **Called by**:
 - `App.svelte` line 1534 (`settingsErrors` derived, controlling the Save button) — search
@@ -1674,16 +1715,71 @@ Reactive controller behind every button's transient "✓" confirmation.
 
 ---
 
+### 3.11 `app/src/lib/ed2k.ts`
+
+Pure linear parser & validator for `ed2k://` links and mixed `magnet:` / `ed2k://` paste batches. Zero side effects, zero backtracking regexes.
+
+Constants & private helpers ([ed2k.ts:12-38](app/src/lib/ed2k.ts:12)):
+- `MAX_ED2K_URI_LEN = 4096`
+- `MAX_ED2K_FILE_SIZE = 9007199254740991` (`Number.MAX_SAFE_INTEGER`, `2^53 - 1`; compared via `BigInt`)
+- `MAX_INVALID_SNIPPET_LEN = 64` (private)
+- `utf8Encoder = new TextEncoder()` (private, `:16`) — enforces UTF-8 byte length parity with Python `p115.parse_ed2k_uri` (`len(s.encode("utf-8")) > 4096`), preventing long CJK/emoji URIs from passing JS validation and failing Python.
+- `safeDecodeFilename(raw)` (private, `:32`) — wraps `decodeURIComponent` with raw fallback on malformed `%` escapes.
+
+#### `parseEd2kUri(raw: string): ParsedEd2k | null` *(ed2k.ts:40)*
+- Rejects non-string, any `\r`/`\n`, empty after `.trim()`, `utf8Encoder.encode(trimmed).length > MAX_ED2K_URI_LEN`, missing trailing `/`, `< 6` `|`-separated segments, non-`ed2k://|file|` prefix, empty filename, non-ASCII-digit or out-of-range filesize (`[1, 2^53 - 1]`), or non-32-hex MD4.
+- Returns `{ name, sizeBytes, md4, key: \`ed2k:${md4}:${sizeBytes}\` }` (canonicalized without leading zeros on `sizeBytes`).
+
+#### `isValidEd2kUri(raw: string): boolean` *(ed2k.ts:79)* / `parseEd2kKey(raw: string): string | null` *(ed2k.ts:83)*
+Thin wrappers around `parseEd2kUri`.
+
+#### `parseMixedLinks(raw: string): MixedLinksResult` *(ed2k.ts:92)*
+Splits lines on `/\r?\n/`, drops blank and `#`-comment lines, dedupes `magnet:` links verbatim (`seenMagnets`), dedupes valid `ed2k://` links by canonical `key` (`seenEd2kKeys`), places malformed `ed2k://` lines (truncated to 64 chars) into `invalidEd2k`, and collects remaining lines in `ignored`. Called by `App.svelte::handleQuickPasteSubmit`.
+
+---
+
+### 3.12 `app/src/lib/qrSvg.ts`
+
+Zero-dependency ISO/IEC 18004 Byte-mode QR encoder (EC Level M, v1–v10, max 213 UTF-8 bytes) producing CSP-safe inline `<svg>` markup with zero `http://`, `https://`, or `data:` URIs.
+
+- `encodeQrMatrix(text: string): QrMatrix` ([qrSvg.ts:396](app/src/lib/qrSvg.ts:396)) — encodes UTF-8 bytes via `TextEncoder`, selects minimum EC-M version, computes GF(256) Reed-Solomon parity, evaluates all 8 masks, returns `{ version, size, modules }`.
+- `encodeQrSvgData(text: string, quietZone = 4): QrSvgData` ([qrSvg.ts:434](app/src/lib/qrSvg.ts:434)) — builds run-length-encoded SVG `<path>` (`pathD`), `viewBox`, and `svg` string (deliberately omitting `xmlns`). Called by `App.svelte::startP115QrLogin`.
+- `renderQrSvg(text: string, quietZone = 4): string` ([qrSvg.ts:467](app/src/lib/qrSvg.ts:467)) — returns `encodeQrSvgData(text, quietZone).svg`.
+
+---
+
+### 3.13 `app/src/lib/p115Sender.ts`
+
+Sequential (`concurrency = 1`) chunked batch driver for 115 offline downloads.
+
+Constants ([p115Sender.ts:16-26](app/src/lib/p115Sender.ts:16)):
+- `MAX_P115_BATCH_SIZE = 20`, `MAX_P115_FRONTEND_BATCH = 200`
+- `P115_CHUNK_DELAY_MIN_MS = 2000`, `P115_CHUNK_DELAY_MAX_MS = 3500`
+- `P115_CIRCUIT_BREAK_CODES`: `["p115_auth_expired", "p115_captcha_required", "p115_rate_limited", "p115_quota_exceeded"]`
+
+#### `isP115CircuitBreakCode(code: string): code is P115CircuitBreakCode` *(p115Sender.ts:28)*
+Type guard for the four circuit-break codes.
+
+#### `defaultFetcher(handleIds, wpPathId?)` *(p115Sender.ts:65)* — private
+Calls `invoke<P115AddOfflineResult>("p115_add_offline", wpPathId !== undefined ? { handleIds, wpPathId } : { handleIds })`. Forwarding explicit `""` whenever `wpPathId !== undefined` ensures clearing the UI `wp_path_id` input overrides any saved default in sidecar settings rather than falling back to it.
+
+#### `sendP115OfflineBatch(handleIds, onProgress, opts?): Promise<P115BatchSummary>` *(p115Sender.ts:95)*
+Splits `handleIds` into chunks of `≤ 20`, runs strictly sequentially with `2000–3500 ms` abort-aware sleep jitter between chunks, checks `signal?.aborted` before each chunk and around sleep, immediately breaks with `0` retries when `resp.circuit_break` is set or an invoked chunk rejects with a `P115CircuitBreakCode` or `"p115_not_logged_in"` (preserving remaining handles in `remainingHandles`), and converts other unexpected per-chunk failures into per-item `"failed"` entries. Called by `App.svelte::sendSelectedToP115`.
+
+#### `p115ErrorMessage(code: string): string` *(p115Sender.ts:233)*
+Maps 115 / RPC error codes (`p115_not_logged_in`, `p115_cookies_invalid`, `p115_qr_expired`, `p115_auth_expired`, `p115_captcha_required`, `p115_rate_limited`, `p115_quota_exceeded`, `p115_invalid_request`, `p115_network`, `p115_upstream_error`, `bad_request`, `internal`) to Traditional Chinese UI strings (`（其他錯誤：${code}）` fallback). Called by `App.svelte` and `P115View.svelte`.
+
+---
+
 ## 4. Cross-cutting concerns
 
 ### 4.1 Error handling pattern
 
 - **Validators** (`settingsValidation.ts`) use a "Result-lite" pattern: return `null` or a
   human-readable string. Never throw.
-- **Batch drivers** (`scraper.ts`, `rdSender.ts`) **never reject** the outer promise for per-item
-  failures. Per-item
-  errors are caught inside the loop and attached to the per-item state object
-  (`group.error` / `row.error_code`). The caller's only failure mode is its own
+- **Batch drivers** (`scraper.ts`, `rdSender.ts`, `p115Sender.ts`) **never reject** the outer promise for per-item/per-chunk
+  failures. Per-item errors are caught inside the loop and attached to the per-item state object
+  (`group.error` / `row.error_code` / `P115OfflineItemResult`) or surfaced via `circuitBreak` / `errorCode` in `P115BatchSummary`. The caller's only failure mode is its own
   `onProgress` callback throwing — that propagates.
 - **Pure helpers** (`magnetUtils.ts`, `rdPriority.ts`) never throw; bad input collapses to safe
   defaults (`parseSizeGb("") → 0`, `parseFileCount("") → 999`, `pickRdCandidate([]) → null`,

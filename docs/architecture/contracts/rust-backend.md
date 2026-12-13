@@ -18,24 +18,26 @@ Last refreshed against HEAD `d67c907` (release 0.4.0) on 2026-12-06.
 - Top-level module layout (declared in [lib.rs:1-8](app/src-tauri/src/lib.rs:1)):
   - `commands` — `#[tauri::command]` exports (the JS-callable API surface).
   - `cookie_store` — JavDB cookie blob via the OS credential manager (`keyring` crate).
+  - `p115_store` — 115 cookie 4-key blob (`UID`/`CID`/`SEID`/`KID`, ≤2048B) via the OS credential manager (`keyring` crate, `ACCOUNT = "P115_COOKIES"`).
   - `path_manager` — resolves `%APPDATA%\JavDBMagnet` and `%LOCALAPPDATA%\JavDBMagnet\logs`.
   - `pending` — `pending_torrents.json` CRUD with atomic write.
   - `legacy_import` — pure parse/sanitize for the M7a-lite import flow.
   - `secret_store` — RD token via the OS credential manager (`keyring` crate).
   - `settings` — `tauri-plugin-store`-backed `settings.json` schema.
   - `sidecar_manager` — long-lived Python sidecar with line-delimited JSON RPC.
-  - `build_support` — `#[cfg(test)]` only, `#[path = "../build_support.rs"]` ([lib.rs:10-13](app/src-tauri/src/lib.rs:10)), so the build-script helper's tests run under `cargo test`.
-- `sidecar_manager::sidecar_command` is re-exported `#[doc(hidden)] pub use` at [lib.rs:25-26](app/src-tauri/src/lib.rs:25) solely so `tests/sidecar_command.rs` can reach it.
+  - `e2e_bridge` — `#[cfg(debug_assertions)]` only ([lib.rs:3-4](app/src-tauri/src/lib.rs:3)); headless HTTP-to-Tauri-IPC bridge for automated E2E tests (`examples/e2e_bridge.rs`).
+  - `build_support` — `#[cfg(test)]` only, `#[path = "../build_support.rs"]` ([lib.rs:14-16](app/src-tauri/src/lib.rs:14)), so the build-script helper's tests run under `cargo test`.
+- `sidecar_manager::sidecar_command` is re-exported `#[doc(hidden)] pub use` at [lib.rs:28-29](app/src-tauri/src/lib.rs:28) solely so `tests/sidecar_command.rs` can reach it.
 
 ### Binary entry → library entry
 
 - [main.rs:4-6](app/src-tauri/src/main.rs:4) `fn main()` → `javdbmagnet_lib::run()`.
-- [build.rs:3-29](app/src-tauri/build.rs:3) build-script `fn main()` → `tauri_build::build()` plus the MSVC test-manifest step (Cargo build time, not runtime).
-- [lib.rs:396-467](app/src-tauri/src/lib.rs:396) `pub fn run()` builds the Tauri app, registers plugins, wires `setup`, declares `invoke_handler`.
+- [build.rs:3-38](app/src-tauri/build.rs:3) build-script `fn main()` → `tauri_build::build()` plus the MSVC test- and example-manifest steps (Cargo build time, not runtime).
+- [lib.rs:422-505](app/src-tauri/src/lib.rs:422) `pub fn run()` builds the Tauri app, registers plugins, wires `setup`, declares `invoke_handler`.
 
 ### Tauri command surface (JS-callable API)
 
-Registered via `tauri::generate_handler!` at [lib.rs:432-464](app/src-tauri/src/lib.rs:432) — 31 commands. In source order:
+Registered via `tauri::generate_handler!` at [lib.rs:457-500](app/src-tauri/src/lib.rs:457) — 42 commands (31 existing + 11 `p115_*`). In source order:
 
 | Command | Module | Async | File:Line | Frontend caller |
 |---|---|---|---|---|
@@ -70,6 +72,17 @@ Registered via `tauri::generate_handler!` at [lib.rs:432-464](app/src-tauri/src/
 | `open_data_dir` | commands | sync | [commands.rs:1335](app/src-tauri/src/commands.rs:1335) | [App.svelte:1489](app/src/App.svelte:1489) |
 | `open_logs_dir` | commands | sync | [commands.rs:1340](app/src-tauri/src/commands.rs:1340) | [App.svelte:1498](app/src/App.svelte:1498) |
 | `update_sidecar_settings` | commands | async | [commands.rs:1318](app/src-tauri/src/commands.rs:1318) | [App.svelte:1581](app/src/App.svelte:1581) |
+| `p115_has_cookies` | commands | async | [commands.rs:1395](app/src-tauri/src/commands.rs:1395) | [App.svelte:341](app/src/App.svelte:341) |
+| `p115_save_cookies` | commands | async | [commands.rs:1481](app/src-tauri/src/commands.rs:1481) | [App.svelte:2050](app/src/App.svelte:2050) |
+| `p115_clear_cookies` | commands | async | [commands.rs:1500](app/src-tauri/src/commands.rs:1500) | [App.svelte:2039](app/src/App.svelte:2039) |
+| `p115_qr_start` | commands | async | [commands.rs:1524](app/src-tauri/src/commands.rs:1524) | [App.svelte:1939](app/src/App.svelte:1939) |
+| `p115_qr_poll` | commands | async | [commands.rs:1545](app/src-tauri/src/commands.rs:1545) | [App.svelte:1952](app/src/App.svelte:1952) |
+| `p115_qr_complete` | commands | async | [commands.rs:1657](app/src-tauri/src/commands.rs:1657) | [App.svelte:1969](app/src/App.svelte:1969) |
+| `p115_check_session` | commands | async | [commands.rs:1684](app/src-tauri/src/commands.rs:1684) | [App.svelte:2017](app/src/App.svelte:2017) |
+| `p115_register_ed2k` | commands | async | [commands.rs:1724](app/src-tauri/src/commands.rs:1724) | [App.svelte:598](app/src/App.svelte:598) |
+| `p115_forget_ed2k` | commands | async | [commands.rs:1740](app/src-tauri/src/commands.rs:1740) | [App.svelte:2145](app/src/App.svelte:2145) |
+| `p115_add_offline` | commands | async | [commands.rs:1805](app/src-tauri/src/commands.rs:1805) | [p115Sender.ts:69](app/src/lib/p115Sender.ts:69) |
+| `p115_task_list` | commands | async | [commands.rs:1867](app/src-tauri/src/commands.rs:1867) | [App.svelte:2165](app/src/App.svelte:2165) |
 
 ### Shared `tauri::State`
 
@@ -89,16 +102,18 @@ Plus the `tauri-plugin-store` Store (file-backed, opened on demand via `app.stor
 
 ### Constants
 
-- `STORE_FILE = "settings.json"` — `pub(crate) const` at [lib.rs:28](app/src-tauri/src/lib.rs:28), imported by `commands.rs` (`crate::STORE_FILE`) and `settings.rs` (`use crate::STORE_FILE`). `SETTINGS_KEY = "settings"` — [settings.rs:14](app/src-tauri/src/settings.rs:14).
-- `COOKIES_MAX_BYTES = 64 * 1024` — `u64` at [lib.rs:36](app/src-tauri/src/lib.rs:36) (handshake-time file read cap) and `usize` at [cookie_store.rs:32](app/src-tauri/src/cookie_store.rs:32) (keyring write cap). `COOKIES_TOO_LARGE_ERR = "cookies_too_large"` — [cookie_store.rs:37](app/src-tauri/src/cookie_store.rs:37).
+- `STORE_FILE = "settings.json"` — `pub(crate) const` at [lib.rs:31](app/src-tauri/src/lib.rs:31), imported by `commands.rs` (`crate::STORE_FILE`) and `settings.rs` (`use crate::STORE_FILE`). `SETTINGS_KEY = "settings"` — [settings.rs:14](app/src-tauri/src/settings.rs:14).
+- `COOKIES_MAX_BYTES = 64 * 1024` — `u64` at [lib.rs:39](app/src-tauri/src/lib.rs:39) (handshake-time file read cap) and `usize` at [cookie_store.rs:31](app/src-tauri/src/cookie_store.rs:31) (keyring write cap). `COOKIES_TOO_LARGE_ERR = "cookies_too_large"` — [cookie_store.rs:36](app/src-tauri/src/cookie_store.rs:36).
 - `APP_FOLDER = "JavDBMagnet"` — [path_manager.rs:14](app/src-tauri/src/path_manager.rs:14).
 - `PROTOCOL_VERSION = 1` — [sidecar_manager.rs:39](app/src-tauri/src/sidecar_manager.rs:39).
 - Sidecar request budgets — `DEFAULT_REQUEST_TIMEOUT_SECS = 60` ([sidecar_manager.rs:42](app/src-tauri/src/sidecar_manager.rs:42)), `RD_SEND_TIMEOUT_SLACK_SECS = 90` ([sidecar_manager.rs:47](app/src-tauri/src/sidecar_manager.rs:47)), `MAX_RD_CACHE_WAIT_SECS = 300` ([sidecar_manager.rs:52](app/src-tauri/src/sidecar_manager.rs:52)), `MIN_RD_CACHE_WAIT_SECS = 5` ([sidecar_manager.rs:58](app/src-tauri/src/sidecar_manager.rs:58)), `DEFAULT_RD_CACHE_WAIT_SECS = 15` ([sidecar_manager.rs:62](app/src-tauri/src/sidecar_manager.rs:62)).
 - `LOG_DIR_ENV = "JAVDB_LOG_DIR"` — [sidecar_manager.rs:193](app/src-tauri/src/sidecar_manager.rs:193).
-- `COOKIES_FILE_NAME = "cookies.txt"` — [commands.rs:1030](app/src-tauri/src/commands.rs:1030). Also redefined as `pub const LEGACY_COOKIES_FILE` in [legacy_import.rs:30](app/src-tauri/src/legacy_import.rs:30), and hardcoded as a literal in `load_cookies` ([lib.rs:85](app/src-tauri/src/lib.rs:85)).
-- `CLEARED_SIDECAR_STALE = "cookies_cleared_sidecar_stale"` — [commands.rs:1276](app/src-tauri/src/commands.rs:1276). Matched by prefix in the frontend's `clearCookies` ([App.svelte:1424](app/src/App.svelte:1424)).
-- RD token keyring entry: `SERVICE = "JavDBMagnet"`, `ACCOUNT = "RD_API_TOKEN"` — [secret_store.rs:17-18](app/src-tauri/src/secret_store.rs:17). `RD_TOKEN_MAX_LEN = 255` ([secret_store.rs:29](app/src-tauri/src/secret_store.rs:29)), `RD_TOKEN_FORMAT_ERR = "rd_token_format_invalid"` ([secret_store.rs:52](app/src-tauri/src/secret_store.rs:52)).
-- Cookie keyring entry: `SERVICE = "JavDBMagnet"`, `ACCOUNT = "JAVDB_COOKIES"` — [cookie_store.rs:25-26](app/src-tauri/src/cookie_store.rs:25).
+- `COOKIES_FILE_NAME = "cookies.txt"` — [commands.rs:1030](app/src-tauri/src/commands.rs:1030). Also redefined as `pub const LEGACY_COOKIES_FILE` in [legacy_import.rs:30](app/src-tauri/src/legacy_import.rs:30), and hardcoded as a literal in `load_cookies` ([lib.rs:111](app/src-tauri/src/lib.rs:111)).
+- `CLEARED_SIDECAR_STALE = "cookies_cleared_sidecar_stale"` — [commands.rs:1276](app/src-tauri/src/commands.rs:1276). Matched by prefix in the frontend's `clearCookies` ([App.svelte:1328](app/src/App.svelte:1328)).
+- RD token keyring entry: `SERVICE = "JavDBMagnet"` (`#[cfg(debug_assertions)]` allows `JAVDB_E2E_KEYRING_SERVICE` strictly prefixed with `E2E_SERVICE_PREFIX = "JavDBMagnet-E2E-"` via `resolve_keyring_service` at [secret_store.rs:20-46](app/src-tauri/src/secret_store.rs:20)), `ACCOUNT = "RD_API_TOKEN"` — [secret_store.rs:17-18](app/src-tauri/src/secret_store.rs:17). `RD_TOKEN_MAX_LEN = 255` ([secret_store.rs:57](app/src-tauri/src/secret_store.rs:57)), `RD_TOKEN_FORMAT_ERR = "rd_token_format_invalid"` ([secret_store.rs:80](app/src-tauri/src/secret_store.rs:80)).
+- Cookie keyring entry: shared `keyring_service()`, `ACCOUNT = "JAVDB_COOKIES"` — [cookie_store.rs:25, 39](app/src-tauri/src/cookie_store.rs:25).
+- 115 cookie keyring entry: shared `keyring_service()`, `ACCOUNT = "P115_COOKIES"` — [p115_store.rs:13, 27](app/src-tauri/src/p115_store.rs:13). `P115_COOKIES_MAX_BYTES = 2048` ([p115_store.rs:19](app/src-tauri/src/p115_store.rs:19)), `P115_COOKIES_FORMAT_ERR = "p115_cookies_invalid"` ([p115_store.rs:24](app/src-tauri/src/p115_store.rs:24)).
+- 115 settings constants: `ALLOWED_P115_QR_APPS = ["tv", "linux", "mac", "windows"]`, `DEFAULT_P115_QR_APP = "tv"`, `MAX_P115_WP_PATH_ID_LEN = 32` — [settings.rs:18-20](app/src-tauri/src/settings.rs:18). All 9 `p115_*` sidecar commands use `DEFAULT_REQUEST_TIMEOUT_SECS = 60` (`p115_qr_complete` and `p115_save_cookies` write Keyring first before pushing `p115_set_cookies` and drop plaintext; `p115_save_cookies` extracts `UID`/`CID`/`SEID`/`KID` from a pasted browser Cookie header ≤16 KiB via `extract_and_validate_p115_cookie_paste` at [commands.rs:1411](app/src-tauri/src/commands.rs:1411) before enforcing the 2048B Keyring cap; `ensure_ok` propagates pure `error.code`).
 - `FILE_NAME = "pending_torrents.json"` — [pending.rs:19](app/src-tauri/src/pending.rs:19). Also redefined as `LEGACY_PENDING_FILE` in [legacy_import.rs:31](app/src-tauri/src/legacy_import.rs:31). `MAX_PENDING_FILE_BYTES = 4 MiB` — [pending.rs:25](app/src-tauri/src/pending.rs:25).
 - `LEGACY_ENV_FILE = ".env"` — [legacy_import.rs:29](app/src-tauri/src/legacy_import.rs:29).
 - `COOKIES_TEMPLATE` — large UTF-8 (no BOM) instruction blob, [commands.rs:1281](app/src-tauri/src/commands.rs:1281).
@@ -113,29 +128,29 @@ Plus the `tauri-plugin-store` Store (file-backed, opened on demand via `app.stor
 
 ### `build.rs` flow
 
-`fn main()` at [build.rs:3-29](app/src-tauri/build.rs:3) is the Cargo build-script entry. It calls `tauri_build::build()` so Tauri can generate build-time metadata/resources, emits `cargo:rerun-if-changed=tests` / `build_support.rs`, and — only when `CARGO_CFG_TARGET_ENV == "msvc"` **and** `build_support::has_integration_tests("tests")` — emits `cargo:rustc-link-arg-tests` for the Common Controls v6 manifest. It is executed by Cargo before compiling the app crate and is not part of the runtime call graph.
+`fn main()` at [build.rs:3-38](app/src-tauri/build.rs:3) is the Cargo build-script entry. It calls `tauri_build::build()` so Tauri can generate build-time metadata/resources, emits `cargo:rerun-if-changed=tests` / `examples` / `build_support.rs`, and — only when `CARGO_CFG_TARGET_ENV == "msvc"` — emits `cargo:rustc-link-arg-tests` when `build_support::has_integration_tests("tests")` and `cargo:rustc-link-arg-examples` when `has_example_targets("examples")` (`build.rs:40-52`, covering `examples/e2e_bridge.rs`) for the Common Controls v6 manifest. It is executed by Cargo before compiling the app crate and is not part of the runtime call graph.
 
 ### `lib::run()` flow
 
-[lib.rs:396-467](app/src-tauri/src/lib.rs:396). Steps:
+[lib.rs:422-505](app/src-tauri/src/lib.rs:422). Steps:
 
 1. `tauri::Builder::default()` —
-2. `.plugin(tauri_plugin_store::Builder::new().build())` — Store plugin ([lib.rs:387](app/src-tauri/src/lib.rs:387)).
+2. `.plugin(tauri_plugin_store::Builder::new().build())` — Store plugin ([lib.rs:424](app/src-tauri/src/lib.rs:424)).
 3. `.plugin(tauri_plugin_shell::init())` — Shell plugin (used for sidecar spawn + the frontend's scoped external open).
 4. `.plugin(tauri_plugin_clipboard_manager::init())` — clipboard (Rust-only access; never exposed to frontend directly).
 5. `.plugin(tauri_plugin_dialog::init())` — registered, but no `dialog:*` permission is granted in `capabilities/default.json` and the frontend does not import `@tauri-apps/plugin-dialog`.
 6. `.setup(|app| ...)` — synchronous bootstrap (see below).
-7. `.invoke_handler(tauri::generate_handler![...])` — registers the 31-command surface.
+7. `.invoke_handler(tauri::generate_handler![...])` — registers the 42-command surface.
 8. `.run(tauri::generate_context!())` — main loop. Calls `.expect("error while running tauri application")` on failure.
 
-### Setup hook ([lib.rs:402-431](app/src-tauri/src/lib.rs:402))
+### Setup hook ([lib.rs:428-458](app/src-tauri/src/lib.rs:428))
 
 1. `PathManager::new(app.handle())` → resolves data + log paths from env vars (Windows) or `app_data_dir()` (other OS).
 2. `path_manager.ensure_dirs()` → `create_dir_all` for both.
-3. `load_handshake_inputs(&path_manager)` → returns `(cookies: String, rd_token: Option<String>, settings_value: Value)`. Cookies come from `load_cookies` (migrates a real `cookies.txt` into the keyring and deletes the file, else reads the keyring); reads settings.json; then either reads the RD token from the keyring or migrates it from legacy plaintext; finally blanks `rd.api_token` in the settings value handed to the sidecar.
+3. `load_handshake_inputs(&path_manager)` → returns `HandshakeInputs { cookies, rd_token, p115_cookies, settings }` (`lib.rs:52-93`). Cookies come from `load_cookies` (migrates a real `cookies.txt` into the keyring and deletes the file, else reads the keyring); reads `settings.json`; reads `rd_token` from the keyring or migrates it from legacy plaintext; reads `p115_cookies` from `p115_store::get_p115_cookies()` (degrading to `None` on keyring error); finally blanks `rd.api_token` in the settings value handed to the sidecar.
 4. Build `paths: Value` JSON with `data_dir` + `log_dir`.
 5. `app.manage(path_manager)` — install PathManager into state.
-6. `tauri::async_runtime::block_on(SidecarManager::spawn_and_handshake(...))` — **synchronous-from-setup-thread** call that spawns the sidecar, performs `hello` + `handshake` over stdin/stdout. Failure here makes the window not open.
+6. `tauri::async_runtime::block_on(SidecarManager::spawn_and_handshake(...))` — **synchronous-from-setup-thread** call that spawns the sidecar, performs `hello` + `handshake` (including `p115_cookies`) over stdin/stdout. Failure here makes the window not open.
 7. `app.manage(manager)` — install SidecarManager into state.
 
 ### Frontend-callable entry points
@@ -173,12 +188,12 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ### `fn main()`  *(build.rs:3)*
 
-**Purpose**: Cargo build-script entry for Tauri build metadata/resource generation, plus embedding the Common Controls v6 manifest into **test targets only** on MSVC (tauri-build embeds it into the app binary only; the mock App in `tests/sidecar_command.rs` links comctl32's `TaskDialogIndirect` and would otherwise die with `STATUS_ENTRYPOINT_NOT_FOUND` / 0xC0000139). See [windows-build.md](../../platform/windows-build.md) §3.
+**Purpose**: Cargo build-script entry for Tauri build metadata/resource generation, plus embedding the Common Controls v6 manifest into **test and example targets only** on MSVC (tauri-build embeds it into the app binary only; the mock App in `tests/sidecar_command.rs` and the headless `examples/e2e_bridge.rs` link comctl32's `TaskDialogIndirect`, which exists only in v6 and would otherwise die with `STATUS_ENTRYPOINT_NOT_FOUND` / 0xC0000139). See [windows-build.md](../../platform/windows-build.md) §3.
 
 **Contract**:
 - Params: none.
 - Returns: `()`.
-- Side effects: delegates to Tauri build tooling; prints `cargo:rerun-if-changed=tests`, `cargo:rerun-if-changed=build_support.rs`; on MSVC with integration tests present prints `cargo:rustc-link-arg-tests=/MANIFEST:EMBED` and the `/MANIFESTDEPENDENCY:...Microsoft.Windows.Common-Controls...6.0.0.0...` line ([build.rs:19-34](app/src-tauri/build.rs:19)). The gate exists because Cargo rejects `rustc-link-arg-tests` when the package has no test target.
+- Side effects: delegates to Tauri build tooling; prints `cargo:rerun-if-changed=tests`, `cargo:rerun-if-changed=examples`, `cargo:rerun-if-changed=build_support.rs`; on MSVC with integration tests present prints `cargo:rustc-link-arg-tests=/MANIFEST:EMBED` and the Common Controls v6 `/MANIFESTDEPENDENCY` ([build.rs:21-28](app/src-tauri/build.rs:21)); on MSVC with example targets present (`has_example_targets`) prints `cargo:rustc-link-arg-examples=/MANIFEST:EMBED` and the same `/MANIFESTDEPENDENCY` ([build.rs:29-36](app/src-tauri/build.rs:29)). Both gates exist because Cargo rejects `rustc-link-arg-tests`/`rustc-link-arg-examples` when the package lacks that target kind.
 - Errors: build-script failures surface through Cargo/Tauri build output.
 - Async: no.
 - Authorization: none.
@@ -186,6 +201,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 **Calls**:
 - `tauri_build::build()`.
 - `build_support::has_integration_tests(Path::new("tests"))`.
+- `has_example_targets(Path::new("examples"))` ([build.rs:40-52](app/src-tauri/build.rs:40)).
 
 **Called by**: Cargo build-script execution before compiling `app/src-tauri`.
 
@@ -215,16 +231,17 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ## 3.3 `lib.rs`
 
-### `fn load_handshake_inputs(path_manager: &PathManager) -> (String, Option<String>, Value)`  *(lib.rs:49)*
+### `pub(crate) fn load_handshake_inputs(path_manager: &PathManager) -> HandshakeInputs`  *(lib.rs:59)*
 
-**Purpose**: Read handshake inputs (cookies, settings JSON, RD token) needed to start the sidecar.
+**Purpose**: Read handshake inputs (`cookies`, `rd_token`, `p115_cookies`, `settings`) needed to start the sidecar.
 
 **Contract**:
 - Params: `path_manager` — borrowed; only `path_manager.data_dir` is used (immutable view).
-- Returns: tuple `(cookies, rd_token, settings_value)`:
+- Returns: `HandshakeInputs { cookies, rd_token, p115_cookies, settings }`:
   - `cookies`: from `load_cookies` — the extracted cookie pairs of a freshly migrated `cookies.txt`, else the keyring value, else empty string.
   - `rd_token`: `Some(token)` if a non-empty token was found in the OS credential store, else the result of `migrate_legacy_token` over `settings.rd.api_token`. `None` if neither source had a usable value (including a keyring read error with nothing to migrate).
-  - `settings_value`: the `"settings"` object out of `<data_dir>/settings.json`. Defaults to empty JSON object on any read/parse failure. `rd.api_token` is blanked (`commands::blank_rd_api_token`, [lib.rs:64](app/src-tauri/src/lib.rs:64)) after migration has read it, so the handshake never carries the legacy plaintext token into sidecar memory — even when a malformed legacy value is deliberately left on disk.
+  - `p115_cookies`: `Some(cookies)` if non-empty in `p115_store::get_p115_cookies()`, else `None` (degrading silently with `eprintln!` on keyring failure so startup is never blocked).
+  - `settings`: the `"settings"` object out of `<data_dir>/settings.json`. Defaults to empty JSON object on any read/parse failure. `rd.api_token` is blanked (`commands::blank_rd_api_token`, [lib.rs:74](app/src-tauri/src/lib.rs:74)) after migration has read it, so the handshake never carries the legacy plaintext token into sidecar memory — even when a malformed legacy value is deliberately left on disk.
 - Side effects: file I/O on `cookies.txt` and `settings.json`; keyring reads. May migrate `cookies.txt` into the keyring (deleting the file) and may invoke `migrate_legacy_token`, which writes the keyring + rewrites the JSON wrapper.
 - Errors: no error type; all errors are swallowed into defaults. `load_cookies` / `migrate_cookies_from_file` / `migrate_legacy_token` write diagnostics to stderr.
 - Async: no.
@@ -334,15 +351,15 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `pub fn run()`  *(lib.rs:396)*
+### `pub fn run()`  *(lib.rs:422)*
 
 **Purpose**: Build and run the Tauri application.
 
 **Contract**:
 - Params: none.
 - Returns: never returns normally; `.expect(...)` panics on Tauri runtime error.
-- Side effects: spawns the WebView, registers four plugins (store, shell, clipboard-manager, dialog), spawns the sidecar process via `block_on`, manages two pieces of state, registers 31 commands.
-- Errors: the setup closure returns `Result<(), Box<dyn Error>>`. Errors there cause `Builder::run` to fail and the `.expect` to panic ([lib.rs:466](app/src-tauri/src/lib.rs:466)).
+- Side effects: spawns the WebView, registers four plugins (store, shell, clipboard-manager, dialog), spawns the sidecar process via `block_on`, manages two pieces of state, registers 42 commands.
+- Errors: the setup closure returns `Result<(), Box<dyn Error>>`. Errors there cause `Builder::run` to fail and the `.expect` to panic ([lib.rs:504](app/src-tauri/src/lib.rs:504)).
 - Async: no (uses `block_on` to drive sidecar handshake during synchronous setup).
 - Authorization: this IS the bootstrap.
 
@@ -350,10 +367,10 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 - `tauri::Builder::default()` + `.plugin(...)` x4.
 - `PathManager::new(app.handle())` → [path_manager.rs:24](app/src-tauri/src/path_manager.rs:24) (or [path_manager.rs:38](app/src-tauri/src/path_manager.rs:38) on non-Windows).
 - `path_manager.ensure_dirs()` → [path_manager.rs:45](app/src-tauri/src/path_manager.rs:45).
-- `load_handshake_inputs(&path_manager)` → [lib.rs:49](app/src-tauri/src/lib.rs:49).
+- `load_handshake_inputs(&path_manager)` → [lib.rs:59](app/src-tauri/src/lib.rs:59).
 - `app.manage(path_manager)` / `app.manage(manager)`.
-- `tauri::async_runtime::block_on(SidecarManager::spawn_and_handshake(...))` → [sidecar_manager.rs:258](app/src-tauri/src/sidecar_manager.rs:258).
-- `tauri::generate_handler![...]` — macro registers the command vec.
+- `tauri::async_runtime::block_on(SidecarManager::spawn_and_handshake(...))` → [sidecar_manager.rs:309](app/src-tauri/src/sidecar_manager.rs:309).
+- `tauri::generate_handler![...]` — macro registers the 42-command vec.
 - `tauri::generate_context!()` — macro for build-time embedding.
 
 **Called by**:
@@ -416,9 +433,9 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `fn extract_resolved_magnet(mut resp: Value) -> Result<String, String>`  *(commands.rs:59)*
+### `pub(crate) fn extract_resolved_magnet(mut resp: Value) -> Result<String, String>`  *(commands.rs:59)*
 
-**Purpose**: Pure parser for `resolve_magnet`: calls `ensure_ok(&resp)?`, then moves out `resp.magnet` as `String` (or `Err("response missing magnet field")` if absent or non-string).
+**Purpose**: Pure parser for `resolve_magnet`: calls `ensure_ok(&resp)?`, then moves out `resp.magnet` as `String` (or `Err("response missing magnet field")` if absent or non-string). `pub(crate)` so `e2e_bridge` shares the exact same parser while writing to `E2EClipboard`.
 
 **Calls**: `ensure_ok`.
 
@@ -552,9 +569,9 @@ DTO.
 
 ---
 
-### `fn resolved_magnets_from_response(resp: &Value) -> Result<(Vec<String>, usize), String>`  *(commands.rs:190)*
+### `pub(crate) fn resolved_magnets_from_response(resp: &Value) -> Result<(Vec<String>, usize), String>`  *(commands.rs:190)*
 
-**Purpose**: Pure parser for the `resolve_magnets` reply: `ensure_ok`, then borrow `magnets` / `unknown` slices (no array cloning) to collect each `magnets[].magnet` string (non-blank) and count `unknown.len() + malformed`.
+**Purpose**: Pure parser for the `resolve_magnets` reply (`pub(crate)` so `e2e_bridge` shares it): `ensure_ok`, then borrow `magnets` / `unknown` slices (no array cloning) to collect each `magnets[].magnet` string (non-blank) and count `unknown.len() + malformed`.
 
 **Calls**: `ensure_ok`.
 
@@ -568,9 +585,9 @@ DTO.
 
 ---
 
-### `fn prepare_rd_links_clipboard(links: &[String]) -> Option<(String, usize)>`  *(commands.rs:233)*
+### `pub(crate) fn prepare_rd_links_clipboard(links: &[String]) -> Option<(String, usize)>`  *(commands.rs:233)*
 
-**Purpose**: Pure trim/filter/join helper for `copy_rd_links_bulk`. Returns `None` when no non-empty link remains, else `Some((newline_joined, count))` without intermediate `String` allocations per link.
+**Purpose**: Pure trim/filter/join helper for `copy_rd_links_bulk` (`pub(crate)` so `e2e_bridge` shares it). Returns `None` when no non-empty link remains, else `Some((newline_joined, count))` without intermediate `String` allocations per link.
 
 **Called by**: `copy_rd_links_bulk` ([commands.rs:250](app/src-tauri/src/commands.rs:250)); test `prepare_rd_links_clipboard_trims_filters_and_counts` ([commands.rs:1684](app/src-tauri/src/commands.rs:1684)).
 
@@ -1232,6 +1249,19 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
+### 115 Cloud Offline commands *(commands.rs:1376–1875)*
+
+- `p115_has_cookies` (`:1395`): reads `p115_store::get_p115_cookies()`, returns `{ present: bool }` without leaking cookie text.
+- `p115_save_cookies` (`:1481`): strips optional `Cookie:` prefix and extra browser keys (`extract_and_validate_p115_cookie_paste` `≤ 16 KiB`, `:1411`), validates/normalizes to 4 keys `≤ 2048 B`, writes OS keyring (`p115_store::set_p115_cookies`) **before** pushing `p115_set_cookies` to sidecar.
+- `p115_clear_cookies` (`:1500`): deletes keyring entry (`p115_store::delete_p115_cookies`) and clears sidecar cookies (`p115_set_cookies` with `""`).
+- `p115_qr_start` (`:1524`), `p115_qr_poll` (`:1545`), `p115_qr_complete` (`:1657`): QR login orchestration (`p115_qr_complete` validates `uid`/`app`, calls pure sidecar `p115_qr_exchange`, writes OS keyring **before** `p115_set_cookies`, drops plaintext cookie header, returns `{ logged_in, uid_masked, app }`).
+- `p115_check_session` (`:1684`): proxies sidecar `p115_check_session` and returns `{ valid, uid_masked, has_sign }`.
+- `p115_register_ed2k` (`:1724`), `p115_forget_ed2k` (`:1740`): manage isolated `state.ed2k_links` handles (`e-<uuid4>`).
+- `p115_add_offline` (`:1805`): validates `1..=20` handles (`MAX_P115_BATCH_SIZE = 20`), forwards optional `wp_path_id` (`Some("")` overrides saved default as explicit default cloud folder), calls sidecar `p115_add_offline`, returns `P115AddOfflineResult`.
+- `p115_task_list` (`:1867`): validates `page ∈ 1..=100` (default `1`), calls sidecar `p115_task_list`, returns `P115TaskListResult`.
+
+---
+
 ### Tests
 
 `tests_task_contracts` — [commands.rs:1371-1953](app/src-tauri/src/commands.rs:1371):
@@ -1668,21 +1698,25 @@ Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and
 
 ## 3.8 `secret_store.rs`
 
-### `pub const RD_TOKEN_MAX_LEN: usize = 255`  *(secret_store.rs:29)* / `pub fn is_valid_rd_token(token: &str) -> bool`  *(secret_store.rs:43)*
+### `pub(crate) fn keyring_service() -> Cow<'static, str>`  *(secret_store.rs:38, 44)*
 
-**Purpose**: Single RD token format rule (F-04): non-empty, ≤ 255 bytes, all ASCII alphanumeric. Must stay in sync with the sidecar's `_RD_TOKEN_MAX_LEN` / `_is_valid_rd_token` in [sidecar/sidecar.py](sidecar/sidecar.py) (comment at [secret_store.rs:27-28](app/src-tauri/src/secret_store.rs:27), [secret_store.rs:35-42](app/src-tauri/src/secret_store.rs:35)). Empty is *invalid* here; callers that support "clear" check `is_empty()` themselves.
+**Purpose**: Shared keyring `SERVICE` resolver used by `secret_store`, `cookie_store`, and `p115_store`.
+- Under `#[cfg(not(debug_assertions))]` (`secret_store.rs:44`): unconditionally returns `Cow::Borrowed("JavDBMagnet")`.
+- Under `#[cfg(debug_assertions)]` (`secret_store.rs:20-40`): reads `JAVDB_E2E_KEYRING_SERVICE` via `resolve_keyring_service`. Accepts ONLY strings strictly starting with `E2E_SERVICE_PREFIX = "JavDBMagnet-E2E-"` (non-empty suffix, `len <= 128`, no control/whitespace chars); otherwise falls back to `"JavDBMagnet"`.
 
-**Called by**: `set_rd_token` ([secret_store.rs:63](app/src-tauri/src/secret_store.rs:63)), `lib::migrate_legacy_token` ([lib.rs:185](app/src-tauri/src/lib.rs:185)), `commands::rd_save_token` ([commands.rs:360](app/src-tauri/src/commands.rs:360)), `commands::validate_legacy_rd_token` ([commands.rs:773](app/src-tauri/src/commands.rs:773)), tests.
+### `pub const RD_TOKEN_MAX_LEN: usize = 255`  *(secret_store.rs:57)* / `pub fn is_valid_rd_token(token: &str) -> bool`  *(secret_store.rs:71)*
 
-### `pub const RD_TOKEN_FORMAT_ERR: &str = "rd_token_format_invalid"`  *(secret_store.rs:52)*
+**Purpose**: Single RD token format rule (F-04): non-empty, ≤ 255 bytes, all ASCII alphanumeric. Must stay in sync with the sidecar's `_RD_TOKEN_MAX_LEN` / `_is_valid_rd_token` in [sidecar/sidecar.py](sidecar/sidecar.py). Empty is *invalid* here; callers that support "clear" check `is_empty()` themselves.
+
+### `pub const RD_TOKEN_FORMAT_ERR: &str = "rd_token_format_invalid"`  *(secret_store.rs:80)*
 
 Stable error code for a non-empty token that fails `is_valid_rd_token`.
 
 ---
 
-### `fn entry() -> Result<keyring::Entry, String>`  *(secret_store.rs:54)*
+### `fn entry() -> Result<keyring::Entry, String>`  *(secret_store.rs:82)*
 
-**Purpose**: Build a `keyring::Entry` for `SERVICE="JavDBMagnet"` / `ACCOUNT="RD_API_TOKEN"` (Windows Credential Manager target `RD_API_TOKEN.JavDBMagnet` — keyring 3 builds it as `{user}.{service}`).
+**Purpose**: Build a `keyring::Entry` using `keyring_service()` / `ACCOUNT="RD_API_TOKEN"` (production Windows Credential Manager target `RD_API_TOKEN.JavDBMagnet` — keyring 3 builds it as `{user}.{service}`).
 
 **Contract**: pure wrapper; errors mapped to `format!("keyring entry: {e}")`.
 
@@ -1758,35 +1792,39 @@ Stable error code for a non-empty token that fails `is_valid_rd_token`.
 
 ## 3.9 `settings.rs`
 
-### `pub struct UiSettings { theme, scale }`  *(settings.rs:17)*
+### `pub struct UiSettings { theme, scale }`  *(settings.rs:23)*
 
 DTO. `Default`: `theme="light"`, `scale="auto"`.
 
-### `pub struct RdSettings { api_token, file_pick, min_size_mb, cache_wait_seconds }`  *(settings.rs:32)*
+### `pub struct RdSettings { api_token, file_pick, min_size_mb, cache_wait_seconds }`  *(settings.rs:38)*
 
 DTO. `Default`: empty token, `file_pick="smart"`, `min_size_mb=500`, `cache_wait_seconds=15`.
 
-### `fn default_version() -> u32`  *(settings.rs:50)*
+### `pub struct P115Settings { qr_app, wp_path_id }`  *(settings.rs:61)*
+
+DTO. `Default`: `qr_app="tv"` (`DEFAULT_P115_QR_APP`), `wp_path_id=""`.
+
+### `fn default_version() -> u32`  *(settings.rs:77)*
 
 Returns `1`. Serde default for `Settings::version`.
 
-### `pub struct Settings { version, ui, rd }`  *(settings.rs:55)*
+### `pub struct Settings { version, ui, rd, p115 }`  *(settings.rs:82)*
 
-DTO. Top-level shape that lands inside `settings.json` under the key `"settings"` (`SETTINGS_KEY`). `ui` / `rd` are `#[serde(default)]`.
+DTO. Top-level shape that lands inside `settings.json` under the key `"settings"` (`SETTINGS_KEY`). `ui` / `rd` / `p115` are `#[serde(default)]` (legacy JSON without `p115` deserializes to defaults).
 
 ---
 
-### `pub(crate) fn clamp_rd_settings(mut s: Settings) -> Settings`  *(settings.rs:78)*
+### `pub(crate) fn clamp_rd_settings(mut s: Settings) -> Settings`  *(settings.rs:127)*
 
-**Purpose**: Clamp persisted RD numerics into the range the send path accepts: `cache_wait_seconds` into `[MIN_RD_CACHE_WAIT_SECS, MAX_RD_CACHE_WAIT_SECS]` = `[5, 300]`, `min_size_mb` to at most `1_000_000`. An out-of-range `cache_wait_seconds` would otherwise make `timeout_for` reject every `rd_send_magnet`.
+**Purpose**: Clamp persisted RD numerics (`cache_wait_seconds` into `[5, 300]`, `min_size_mb` `≤ 1_000_000`) and normalize `p115` via `normalize_p115_settings` ([settings.rs:106](app/src-tauri/src/settings.rs:106): unknown `qr_app` falls back to `"tv"`, invalid/overlong `wp_path_id` clears to `""`).
 
 **Contract**: pure; cannot fail.
 
-**Called by**: `read_settings` ([settings.rs:131](app/src-tauri/src/settings.rs:131)), `write_settings` ([settings.rs:146](app/src-tauri/src/settings.rs:146)), `commands::import_env_settings_patch` ([commands.rs:858](app/src-tauri/src/commands.rs:858)), test.
+**Called by**: `read_settings` ([settings.rs:181](app/src-tauri/src/settings.rs:181)), `write_settings` ([settings.rs:196](app/src-tauri/src/settings.rs:196)), `commands::import_env_settings_patch` ([commands.rs:924](app/src-tauri/src/commands.rs:924)), tests.
 
 ---
 
-### `fn without_secrets(mut settings: Settings) -> Settings`  *(settings.rs:87)*
+### `fn without_secrets(mut settings: Settings) -> Settings`  *(settings.rs:137)*
 
 **Purpose**: Clear `rd.api_token` so the legacy plaintext field never crosses back into the WebView. Applied on both read and write paths.
 
@@ -1801,13 +1839,13 @@ DTO. Top-level shape that lands inside `settings.json` under the key `"settings"
 
 ---
 
-### `pub struct PathInfo { data_dir: String, log_dir: String }`  *(settings.rs:97)*
+### `pub struct PathInfo { data_dir: String, log_dir: String }`  *(settings.rs:147)*
 
 DTO returned by `get_paths`.
 
 ---
 
-### `pub fn get_paths(path_manager: State<PathManager>) -> PathInfo`  *(settings.rs:103)*
+### `pub fn get_paths(path_manager: State<PathManager>) -> PathInfo`  *(settings.rs:153)*
 
 **Purpose**: Return the resolved data + log dirs as strings.
 
@@ -1822,7 +1860,7 @@ DTO returned by `get_paths`.
 
 ---
 
-### `pub fn read_settings(app: AppHandle, path_manager: State<PathManager>) -> Result<Settings, String>`  *(settings.rs:111)*
+### `pub fn read_settings(app: AppHandle, path_manager: State<PathManager>) -> Result<Settings, String>`  *(settings.rs:161)*
 
 **Purpose**: Read settings out of `<data_dir>/settings.json` via tauri-plugin-store. Clamps RD numerics on the way out and always blanks `rd.api_token` before returning.
 
@@ -1839,7 +1877,7 @@ Uses an absolute path so the plugin doesn't resolve under its default `BaseDirec
 
 ---
 
-### `pub fn write_settings(app: AppHandle, path_manager: State<PathManager>, settings: Settings) -> Result<(), String>`  *(settings.rs:139)*
+### `pub fn write_settings(app: AppHandle, path_manager: State<PathManager>, settings: Settings) -> Result<(), String>`  *(settings.rs:189)*
 
 **Purpose**: Persist settings to `<data_dir>/settings.json`. Clamps RD numerics and blanks `rd.api_token` before serializing.
 
@@ -1884,36 +1922,38 @@ Private. `child.write(...)` is the stdin sender. `pending` maps each in-flight `
 ### Private helpers
 
 - `fn timeout_error(cmd: &str, secs: u64) -> String` *(sidecar_manager.rs:147)* — `"sidecar request '<cmd>' timed out after <secs>s; restart the app to recover"`.
-- `fn timeout_for(cmd: &str, body: &Value) -> Result<u64, String>` *(sidecar_manager.rs:159)* — 60 s for every command except `rd_send_magnet`, which gets `cache_wait + 90`. `cache_wait` missing/null → 15; non-integer / negative → `Err("rd_send_magnet: cache_wait must be a non-negative integer, got …")`; `< 5` → `Err("rd_send_magnet: cache_wait=<n> below floor 5s")`; `> 300` → `Err("… above ceiling 300s")`. On `Err` the request is never sent.
-- `fn sidecar_env(paths: &Value) -> Vec<(&'static str, String)>` *(sidecar_manager.rs:207)* — `[("JAVDB_LOG_DIR", log_dir)]` when `paths.log_dir` is a non-blank string (forwarded as-is, untrimmed), else empty.
-- `fn next_line_bounds(buffer: &[u8], start: usize) -> Option<(usize, usize)>` *(sidecar_manager.rs:234)* — find the next `\n`-terminated line from `start`, returning `(line_end, next_start)` with trailing `\r?\n` excluded (`#[cfg(test)] fn drain_line` at `sidecar_manager.rs:248` delegates to `next_line_bounds` and decodes lossy UTF-8 for tests).
-- `fn error_message(resp: &Value) -> Option<&str>` *(sidecar_manager.rs:408)* — `resp.error.message`.
-- `fn require_ok(resp: &Value, what: &str) -> Result<(), String>` *(sidecar_manager.rs:417)* — `Err("sidecar <what> failed: <error.message | '<what> failed'>")` for a non-ok reply.
+- `fn timeout_for(cmd: &str, body: &Value) -> Result<u64, String>` *(sidecar_manager.rs:159)* — 60 s for every command (including all 9 `p115_*` commands) except `rd_send_magnet`, which gets `cache_wait + 90`. `cache_wait` missing/null → 15; non-integer / negative → `Err("rd_send_magnet: cache_wait must be a non-negative integer, got …")`; `< 5` → `Err("rd_send_magnet: cache_wait=<n> below floor 5s")`; `> 300` → `Err("… above ceiling 300s")`. On `Err` the request is never sent.
+- `fn sidecar_env(paths: &Value) -> Vec<(&'static str, String)>` *(sidecar_manager.rs:207)* — forwards `JAVDB_LOG_DIR` when `paths.log_dir` is a non-blank string; under `#[cfg(debug_assertions)]` only, also forwards non-blank `JAVDB_TEST_P115_QRCODE_BASE`, `JAVDB_TEST_P115_PASSPORT_BASE`, `JAVDB_TEST_P115_OFFLINE_BASE`, `JAVDB_TEST_RD_API_BASE`, `JAVDB_TEST_JAVDB_BASE` env vars when present.
+- `#[cfg(debug_assertions)] fn resolve_e2e_python_sidecar(python_opt, script_opt) -> Option<(String, String)>` *(sidecar_manager.rs:237)* — returns `Some((py, script))` only when both are non-empty and point to existing files on disk.
+- `fn next_line_bounds(buffer: &[u8], start: usize) -> Option<(usize, usize)>` *(sidecar_manager.rs:285)* — find the next `\n`-terminated line from `start`, returning `(line_end, next_start)` with trailing `\r?\n` excluded (`#[cfg(test)] fn drain_line` at `sidecar_manager.rs:299` delegates to `next_line_bounds` and decodes lossy UTF-8 for tests).
+- `fn error_message(resp: &Value) -> Option<&str>` *(sidecar_manager.rs:461)* — `resp.error.message`.
+- `fn require_ok(resp: &Value, what: &str) -> Result<(), String>` *(sidecar_manager.rs:470)* — `Err("sidecar <what> failed: <error.message | '<what> failed'>")` for a non-ok reply.
 
 ---
 
-### `pub fn sidecar_command<R: Runtime>(app: &AppHandle<R>, paths: &Value) -> Result<Command, String>`  *(sidecar_manager.rs:220)*
+### `pub fn sidecar_command<R: Runtime>(app: &AppHandle<R>, paths: &Value) -> Result<Command, String>`  *(sidecar_manager.rs:256)*
 
-**Purpose**: Resolve the bundled `sidecar` (`app.shell().sidecar("sidecar")`) and attach `.envs(sidecar_env(paths))`, without spawning. `pub` and re-exported `#[doc(hidden)]` from [lib.rs:25-26](app/src-tauri/src/lib.rs:25) only so `tests/sidecar_command.rs` can inspect it through `MockRuntime`.
+**Purpose**: Under `#[cfg(debug_assertions)]`, if both `JAVDB_E2E_PYTHON` and `JAVDB_E2E_SIDECAR_SCRIPT` are set and resolve to existing files (`resolve_e2e_python_sidecar`), builds `app.shell().command(&py).args([script, "--daemon"]).envs(sidecar_env(paths))` so E2E executes the live Python source. Otherwise resolves the bundled `sidecar` (`app.shell().sidecar("sidecar")`) and attaches `.envs(sidecar_env(paths))`, without spawning. `pub` and re-exported `#[doc(hidden)]` from [lib.rs:28-29](app/src-tauri/src/lib.rs:28) only so `tests/sidecar_command.rs` can inspect it through `MockRuntime`.
 
 **Errors**: `Err("sidecar resolve failed: ...")`.
 
-**Called by**: `spawn_and_handshake` ([sidecar_manager.rs:265](app/src-tauri/src/sidecar_manager.rs:265)); integration tests at [tests/sidecar_command.rs:38](app/src-tauri/tests/sidecar_command.rs:38), [tests/sidecar_command.rs:49](app/src-tauri/tests/sidecar_command.rs:49).
+**Called by**: `spawn_and_handshake` ([sidecar_manager.rs:321](app/src-tauri/src/sidecar_manager.rs:321)); integration tests at [tests/sidecar_command.rs:38](app/src-tauri/tests/sidecar_command.rs:38), [tests/sidecar_command.rs:49](app/src-tauri/tests/sidecar_command.rs:49).
 
 ---
 
-### `pub async fn SidecarManager::spawn_and_handshake(app, cookies, rd_token, settings, paths) -> Result<Self, String>`  *(sidecar_manager.rs:258)*
+### `pub async fn SidecarManager::spawn_and_handshake(app, cookies, rd_token, p115_cookies, settings, paths) -> Result<Self, String>`  *(sidecar_manager.rs:309)*
 
-**Purpose**: Spawn the bundled `sidecar` binary, perform `hello` + `handshake`, and return a manager ready for `request(...)`.
+**Purpose**: Spawn the bundled `sidecar` binary (or debug E2E Python sidecar), perform `hello` + `handshake`, and return a manager ready for `request(...)`.
 
 **Contract**:
 - Params:
   - `app: &AppHandle` — used for the shell-plugin sidecar resolve.
   - `cookies: String` — JavDB cookies as a single string.
   - `rd_token: Option<String>` — token if available.
+  - `p115_cookies: Option<String>` — 115 cookies if available.
   - `settings: Value` — the `"settings"` object from settings.json (or empty obj).
   - `paths: Value` — `{"data_dir": ..., "log_dir": ...}` JSON.
-- Returns: `Ok(SidecarManager)` once both `hello` (with `{"protocol_version": 1}`) and `handshake` (`{"cookies", "rd_token", "settings", "paths"}`) returned `ok: true`.
+- Returns: `Ok(SidecarManager)` once both `hello` (with `{"protocol_version": 1}`) and `handshake` (`{"cookies", "rd_token", "p115_cookies", "settings", "paths"}`) returned `ok: true`.
 - Side effects:
   - Spawns a child process via `tauri-plugin-shell`, passing `paths.log_dir` as `JAVDB_LOG_DIR` in the child environment. The command is built by `sidecar_command(app, &paths)` (resolve `sidecar` + `.envs(sidecar_env(&paths))`), re-exported `#[doc(hidden)]` from lib.rs solely so the integration test `tests/sidecar_command.rs` can inspect it through tauri's MockRuntime without spawning. On MSVC, build.rs embeds the Common Controls v6 manifest into test targets only (`cargo:rustc-link-arg-tests`) so that test exe can load; see docs/platform/windows-build.md §3. The value is forwarded as-is and `app_logging` `.strip()`s it, so leading/trailing whitespace is never part of the effective log path; a missing, non-string or whitespace-only `log_dir` sets nothing, leaving the sidecar's own fallback (`%LOCALAPPDATA%\JavDBMagnet\logs` → console-only). The handshake `paths.log_dir` field alone does not reach logging: the sidecar configures logging before reading the handshake.
   - Spawns a tokio task that lives until the child terminates: frames `CommandEvent::Stdout` chunks into lines via `next_line_bounds`, parses JSON outside the mutex, and dispatches each parsed response under `reader_inner.lock()` via `dispatch_parsed_response`. `CommandEvent::Stderr` is **silently dropped**; `CommandEvent::Terminated` exits the loop and calls `mark_dead("sidecar closed before response")` if not already dead.
@@ -1972,7 +2012,7 @@ Private. `child.write(...)` is the stdin sender. `pending` maps each in-flight `
 
 **Called by**:
 - `spawn_and_handshake` (twice — hello + handshake).
-- Every `#[tauri::command]` that talks to the sidecar (17 of them: `sidecar_ping`, `fetch_javdb`, `copy_magnet`, `copy_magnets_bulk`, `forget_magnets`, `register_magnets`, `rd_test_token` via `rd_test_token_with`, `rd_save_token`, `rd_clear_token`, `rd_check_user`, `rd_send_magnet`, `rd_check_pending`, `apply_legacy_import` via `import_rd_token` and `push_imported_settings`, `migrate_cookies_now` / `save_cookies` / `clear_cookies` via `push_cookies_to_sidecar`, `update_sidecar_settings`).
+- **Every `#[tauri::command]`** that talks to the sidecar (27 of them: `sidecar_ping`, `fetch_javdb`, `copy_magnet`, `copy_magnets_bulk`, `forget_magnets`, `register_magnets`, `rd_test_token` via `rd_test_token_with`, `rd_save_token`, `rd_clear_token`, `rd_check_user`, `rd_send_magnet`, `rd_check_pending`, `apply_legacy_import` via `import_rd_token` and `push_imported_settings`, `migrate_cookies_now` / `save_cookies` / `clear_cookies` via `push_cookies_to_sidecar`, `update_sidecar_settings`, plus `p115_save_cookies`, `p115_clear_cookies`, `p115_qr_start`, `p115_qr_poll`, `p115_qr_complete`, `p115_check_session`, `p115_register_ed2k`, `p115_forget_ed2k`, `p115_add_offline`, `p115_task_list`).
 
 ---
 
@@ -1997,9 +2037,9 @@ Size cap mirroring `lib::COOKIES_MAX_BYTES`, and its stable error code.
 
 ---
 
-### `fn entry() -> Result<keyring::Entry, String>`  *(cookie_store.rs:39)*
+### `fn entry() -> Result<keyring::Entry, String>`  *(cookie_store.rs:38)*
 
-`keyring::Entry::new(SERVICE, ACCOUNT)`; errors → `"keyring entry: {e}"`. Called by `set_cookies`, `get_cookies`, `delete_cookies`.
+`keyring::Entry::new(keyring_service().as_ref(), ACCOUNT)` (`SERVICE="JavDBMagnet"` in release, or debug `JAVDB_E2E_KEYRING_SERVICE` with `JavDBMagnet-E2E-` prefix); errors → `"keyring entry: {e}"`. Called by `set_cookies`, `get_cookies`, `delete_cookies`.
 
 ---
 
@@ -2081,6 +2121,29 @@ Integration test (separate test target) guarding the spawn wiring: the command `
 - `mock_app_with_shell()` *(tests/sidecar_command.rs:15)*, `command_env(cmd)` *(tests/sidecar_command.rs:22)*.
 - `sidecar_command_carries_javdb_log_dir` *(tests/sidecar_command.rs:36)* — env is exactly `[("JAVDB_LOG_DIR", Some("/tmp/logs"))]`.
 - `sidecar_command_sets_no_env_without_log_dir` *(tests/sidecar_command.rs:47)* — `{}` paths → no env.
+
+---
+
+## 3.13 `p115_store.rs`
+
+Secret storage for the 115 Cloud offline download cookies (`UID`, `CID`, `SEID`, `KID`) using shared `secret_store::keyring_service()` and `ACCOUNT = "P115_COOKIES"` ([p115_store.rs:13, 27](app/src-tauri/src/p115_store.rs:13)).
+
+- `P115_COOKIES_MAX_BYTES: usize = 2048` (`:19`), `P115_COOKIES_FORMAT_ERR = "p115_cookies_invalid"` (`:24`).
+- `normalize_and_validate_p115_cookies(raw: &str) -> Result<String, String>` (`:41`) — rejects `> 2048` bytes or any control char, requires non-empty `UID`/`CID`/`SEID`/`KID` with pure ASCII-digit prefix before `_` on `UID`, strips extra keys, and outputs canonical `UID=<v>; CID=<v>; SEID=<v>; KID=<v>` (`<= 2048` bytes). Kept byte-for-byte in sync with `p115.parse_and_validate_p115_cookies`.
+- `is_valid_p115_cookies` (`:95`), `set_p115_cookies` (`:103`, empty deletes; validates before touching keyring), `get_p115_cookies` (`:114`, `NoEntry -> Ok(None)`), `delete_p115_cookies` (`:124`, idempotent on `NoEntry`).
+
+---
+
+## 3.14 `e2e_bridge.rs` + `examples/e2e_bridge.rs` (`#[cfg(debug_assertions)]` only)
+
+Debug-only headless HTTP-to-Tauri-IPC bridge for automated Playwright E2E tests ([lib.rs:3-4](app/src-tauri/src/lib.rs:3), [e2e_bridge.rs](app/src-tauri/src/e2e_bridge.rs), [examples/e2e_bridge.rs](app/src-tauri/examples/e2e_bridge.rs)):
+
+- **Main-thread lifecycle (`run_cli` at `e2e_bridge.rs:788`)**: supports `--cleanup-keyring` CLI flag for standalone sandbox cleanup; otherwise clears `context.config_mut().app.windows` and builds a headless `tauri::Builder::default()...build(context)` on the **main thread**, manages real `PathManager` and `SidecarManager::spawn_and_handshake`, binds `TcpListener::bind("127.0.0.1:0")`, prints `E2E_BRIDGE_READY {"port":<u16>}`, and parks the main thread on `BridgeState::wait_for_shutdown()` until `/__e2e/shutdown`.
+- **CORS & HTTP/1.1**: responds `204 No Content` to `OPTIONS` preflight and sets `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers: Content-Type`.
+- **IPC routing & camelCase mapping (`camel_to_snake` `:108`, `normalize_ipc_args` `:128`, `dispatch_invoke` `:212`)**: converts top-level Tauri v2 camelCase argument keys (`handleId`, `handleIds`, `wpPathId`, `batchId`, `torrentId`, `sourceDir`) to snake_case while keeping nested struct fields untouched (and giving explicit snake_case precedence). Routes all 42 production commands + `plugin:shell|open`.
+- **Host isolation**: `copy_magnet`, `copy_magnets_bulk`, `copy_rd_links_bulk` run the real sidecar / Rust helpers (`extract_resolved_magnet`, `resolved_magnets_from_response`, `prepare_rd_links_clipboard`) into an in-memory `E2EClipboard` (`GET /__e2e/clipboard`, `POST /__e2e/clipboard/clear`). `open_data_dir`, `open_logs_dir`, and `plugin:shell|open` record calls in `E2EOpenedLog` (`GET /__e2e/opened`, `POST /__e2e/opened/clear`) without spawning Explorer or a browser.
+- **Sandboxed keyring cleanup (`cleanup_e2e_keyring` `:203`, `validate_cleanup_service_name` `:189`)**: `POST /__e2e/cleanup_keyring` and `--cleanup-keyring` strictly verify `secret_store::keyring_service()` starts with `"JavDBMagnet-E2E-"` (with a non-empty suffix) before deleting `P115_COOKIES`, `RD_API_TOKEN`, and `JAVDB_COOKIES`, refusing to touch the production `"JavDBMagnet"` service.
+- **Shutdown**: `POST /__e2e/shutdown` forwards `"shutdown"` to `SidecarManager` and signals `BridgeState::signal_shutdown()`.
 
 ---
 
@@ -2203,7 +2266,7 @@ lib::run                                              (lib.rs:396)
 │   ├── self.request("hello", ...)                    (sidecar_manager.rs:341)
 │   └── self.request("handshake", ...)
 ├── tauri::AppHandle::manage(SidecarManager)
-└── tauri::generate_handler![ ... 31 commands ... ]
+└── tauri::generate_handler![ ... 42 commands ... ]
 ```
 
 ### 5.2 `commands::fetch_javdb`

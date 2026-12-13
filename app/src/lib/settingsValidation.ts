@@ -10,13 +10,18 @@
 // validation is the early gate that surfaces a friendly message before
 // the value is silently clamped.
 
-import type { Settings } from "./types";
+import type { P115QrApp, Settings } from "./types";
 
 export const FILE_PICK_VALUES = ["smart", "largest", "video", "all"] as const;
 export type FilePickValue = (typeof FILE_PICK_VALUES)[number];
 
 export const THEME_VALUES = ["light", "dark"] as const;
 export type ThemeValue = (typeof THEME_VALUES)[number];
+
+export const P115_QR_APP_VALUES = ["tv", "linux", "mac", "windows"] as const;
+export type P115QrAppValue = (typeof P115_QR_APP_VALUES)[number];
+export const DEFAULT_P115_QR_APP: P115QrApp = "tv";
+export const MAX_P115_WP_PATH_ID_LEN = 32;
 
 export const SCALE_PRESETS = [
   "auto",
@@ -92,6 +97,27 @@ export function validateTheme(value: string): string | null {
   return null;
 }
 
+/** p115.qr_app: must be one of P115_QR_APP_VALUES. */
+export function validateP115QrApp(value: string): string | null {
+  if (typeof value !== "string" || !P115_QR_APP_VALUES.includes(value as P115QrAppValue)) {
+    return `必須是 ${P115_QR_APP_VALUES.join(" / ")} 之一`;
+  }
+  return null;
+}
+
+/** p115.wp_path_id: empty string or pure ASCII digits up to 32 chars. */
+export function validateP115WpPathId(value: string): string | null {
+  if (typeof value !== "string") return "必須是字串";
+  if (value.length === 0) return null;
+  if (value.length > MAX_P115_WP_PATH_ID_LEN) {
+    return `長度不能超過 ${MAX_P115_WP_PATH_ID_LEN} 字元`;
+  }
+  if (!/^[0-9]+$/.test(value)) {
+    return "必須為空或純數字目錄 ID";
+  }
+  return null;
+}
+
 /**
  * Validate the full draft. Keys in the returned map mirror UI field ids:
  *   - "rd.file_pick"
@@ -99,6 +125,8 @@ export function validateTheme(value: string): string | null {
  *   - "rd.cache_wait_seconds"
  *   - "ui.theme"
  *   - "ui.scale"
+ *   - "p115.qr_app"
+ *   - "p115.wp_path_id"
  * Empty map means draft is valid.
  */
 export function validateSettingsDraft(draft: Settings): Record<string, string> {
@@ -113,5 +141,9 @@ export function validateSettingsDraft(draft: Settings): Record<string, string> {
   if (th) errs["ui.theme"] = th;
   const sc = validateScale(draft.ui.scale);
   if (sc) errs["ui.scale"] = sc;
+  const p115App = validateP115QrApp(draft.p115?.qr_app);
+  if (p115App) errs["p115.qr_app"] = p115App;
+  const p115Wp = validateP115WpPathId(draft.p115?.wp_path_id);
+  if (p115Wp) errs["p115.wp_path_id"] = p115Wp;
   return errs;
 }

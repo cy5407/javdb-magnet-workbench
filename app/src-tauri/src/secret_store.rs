@@ -17,6 +17,34 @@
 const SERVICE: &str = "JavDBMagnet";
 const ACCOUNT: &str = "RD_API_TOKEN";
 
+#[cfg(debug_assertions)]
+pub(crate) const E2E_SERVICE_PREFIX: &str = "JavDBMagnet-E2E-";
+
+#[cfg(debug_assertions)]
+pub(crate) fn resolve_keyring_service(candidate: Option<&str>) -> std::borrow::Cow<'static, str> {
+    if let Some(raw) = candidate {
+        if raw.starts_with(E2E_SERVICE_PREFIX)
+            && raw.len() > E2E_SERVICE_PREFIX.len()
+            && raw.len() <= 128
+            && !raw.chars().any(|c| c.is_control() || c.is_whitespace())
+        {
+            return std::borrow::Cow::Owned(raw.to_string());
+        }
+    }
+    std::borrow::Cow::Borrowed(SERVICE)
+}
+
+#[cfg(debug_assertions)]
+pub(crate) fn keyring_service() -> std::borrow::Cow<'static, str> {
+    resolve_keyring_service(std::env::var("JAVDB_E2E_KEYRING_SERVICE").ok().as_deref())
+}
+
+#[cfg(not(debug_assertions))]
+#[inline]
+pub(crate) fn keyring_service() -> std::borrow::Cow<'static, str> {
+    std::borrow::Cow::Borrowed(SERVICE)
+}
+
 /// Real-Debrid API tokens are short ASCII-alphanumeric strings (52 chars
 /// at time of writing). Cap at 255 chars so a paste of surrounding HTML,
 /// a stray newline, or a stale OAuth blob never reaches the credential
@@ -52,7 +80,8 @@ pub fn is_valid_rd_token(token: &str) -> bool {
 pub const RD_TOKEN_FORMAT_ERR: &str = "rd_token_format_invalid";
 
 fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| format!("keyring entry: {e}"))
+    let svc = keyring_service();
+    keyring::Entry::new(svc.as_ref(), ACCOUNT).map_err(|e| format!("keyring entry: {e}"))
 }
 
 /// Persist a token. Empty string is treated as "delete". Non-empty input
@@ -144,5 +173,28 @@ mod tests {
             let err = set_rd_token(bad).expect_err(&format!("must reject: {bad:?}"));
             assert_eq!(err, RD_TOKEN_FORMAT_ERR, "unexpected err for {bad:?}: {err}");
         }
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn resolve_keyring_service_requires_strict_e2e_prefix() {
+        assert_eq!(resolve_keyring_service(None).as_ref(), "JavDBMagnet");
+        assert_eq!(resolve_keyring_service(Some("")).as_ref(), "JavDBMagnet");
+        assert_eq!(
+            resolve_keyring_service(Some("JavDBMagnet-E2E-")).as_ref(),
+            "JavDBMagnet"
+        );
+        assert_eq!(
+            resolve_keyring_service(Some("OtherService")).as_ref(),
+            "JavDBMagnet"
+        );
+        assert_eq!(
+            resolve_keyring_service(Some("JavDBMagnet-E2E-bad space")).as_ref(),
+            "JavDBMagnet"
+        );
+        assert_eq!(
+            resolve_keyring_service(Some("JavDBMagnet-E2E-run1")).as_ref(),
+            "JavDBMagnet-E2E-run1"
+        );
     }
 }

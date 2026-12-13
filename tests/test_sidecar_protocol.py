@@ -1568,10 +1568,16 @@ class RdDispatchRegistration(unittest.TestCase):
             "resolve_magnets", "forget_magnets", "register_magnets",
             "update_settings", "set_cookies", "cancel", "shutdown", "rd_user",
             "rd_set_token", "rd_send_magnet", "rd_check_pending",
+            "p115_qr_start", "p115_qr_poll", "p115_qr_exchange",
+            "p115_set_cookies", "p115_check_session", "p115_register_ed2k",
+            "p115_forget_ed2k", "p115_add_offline", "p115_task_list",
         }
         expected_guarded = {
             "fetch_javdb", "set_cookies", "rd_user", "rd_set_token",
             "rd_send_magnet", "rd_check_pending",
+            "p115_qr_start", "p115_qr_poll", "p115_qr_exchange",
+            "p115_set_cookies", "p115_check_session", "p115_register_ed2k",
+            "p115_forget_ed2k", "p115_add_offline", "p115_task_list",
         }
         self.assertEqual(set(sd.DISPATCH), expected_commands)
         guarded = {

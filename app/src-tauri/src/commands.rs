@@ -56,7 +56,7 @@ pub async fn fetch_javdb(
     parse_fetch_javdb_response(resp)
 }
 
-fn extract_resolved_magnet(mut resp: Value) -> Result<String, String> {
+pub(crate) fn extract_resolved_magnet(mut resp: Value) -> Result<String, String> {
     ensure_ok(&resp)?;
     match resp.get_mut("magnet").map(Value::take) {
         Some(Value::String(s)) => Ok(s),
@@ -187,7 +187,7 @@ pub async fn copy_magnets_bulk(
     Ok(CopyBulkResult { copied, unknown })
 }
 
-fn resolved_magnets_from_response(resp: &Value) -> Result<(Vec<String>, usize), String> {
+pub(crate) fn resolved_magnets_from_response(resp: &Value) -> Result<(Vec<String>, usize), String> {
     ensure_ok(resp)?;
     let magnets_arr = resp
         .get("magnets")
@@ -230,7 +230,7 @@ pub struct CopyRdLinksBulkResult {
 ///
 /// Empty input is a no-op: returns `copied = 0` without error so the UI
 /// can present a "nothing to copy" message uniformly. Links are NOT logged.
-fn prepare_rd_links_clipboard(links: &[String]) -> Option<(String, usize)> {
+pub(crate) fn prepare_rd_links_clipboard(links: &[String]) -> Option<(String, usize)> {
     let filtered: Vec<&str> = links
         .iter()
         .map(|s| s.trim())
@@ -1365,6 +1365,510 @@ fn open_in_explorer(p: &std::path::Path) -> Result<(), String> {
             p.display()
         ))
     }
+}
+
+// ===========================================================================
+// 115 Cloud QR login & ed2k offline download commands
+// ===========================================================================
+
+/// Maximum number of `handle_ids` allowed in a single `p115_add_offline` RPC.
+/// Mirrors Python `MAX_P115_BATCH_SIZE`.
+pub const MAX_P115_BATCH_SIZE: usize = 20;
+
+/// Valid page range for `p115_task_list`.
+pub const P115_TASK_LIST_MIN_PAGE: u32 = 1;
+pub const P115_TASK_LIST_MAX_PAGE: u32 = 100;
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct P115HasCookiesResult {
+    pub present: bool,
+}
+
+fn p115_has_cookies_from(stored: Option<String>) -> P115HasCookiesResult {
+    let present = matches!(stored, Some(ref s) if !s.is_empty());
+    P115HasCookiesResult { present }
+}
+
+/// Query whether 115 cookies are stored in the OS keyring. Never returns the
+/// cookie value to the frontend.
+#[tauri::command]
+pub async fn p115_has_cookies() -> Result<P115HasCookiesResult, String> {
+    let stored = crate::p115_store::get_p115_cookies()?;
+    Ok(p115_has_cookies_from(stored))
+}
+
+/// Maximum raw byte length accepted from a browser "Copy Cookie header" paste
+/// before extracting the 4 required 115 keys (`UID`/`CID`/`SEID`/`KID`).
+/// Extracted output is still strictly capped at `P115_COOKIES_MAX_BYTES` (2048B).
+const P115_COOKIE_PASTE_MAX_BYTES: usize = 16 * 1024;
+
+/// Preprocess a manually pasted browser `Cookie:` header for 115:
+/// 1. Reject > 16 KiB or any control char (`\r`, `\n`, `\0`, `\t`, etc.).
+/// 2. Strip optional case-insensitive `Cookie:` prefix.
+/// 3. Extract only `UID`, `CID`, `SEID`, `KID` (dropping noisy browser cookies).
+/// 4. Delegate final validation (2048B cap + numeric UID prefix) to
+///    [`crate::p115_store::normalize_and_validate_p115_cookies`].
+fn extract_and_validate_p115_cookie_paste(raw: &str) -> Result<String, String> {
+    if raw.len() > P115_COOKIE_PASTE_MAX_BYTES || raw.chars().any(|c| c.is_control()) {
+        return Err(crate::p115_store::P115_COOKIES_FORMAT_ERR.to_string());
+    }
+    let mut trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return Err(crate::p115_store::P115_COOKIES_FORMAT_ERR.to_string());
+    }
+    if let Some(prefix) = trimmed.get(..7) {
+        if prefix.eq_ignore_ascii_case("cookie:") {
+            trimmed = trimmed[7..].trim();
+        }
+    }
+
+    let mut uid: Option<&str> = None;
+    let mut cid: Option<&str> = None;
+    let mut seid: Option<&str> = None;
+    let mut kid: Option<&str> = None;
+
+    for segment in trimmed.split(';') {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        let Some((k, v)) = segment.split_once('=') else {
+            continue;
+        };
+        let key = k.trim();
+        let val = v.trim();
+        match key {
+            "UID" => uid = Some(val),
+            "CID" => cid = Some(val),
+            "SEID" => seid = Some(val),
+            "KID" => kid = Some(val),
+            _ => {}
+        }
+    }
+
+    let (Some(uid), Some(cid), Some(seid), Some(kid)) = (uid, cid, seid, kid) else {
+        return Err(crate::p115_store::P115_COOKIES_FORMAT_ERR.to_string());
+    };
+    let candidate = format!("UID={uid}; CID={cid}; SEID={seid}; KID={kid}");
+    crate::p115_store::normalize_and_validate_p115_cookies(&candidate)
+}
+
+async fn p115_save_cookies_with<F, P, Fut>(
+    raw_cookies: String,
+    store_cookies: F,
+    push_to_sidecar: P,
+) -> Result<(), String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+    P: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let normalized = extract_and_validate_p115_cookie_paste(&raw_cookies)?;
+    drop(raw_cookies);
+
+    // Must persist to OS keyring first before pushing to sidecar memory.
+    store_cookies(&normalized)?;
+
+    let resp = push_to_sidecar(normalized).await?;
+    ensure_ok(&resp)?;
+    Ok(())
+}
+
+/// Manually save a pasted 115 browser Cookie header: extracts only the 4
+/// required keys, persists to OS keyring first, pushes to sidecar memory, and
+/// drops plaintext without returning any secret to the frontend.
+#[tauri::command]
+pub async fn p115_save_cookies(
+    sidecar: State<'_, SidecarManager>,
+    cookies: String,
+) -> Result<(), String> {
+    p115_save_cookies_with(
+        cookies,
+        crate::p115_store::set_p115_cookies,
+        |normalized| async move {
+            sidecar
+                .request("p115_set_cookies", json!({ "cookies": normalized }))
+                .await
+        },
+    )
+    .await
+}
+
+/// Clear 115 cookies from the OS keyring and tear down the running sidecar's
+/// in-memory 115 session.
+#[tauri::command]
+pub async fn p115_clear_cookies(sidecar: State<'_, SidecarManager>) -> Result<(), String> {
+    crate::p115_store::delete_p115_cookies()?;
+    let resp = sidecar
+        .request("p115_set_cookies", json!({ "cookies": Value::Null }))
+        .await?;
+    ensure_ok(&resp)?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct P115QrStartResult {
+    pub uid: String,
+    pub time: i64,
+    pub sign: String,
+    pub qrcode: String,
+}
+
+fn parse_p115_qr_start(mut resp: Value) -> Result<P115QrStartResult, String> {
+    ensure_ok(&resp)?;
+    let qr = resp.get_mut("qr").map(Value::take).unwrap_or(Value::Null);
+    serde_json::from_value(qr).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn p115_qr_start(
+    sidecar: State<'_, SidecarManager>,
+) -> Result<P115QrStartResult, String> {
+    let resp = sidecar.request("p115_qr_start", Value::Null).await?;
+    parse_p115_qr_start(resp)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct P115QrPollResult {
+    pub status: String,
+    #[serde(default)]
+    pub raw_status: Option<i64>,
+}
+
+fn parse_p115_qr_poll(mut resp: Value) -> Result<P115QrPollResult, String> {
+    ensure_ok(&resp)?;
+    let poll = resp.get_mut("poll").map(Value::take).unwrap_or(Value::Null);
+    serde_json::from_value(poll).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn p115_qr_poll(
+    sidecar: State<'_, SidecarManager>,
+    uid: String,
+    time: i64,
+    sign: String,
+) -> Result<P115QrPollResult, String> {
+    let resp = sidecar
+        .request(
+            "p115_qr_poll",
+            json!({ "uid": uid, "time": time, "sign": sign }),
+        )
+        .await?;
+    parse_p115_qr_poll(resp)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct P115LoginResult {
+    pub logged_in: bool,
+    pub uid_masked: String,
+    pub app: String,
+}
+
+/// Internal sidecar response shape for `p115_qr_exchange`. `cookie_header` is
+/// consumed in Rust only and dropped before returning [`P115LoginResult`].
+#[derive(Deserialize)]
+struct P115QrExchangePayload {
+    cookie_header: String,
+    #[serde(default)]
+    uid_masked: String,
+    #[serde(default)]
+    app: String,
+}
+
+fn validate_p115_qr_complete_args(uid: &str, app: &str) -> Result<(), String> {
+    if uid.trim().is_empty() || !crate::settings::ALLOWED_P115_QR_APPS.contains(&app) {
+        return Err("bad_request".to_string());
+    }
+    Ok(())
+}
+
+/// Core completion sequence for [`p115_qr_complete`]:
+/// 1. Parse sidecar's pure exchange response.
+/// 2. Validate & normalize `cookie_header`.
+/// 3. Write to OS keyring FIRST — if this fails, do NOT push to sidecar.
+/// 4. Only after keyring write succeeds, push normalized cookies to sidecar.
+/// 5. Drop plaintext cookies and return masked login metadata only.
+async fn finalize_p115_qr_exchange<F, P, Fut>(
+    mut exchange_resp: Value,
+    requested_app: &str,
+    store_cookies: F,
+    push_to_sidecar: P,
+) -> Result<P115LoginResult, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+    P: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    ensure_ok(&exchange_resp)?;
+    let exchange_val = exchange_resp
+        .get_mut("exchange")
+        .map(Value::take)
+        .unwrap_or(Value::Null);
+    let payload: P115QrExchangePayload =
+        serde_json::from_value(exchange_val).map_err(|e| e.to_string())?;
+
+    let normalized = crate::p115_store::normalize_and_validate_p115_cookies(&payload.cookie_header)?;
+    drop(payload.cookie_header);
+
+    // Must succeed before updating sidecar memory to prevent keyring/memory split.
+    store_cookies(&normalized)?;
+
+    let set_resp = push_to_sidecar(normalized).await?;
+    ensure_ok(&set_resp)?;
+
+    let resolved_app = if payload.app.is_empty() {
+        requested_app.to_string()
+    } else {
+        payload.app
+    };
+    Ok(P115LoginResult {
+        logged_in: true,
+        uid_masked: payload.uid_masked,
+        app: resolved_app,
+    })
+}
+
+async fn p115_qr_complete_with<F>(
+    sidecar: &SidecarManager,
+    uid: String,
+    app: String,
+    store_cookies: F,
+) -> Result<P115LoginResult, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+{
+    validate_p115_qr_complete_args(&uid, &app)?;
+    let exchange_resp = sidecar
+        .request("p115_qr_exchange", json!({ "uid": uid, "app": app }))
+        .await?;
+    finalize_p115_qr_exchange(exchange_resp, &app, store_cookies, |cookies| async move {
+        let res = sidecar
+            .request("p115_set_cookies", json!({ "cookies": cookies }))
+            .await;
+        // `cookies` drops at the end of this async block.
+        res
+    })
+    .await
+}
+
+/// Complete QR login: exchange token for cookies in sidecar, persist to OS
+/// keyring, sync to sidecar memory, drop plaintext, and return masked metadata.
+#[tauri::command]
+pub async fn p115_qr_complete(
+    sidecar: State<'_, SidecarManager>,
+    uid: String,
+    app: String,
+) -> Result<P115LoginResult, String> {
+    p115_qr_complete_with(&sidecar, uid, app, crate::p115_store::set_p115_cookies).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct P115SessionStatus {
+    pub valid: bool,
+    #[serde(default)]
+    pub uid_masked: String,
+    #[serde(default)]
+    pub has_sign: bool,
+}
+
+fn parse_p115_check_session(mut resp: Value) -> Result<P115SessionStatus, String> {
+    ensure_ok(&resp)?;
+    let session = resp
+        .get_mut("session")
+        .map(Value::take)
+        .unwrap_or(Value::Null);
+    serde_json::from_value(session).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub async fn p115_check_session(
+    sidecar: State<'_, SidecarManager>,
+) -> Result<P115SessionStatus, String> {
+    let resp = sidecar.request("p115_check_session", Value::Null).await?;
+    parse_p115_check_session(resp)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Ed2kRow {
+    pub handle_id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub ed2k_redacted: String,
+    #[serde(default)]
+    pub deduped: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct RegisterEd2kResult {
+    pub registered: Vec<Ed2kRow>,
+    pub invalid: Vec<String>,
+}
+
+fn parse_p115_register_ed2k(mut resp: Value) -> Result<RegisterEd2kResult, String> {
+    ensure_ok(&resp)?;
+    let registered: Vec<Ed2kRow> = match resp.get_mut("registered").map(Value::take) {
+        Some(v) => serde_json::from_value(v).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    let invalid: Vec<String> = match resp.get_mut("invalid").map(Value::take) {
+        Some(v) => serde_json::from_value(v).map_err(|e| e.to_string())?,
+        None => Vec::new(),
+    };
+    Ok(RegisterEd2kResult { registered, invalid })
+}
+
+#[tauri::command]
+pub async fn p115_register_ed2k(
+    sidecar: State<'_, SidecarManager>,
+    links: Vec<String>,
+) -> Result<RegisterEd2kResult, String> {
+    let resp = sidecar
+        .request("p115_register_ed2k", json!({ "links": links }))
+        .await?;
+    parse_p115_register_ed2k(resp)
+}
+
+fn parse_p115_forget_ed2k(resp: &Value) -> Result<u64, String> {
+    ensure_ok(resp)?;
+    Ok(resp.get("forgot").and_then(|n| n.as_u64()).unwrap_or(0))
+}
+
+#[tauri::command]
+pub async fn p115_forget_ed2k(
+    sidecar: State<'_, SidecarManager>,
+    handle_ids: Option<Vec<String>>,
+) -> Result<u64, String> {
+    let payload = match handle_ids {
+        Some(ids) => json!({ "handle_ids": ids }),
+        None => json!({ "handle_ids": Value::Null }),
+    };
+    let resp = sidecar.request("p115_forget_ed2k", payload).await?;
+    parse_p115_forget_ed2k(&resp)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct P115OfflineItemResult {
+    pub handle_id: String,
+    pub status: String,
+    #[serde(default)]
+    pub info_hash: String,
+    #[serde(default)]
+    pub errcode: i64,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct P115AddOfflineResult {
+    #[serde(default)]
+    pub results: Vec<P115OfflineItemResult>,
+    #[serde(default)]
+    pub unknown_handles: Vec<String>,
+    #[serde(default)]
+    pub circuit_break: Option<String>,
+}
+
+fn parse_p115_add_offline(mut resp: Value) -> Result<P115AddOfflineResult, String> {
+    ensure_ok(&resp)?;
+    let batch = resp.get_mut("batch").map(Value::take).unwrap_or(Value::Null);
+    serde_json::from_value(batch).map_err(|e| e.to_string())
+}
+
+async fn p115_add_offline_with(
+    sidecar: &SidecarManager,
+    handle_ids: Vec<String>,
+    wp_path_id: Option<String>,
+) -> Result<P115AddOfflineResult, String> {
+    if handle_ids.is_empty() || handle_ids.len() > MAX_P115_BATCH_SIZE {
+        return Err("bad_request".to_string());
+    }
+    if let Some(ref wp) = wp_path_id {
+        if !wp.is_empty()
+            && (wp.len() > crate::settings::MAX_P115_WP_PATH_ID_LEN
+                || !wp.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Err("bad_request".to_string());
+        }
+    }
+    let mut payload = json!({ "handle_ids": handle_ids });
+    if let Some(wp) = wp_path_id {
+        payload["wp_path_id"] = json!(wp);
+    }
+    let resp = sidecar.request("p115_add_offline", payload).await?;
+    parse_p115_add_offline(resp)
+}
+
+#[tauri::command]
+pub async fn p115_add_offline(
+    sidecar: State<'_, SidecarManager>,
+    handle_ids: Vec<String>,
+    wp_path_id: Option<String>,
+) -> Result<P115AddOfflineResult, String> {
+    p115_add_offline_with(&sidecar, handle_ids, wp_path_id).await
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct P115TaskItem {
+    #[serde(default)]
+    pub info_hash: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub size_bytes: u64,
+    #[serde(default)]
+    pub status: String,
+    #[serde(default)]
+    pub raw_status: i64,
+    #[serde(default)]
+    pub percent_done: f64,
+    #[serde(default)]
+    pub file_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct P115TaskListResult {
+    #[serde(default)]
+    pub page: u32,
+    #[serde(default)]
+    pub page_count: u32,
+    #[serde(default)]
+    pub count: u64,
+    #[serde(default)]
+    pub tasks: Vec<P115TaskItem>,
+}
+
+fn parse_p115_task_list(mut resp: Value) -> Result<P115TaskListResult, String> {
+    ensure_ok(&resp)?;
+    let task_list = resp
+        .get_mut("task_list")
+        .map(Value::take)
+        .unwrap_or(Value::Null);
+    serde_json::from_value(task_list).map_err(|e| e.to_string())
+}
+
+async fn p115_task_list_with(
+    sidecar: &SidecarManager,
+    page: Option<u32>,
+) -> Result<P115TaskListResult, String> {
+    let page = page.unwrap_or(P115_TASK_LIST_MIN_PAGE);
+    if !(P115_TASK_LIST_MIN_PAGE..=P115_TASK_LIST_MAX_PAGE).contains(&page) {
+        return Err("bad_request".to_string());
+    }
+    let resp = sidecar
+        .request("p115_task_list", json!({ "page": page }))
+        .await?;
+    parse_p115_task_list(resp)
+}
+
+#[tauri::command]
+pub async fn p115_task_list(
+    sidecar: State<'_, SidecarManager>,
+    page: Option<u32>,
+) -> Result<P115TaskListResult, String> {
+    p115_task_list_with(&sidecar, page).await
 }
 
 #[cfg(test)]
@@ -2591,5 +3095,425 @@ mod tests_cookies_e2e {
                 .is_none(),
             "the cleared value must not reappear in the credential store",
         );
+    }
+}
+
+#[cfg(test)]
+mod tests_p115 {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::Arc;
+
+    #[test]
+    fn p115_has_cookies_returns_present_bool_shape_only() {
+        let absent = p115_has_cookies_from(None);
+        assert_eq!(serde_json::to_value(&absent).unwrap(), json!({ "present": false }));
+
+        let empty = p115_has_cookies_from(Some(String::new()));
+        assert_eq!(serde_json::to_value(&empty).unwrap(), json!({ "present": false }));
+
+        let present = p115_has_cookies_from(Some(
+            "UID=123456_A1_1; CID=cid1; SEID=seid1; KID=kid1".to_string(),
+        ));
+        let serialized = serde_json::to_value(&present).unwrap();
+        assert_eq!(serialized, json!({ "present": true }));
+        let text = serialized.to_string();
+        assert!(!text.contains("UID="));
+        assert!(!text.contains("CID="));
+    }
+
+    #[tokio::test]
+    async fn p115_add_offline_rejects_empty_and_over_20_before_sidecar() {
+        let dead = SidecarManager::dead_for_tests("must not be reached");
+
+        let empty_err = p115_add_offline_with(&dead, vec![], None)
+            .await
+            .expect_err("empty handle_ids must fail");
+        assert_eq!(empty_err, "bad_request");
+
+        let too_many: Vec<String> = (0..=MAX_P115_BATCH_SIZE).map(|i| format!("h-{i}")).collect();
+        assert_eq!(too_many.len(), 21);
+        let over_err = p115_add_offline_with(&dead, too_many, None)
+            .await
+            .expect_err(">20 handle_ids must fail");
+        assert_eq!(over_err, "bad_request");
+
+        // Invalid wp_path_id also rejected before reaching sidecar.
+        let bad_wp_err = p115_add_offline_with(&dead, vec!["h-1".to_string()], Some("abc".to_string()))
+            .await
+            .expect_err("non-digit wp_path_id must fail");
+        assert_eq!(bad_wp_err, "bad_request");
+
+        // Exactly 20 handle_ids passes Rust guard and reaches dead sidecar.
+        let exact_20: Vec<String> = (0..MAX_P115_BATCH_SIZE).map(|i| format!("h-{i}")).collect();
+        let reached_sidecar = p115_add_offline_with(&dead, exact_20, Some("12345".to_string()))
+            .await
+            .expect_err("dead sidecar returns dead error");
+        assert_eq!(reached_sidecar, "sidecar is dead: must not be reached");
+    }
+
+    #[tokio::test]
+    async fn p115_task_list_rejects_out_of_range_page_before_sidecar() {
+        let dead = SidecarManager::dead_for_tests("must not be reached");
+
+        assert_eq!(
+            p115_task_list_with(&dead, Some(0)).await.unwrap_err(),
+            "bad_request"
+        );
+        assert_eq!(
+            p115_task_list_with(&dead, Some(101)).await.unwrap_err(),
+            "bad_request"
+        );
+        // Valid boundaries (1, 100, None->1) reach sidecar.
+        for valid in [None, Some(1), Some(100)] {
+            assert_eq!(
+                p115_task_list_with(&dead, valid).await.unwrap_err(),
+                "sidecar is dead: must not be reached"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn p115_qr_complete_rejects_invalid_args_before_sidecar() {
+        let dead = SidecarManager::dead_for_tests("must not be reached");
+
+        assert_eq!(
+            p115_qr_complete_with(&dead, "".to_string(), "tv".to_string(), |_| Ok(()))
+                .await
+                .unwrap_err(),
+            "bad_request"
+        );
+        assert_eq!(
+            p115_qr_complete_with(&dead, "uid-1".to_string(), "web".to_string(), |_| Ok(()))
+                .await
+                .unwrap_err(),
+            "bad_request"
+        );
+        assert_eq!(
+            p115_qr_complete_with(&dead, "uid-1".to_string(), "qandroid".to_string(), |_| Ok(()))
+                .await
+                .unwrap_err(),
+            "bad_request"
+        );
+        // Allowed apps reach sidecar.
+        for allowed in crate::settings::ALLOWED_P115_QR_APPS {
+            assert_eq!(
+                p115_qr_complete_with(&dead, "uid-1".to_string(), allowed.to_string(), |_| Ok(()))
+                    .await
+                    .unwrap_err(),
+                "sidecar is dead: must not be reached",
+                "allowed={allowed}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn p115_qr_complete_keyring_failure_does_not_push_to_sidecar() {
+        let exchange_resp = json!({
+            "ok": true,
+            "request_id": "r-1",
+            "exchange": {
+                "cookie_header": "UID=123456_A1_1; CID=cid_secret; SEID=seid_secret; KID=kid_secret",
+                "uid_masked": "123***56",
+                "app": "tv"
+            }
+        });
+        let pushed = Arc::new(AtomicBool::new(false));
+        let pushed_clone = Arc::clone(&pushed);
+
+        let err = finalize_p115_qr_exchange(
+            exchange_resp,
+            "tv",
+            |_cookies| Err("keyring set: access denied".to_string()),
+            |_cookies| {
+                let flag = Arc::clone(&pushed_clone);
+                async move {
+                    flag.store(true, Ordering::SeqCst);
+                    Ok(json!({ "ok": true }))
+                }
+            },
+        )
+        .await
+        .expect_err("keyring failure must abort completion");
+
+        assert!(err.contains("keyring set: access denied"), "got: {err}");
+        assert!(
+            !pushed.load(Ordering::SeqCst),
+            "p115_set_cookies must NOT be called when keyring write fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn p115_qr_complete_success_writes_keyring_then_pushes_and_redacts_output() {
+        let raw_cookie = "EXTRA=drop; UID=123456_A1_1; CID=cid_secret; SEID=seid_secret; KID=kid_secret";
+        let expected_norm = "UID=123456_A1_1; CID=cid_secret; SEID=seid_secret; KID=kid_secret";
+        let exchange_resp = json!({
+            "ok": true,
+            "request_id": "r-1",
+            "exchange": {
+                "cookie_header": raw_cookie,
+                "uid_masked": "123***56",
+                "app": "linux"
+            }
+        });
+
+        let stored_val = Arc::new(std::sync::Mutex::new(String::new()));
+        let pushed_val = Arc::new(std::sync::Mutex::new(String::new()));
+        let stored_clone = Arc::clone(&stored_val);
+        let pushed_clone = Arc::clone(&pushed_val);
+
+        let result = finalize_p115_qr_exchange(
+            exchange_resp,
+            "linux",
+            move |cookies| {
+                *stored_clone.lock().unwrap() = cookies.to_string();
+                Ok(())
+            },
+            move |cookies| {
+                let p = Arc::clone(&pushed_clone);
+                async move {
+                    *p.lock().unwrap() = cookies;
+                    Ok(json!({ "ok": true, "set": true, "uid_masked": "123***56" }))
+                }
+            },
+        )
+        .await
+        .expect("qr completion must succeed");
+
+        assert_eq!(*stored_val.lock().unwrap(), expected_norm);
+        assert_eq!(*pushed_val.lock().unwrap(), expected_norm);
+
+        let serialized = serde_json::to_string(&result).unwrap();
+        assert_eq!(
+            serde_json::to_value(&result).unwrap(),
+            json!({
+                "logged_in": true,
+                "uid_masked": "123***56",
+                "app": "linux"
+            })
+        );
+        for forbidden in ["cookie_header", "cid_secret", "seid_secret", "kid_secret", "UID="] {
+            assert!(
+                !serialized.contains(forbidden),
+                "P115LoginResult leaked {forbidden}: {serialized}"
+            );
+        }
+    }
+
+    #[test]
+    fn ensure_ok_returns_pure_error_code_for_p115_errors() {
+        for code in [
+            "p115_not_logged_in",
+            "p115_auth_expired",
+            "p115_captcha_required",
+            "p115_rate_limited",
+            "p115_quota_exceeded",
+        ] {
+            let resp = json!({
+                "ok": false,
+                "request_id": "r-1",
+                "error": {
+                    "code": code,
+                    "message": "detailed message that must not be appended",
+                    "internal": "internal trace"
+                }
+            });
+            assert_eq!(ensure_ok(&resp).unwrap_err(), code);
+        }
+    }
+
+    #[test]
+    fn parse_p115_responses_unwraps_nested_envelopes() {
+        let start = parse_p115_qr_start(json!({
+            "ok": true,
+            "qr": { "uid": "u1", "time": 1700000000, "sign": "s1", "qrcode": "https://115.com/scan/dg-1" }
+        }))
+        .unwrap();
+        assert_eq!(start.uid, "u1");
+        assert_eq!(start.time, 1700000000);
+
+        let poll = parse_p115_qr_poll(json!({
+            "ok": true,
+            "poll": { "status": "expired", "raw_status": null }
+        }))
+        .unwrap();
+        assert_eq!(poll.status, "expired");
+        assert_eq!(poll.raw_status, None);
+
+        let session = parse_p115_check_session(json!({
+            "ok": true,
+            "session": { "valid": true, "uid_masked": "12***78", "has_sign": true }
+        }))
+        .unwrap();
+        assert!(session.valid && session.has_sign);
+
+        let reg = parse_p115_register_ed2k(json!({
+            "ok": true,
+            "registered": [{
+                "handle_id": "h-1",
+                "name": "Movie.mp4",
+                "size_bytes": 1024,
+                "ed2k_redacted": "ed2k://|file|Movie.mp4|1024|deadbeef...|/",
+                "deduped": false
+            }],
+            "invalid": ["bad"]
+        }))
+        .unwrap();
+        assert_eq!(reg.registered.len(), 1);
+        assert_eq!(reg.invalid, vec!["bad"]);
+
+        let forgot = parse_p115_forget_ed2k(&json!({ "ok": true, "forgot": 3 })).unwrap();
+        assert_eq!(forgot, 3);
+
+        let batch = parse_p115_add_offline(json!({
+            "ok": true,
+            "batch": {
+                "results": [{
+                    "handle_id": "h-1",
+                    "status": "added",
+                    "info_hash": "abc",
+                    "errcode": 0,
+                    "message": ""
+                }],
+                "unknown_handles": ["h-9"],
+                "circuit_break": "p115_captcha_required"
+            }
+        }))
+        .unwrap();
+        assert_eq!(batch.results.len(), 1);
+        assert_eq!(batch.unknown_handles, vec!["h-9"]);
+        assert_eq!(batch.circuit_break.as_deref(), Some("p115_captcha_required"));
+
+        let tasks = parse_p115_task_list(json!({
+            "ok": true,
+            "task_list": {
+                "page": 1,
+                "page_count": 2,
+                "count": 1,
+                "tasks": [{
+                    "info_hash": "abc",
+                    "name": "Movie.mp4",
+                    "size_bytes": 1024,
+                    "status": "completed",
+                    "raw_status": 2,
+                    "percent_done": 100.0,
+                    "file_id": "f1"
+                }]
+            }
+        }))
+        .unwrap();
+        assert_eq!(tasks.page, 1);
+        assert_eq!(tasks.tasks.len(), 1);
+    }
+
+    #[test]
+    fn extract_p115_cookie_paste_accepts_valid_prefix_and_strips_noise() {
+        let simple = "UID=123456_A1_1; CID=cid1; SEID=seid1; KID=kid1";
+        assert_eq!(
+            extract_and_validate_p115_cookie_paste(simple).unwrap(),
+            simple
+        );
+
+        // Browser DevTools copy with "Cookie:" prefix and >2048B of unrelated noise cookies.
+        let noise = "x".repeat(3000);
+        let pasted = format!(
+            "Cookie: _ga={noise}; KID=kid9; UID=987654_B2_2; foo=bar; CID=cid9; SEID=seid9; tz=8"
+        );
+        assert!(pasted.len() > 2048);
+        assert_eq!(
+            extract_and_validate_p115_cookie_paste(&pasted).unwrap(),
+            "UID=987654_B2_2; CID=cid9; SEID=seid9; KID=kid9"
+        );
+
+        // Lowercase prefix also works.
+        let lower = "cookie: UID=111; CID=c; SEID=s; KID=k";
+        assert_eq!(
+            extract_and_validate_p115_cookie_paste(lower).unwrap(),
+            "UID=111; CID=c; SEID=s; KID=k"
+        );
+    }
+
+    #[test]
+    fn extract_p115_cookie_paste_rejects_missing_keys_crlf_and_oversized() {
+        let over_16k = format!(
+            "UID=123; CID=c; SEID=s; KID=k; NOISE={}",
+            "n".repeat(P115_COOKIE_PASTE_MAX_BYTES)
+        );
+        let over_2k_extracted = format!(
+            "UID=123; CID=c; SEID=s; KID={}",
+            "k".repeat(crate::p115_store::P115_COOKIES_MAX_BYTES)
+        );
+        for bad in [
+            "",
+            "   ",
+            "中文不崩潰",
+            "Cookie: UID=123; CID=c; SEID=s", // missing KID
+            "UID=abc_1; CID=c; SEID=s; KID=k", // non-digit UID prefix
+            "UID=123; CID=c; SEID=s; KID=k\r\nX-Injected: 1",
+            "UID=123; CID=c\n; SEID=s; KID=k",
+            "UID=123; CID=c\r; SEID=s; KID=k",
+            "UID=123; CID=c\0; SEID=s; KID=k",
+            over_16k.as_str(),
+            over_2k_extracted.as_str(),
+        ] {
+            let err = extract_and_validate_p115_cookie_paste(bad)
+                .expect_err(&format!("must reject: {bad:?}"));
+            assert_eq!(err, crate::p115_store::P115_COOKIES_FORMAT_ERR);
+        }
+    }
+
+    #[tokio::test]
+    async fn p115_save_cookies_keyring_failure_does_not_push_to_sidecar() {
+        let pushed = Arc::new(AtomicBool::new(false));
+        let pushed_clone = Arc::clone(&pushed);
+
+        let err = p115_save_cookies_with(
+            "Cookie: UID=123456_A1_1; CID=c1; SEID=s1; KID=k1".to_string(),
+            |_norm| Err("keyring set: denied".to_string()),
+            |_norm| {
+                let flag = Arc::clone(&pushed_clone);
+                async move {
+                    flag.store(true, Ordering::SeqCst);
+                    Ok(json!({ "ok": true }))
+                }
+            },
+        )
+        .await
+        .expect_err("keyring failure must abort save");
+
+        assert!(err.contains("keyring set: denied"), "got: {err}");
+        assert!(
+            !pushed.load(Ordering::SeqCst),
+            "p115_set_cookies must NOT be called when keyring write fails"
+        );
+    }
+
+    #[tokio::test]
+    async fn p115_save_cookies_success_writes_keyring_then_pushes_normalized() {
+        let expected = "UID=123456_A1_1; CID=c1; SEID=s1; KID=k1";
+        let stored = Arc::new(std::sync::Mutex::new(String::new()));
+        let pushed = Arc::new(std::sync::Mutex::new(String::new()));
+        let stored_clone = Arc::clone(&stored);
+        let pushed_clone = Arc::clone(&pushed);
+
+        p115_save_cookies_with(
+            "Cookie: EXTRA=1; KID=k1; UID=123456_A1_1; CID=c1; SEID=s1".to_string(),
+            move |norm| {
+                *stored_clone.lock().unwrap() = norm.to_string();
+                Ok(())
+            },
+            move |norm| {
+                let p = Arc::clone(&pushed_clone);
+                async move {
+                    *p.lock().unwrap() = norm;
+                    Ok(json!({ "ok": true, "set": true }))
+                }
+            },
+        )
+        .await
+        .expect("save must succeed");
+
+        assert_eq!(*stored.lock().unwrap(), expected);
+        assert_eq!(*pushed.lock().unwrap(), expected);
     }
 }

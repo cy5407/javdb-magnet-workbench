@@ -1,6 +1,6 @@
 # Function Contracts & Call Traces — Index
 
-**Branch**: `master` · **Generated**: 2026-05-14 · **Last refreshed**: 2026-12-06 against HEAD `d67c907` (release 0.4.0) — index, inventory, call graph and punch list re-verified against source. **Scope**: every function in the production Tauri/Svelte/Rust/Python sidecar path, plus historical reference for the retired Tk GUI under `legacy/`.
+**Branch**: `master` · **Generated**: 2026-05-14 · **Last refreshed**: 2026-12-08 (post-Plan-A modular UI, 115/`ed2k://`, and E2E infrastructure updates) — index, inventory, call graph and punch list re-verified against source. **Scope**: every function in the production Tauri/Svelte/Rust/Python sidecar path, plus historical reference for the retired Tk GUI under `legacy/`.
 
 This document is the **entry point** to a per-layer reference set. Each layer file documents every function with: purpose, params/returns, side effects, errors, async behavior, and the **call trace** (which functions it invokes, including cross-language bridges like `invoke()` and sidecar stdio).
 
@@ -18,10 +18,10 @@ This document is the **entry point** to a per-layer reference set. Each layer fi
 
 | # | Layer | File | Functions documented |
 |---|---|---|---|
-| 1 | Rust Tauri backend | [`contracts/rust-backend.md`](contracts/rust-backend.md) | 31 `#[tauri::command]` exports (28 in `commands.rs`, 3 in `settings.rs`) + all internal helpers across 10 runtime `.rs` files, plus build-script `build.rs` / `build_support.rs` |
-| 2 | Svelte/TS frontend lib | [`contracts/frontend-lib.md`](contracts/frontend-lib.md) | every export + internal helper across `magnetUtils.ts`, `rdPriority.ts`, `rdSender.ts`, `scraper.ts`, `settingsValidation.ts`, `errText.ts`, `flashAction.ts`, `types.ts`, `main.ts` |
-| 3 | `App.svelte` UI monolith | [`contracts/app-svelte.md`](contracts/app-svelte.md) | 66 top-level functions, 56 `$state` vars, 31 `$derived`, 36 `invoke()` call sites over 28 distinct commands |
-| 4 | Sidecar runtime daemon | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) | live `sidecar/sidecar.py` JSONL daemon, all helpers + command handlers |
+| 1 | Rust Tauri backend | [`contracts/rust-backend.md`](contracts/rust-backend.md) | 42 `#[tauri::command]` exports (39 in `commands.rs`, 3 in `settings.rs`) + all internal helpers across 11 runtime `.rs` files (incl. `p115_store.rs`), debug-only `e2e_bridge.rs` (+ `examples/e2e_bridge.rs`), and build-script `build.rs` / `build_support.rs` |
+| 2 | Svelte/TS frontend lib | [`contracts/frontend-lib.md`](contracts/frontend-lib.md) | every export + internal helper across `magnetUtils.ts`, `rdPriority.ts`, `rdSender.ts`, `ed2k.ts`, `qrSvg.ts`, `p115Sender.ts`, `scraper.ts`, `settingsValidation.ts`, `errText.ts`, `flashAction.ts`, `types.ts`, `main.ts` |
+| 3 | `App.svelte` + Plan A UI shell | [`contracts/app-svelte.md`](contracts/app-svelte.md) | 4 primary nav views (`workspace`/`p115`/`rd`/`settings`) across `App.svelte` + 8 `app/src/components/*.svelte` modules, 50 `invoke()` call sites over 38 distinct direct commands (+ 4 indirect in `lib/*` = 42 total) |
+| 4 | Sidecar runtime daemon | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) | live `sidecar/sidecar.py` JSONL daemon (25 `DISPATCH` commands, 15 handshake-guarded), all helpers + command handlers + `p115.py` client |
 | 5 | Sidecar build pipeline | [`contracts/sidecar.md`](contracts/sidecar.md) | `build_sidecar.py` (PyInstaller packaging). The argv-style `driver_rust` spike harness was removed in M9 Phase 8-C. |
 | 6 | Python live + retired legacy | [`contracts/python-legacy.md`](contracts/python-legacy.md) | `app_logging.py`, `realdebrid.py`, `javdb_scraper.py` (live in sidecar) + retired-overview for `legacy/javdb_magnet_gui.py` |
 
@@ -39,10 +39,10 @@ Code that actually executes when an end-user runs `javdbmagnet.exe` and clicks s
 
 | Layer | Files | Doc |
 |---|---|---|
-| Rust Tauri backend | `app/src-tauri/src/{main.rs,lib.rs,commands.rs,cookie_store.rs,legacy_import.rs,path_manager.rs,pending.rs,secret_store.rs,settings.rs,sidecar_manager.rs}` | [`contracts/rust-backend.md`](contracts/rust-backend.md) |
-| Frontend lib | `app/src/main.ts`, `app/src/lib/{magnetUtils,rdPriority,rdSender,scraper,settingsValidation,errText,flashAction,types}.ts` | [`contracts/frontend-lib.md`](contracts/frontend-lib.md) |
-| Frontend UI monolith | `app/src/App.svelte` | [`contracts/app-svelte.md`](contracts/app-svelte.md) |
-| Sidecar runtime daemon | `sidecar/sidecar.py` | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) |
+| Rust Tauri backend | `app/src-tauri/src/{main.rs,lib.rs,commands.rs,cookie_store.rs,p115_store.rs,legacy_import.rs,path_manager.rs,pending.rs,secret_store.rs,settings.rs,sidecar_manager.rs}` (+ debug-only `e2e_bridge.rs`) | [`contracts/rust-backend.md`](contracts/rust-backend.md) |
+| Frontend lib | `app/src/main.ts`, `app/src/lib/{magnetUtils,rdPriority,rdSender,ed2k,qrSvg,p115Sender,scraper,settingsValidation,errText,flashAction,types}.ts` | [`contracts/frontend-lib.md`](contracts/frontend-lib.md) |
+| Frontend UI shell | `app/src/App.svelte`, `app/src/app.css`, `app/src/components/*.svelte` | [`contracts/app-svelte.md`](contracts/app-svelte.md) |
+| Sidecar runtime daemon | `sidecar/sidecar.py`, `p115.py` | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) |
 | JavDB scraper library | `javdb_scraper.py` (M9; imported by sidecar daemon + tests; pure HTTP+parse, zero Tk/app_logging deps; stdlib logger `javdb_scraper` only) | [`contracts/python-legacy.md`](contracts/python-legacy.md) §`javdb_scraper.py` |
 | RD client + logging helpers | `realdebrid.py`, `app_logging.py` (imported by sidecar daemon) | [`contracts/python-legacy.md`](contracts/python-legacy.md) |
 | RD outcome log | `rd_outcome_log.py` (imported by sidecar daemon; appends `rd_outcomes.jsonl` next to `debug.log`) | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) §1 + [`contracts/python-legacy.md`](contracts/python-legacy.md) §3 |
@@ -96,6 +96,7 @@ Tests assert behavior; they do not define it. Treat them as guardrails for the c
 | `tests/test_core_logic.py` | 41 unit tests over `pick_files` (4 strategies), `_extract_code`, `_filename_matches_code` (from `realdebrid.RealDebrid`), `parse_size_gb`, `parse_file_count` (from `javdb_scraper`), plus 2 `TestCiDependencySync` tests pinning `sonarcloud.yml` to the requirements files (43 total). **This is the regression bar** any Rust/JS port of the Python core must clear. |
 | `tests/test_*.py` (other 13 files) | Sidecar protocol/settings (`test_sidecar_protocol.py`, `test_sidecar_settings.py`), scraper fetch, RD request/logging, `app_logging`, RD outcome log (+ e2e) and `scripts/rd_log_report.py`, legacy `.env` parser, `.ps1` encoding, third-party notices, wiki-citation checker. |
 | `app/src/lib/*.test.ts`, `app/src/App.test.ts` | Vitest specs over the frontend lib modules (incl. `mainEntry.test.ts` for `main.ts`) and `App.svelte` component flows with a mocked `invoke`. Document the "happy path" + edge cases each helper is contracted to handle. |
+| `app/e2e/*.spec.ts`, `tests/e2e/mock_upstream.py`, `app/src-tauri/examples/e2e_bridge.rs` | Playwright E2E suite driving the real Vite/Svelte 5 UI against the `#[cfg(debug_assertions)]` `e2e_bridge`, live Python sidecar, sandboxed OS Keyring (`JavDBMagnet-E2E-*`), and loopback-only local mock upstream server. |
 | `app/src-tauri/src/**/#[cfg(test)] mod tests`, `app/src-tauri/tests/sidecar_command.rs` | Rust unit tests inside each backend module, plus one integration test that builds the real sidecar `Command` on tauri's `MockRuntime` without spawning. Several modules duplicate a `temp_dir()` helper (see punch list). |
 
 ### Out of analysis scope
@@ -117,7 +118,7 @@ Work was split by **execution boundary**: each bucket owns code with a homogeneo
 
 ## Architectural shape (one-paragraph)
 
-The app is a **3-tier Windows desktop application**: a Svelte 5 single-page UI (`App.svelte` + eight `lib/*.ts` modules) talks to a Rust Tauri backend (10 `.rs` modules, 31 `#[tauri::command]` exports) via `invoke()`; the Rust backend spawns and owns a long-running **PyInstaller-bundled Python sidecar** process (`sidecar.exe`) that performs all JavDB scraping and Real-Debrid REST traffic. There is **no Tauri event emission** from Rust and **no `listen(...)` subscription** from the frontend — progress for batch operations is driven by **JS-side callbacks** (`onProgress`) that the lib helpers call after each per-item `invoke()` returns. Cancellation is via `AbortSignal` checked at iteration boundaries (in-flight `invoke`s always complete). The sidecar contract is **process-based stdio JSON** (one request line in, one response line out).
+The app is a **3-tier Windows desktop application**: a Svelte 5 single-page UI (`App.svelte` + 8 `components/*.svelte` views + eleven `lib/*.ts` modules) talks to a Rust Tauri backend (11 runtime `.rs` modules + debug-only `e2e_bridge.rs`, 42 `#[tauri::command]` exports) via `invoke()`; the Rust backend spawns and owns a long-running **PyInstaller-bundled Python sidecar** process (`sidecar.exe`) that performs all JavDB scraping, Real-Debrid REST traffic, and 115 QR login / `ed2k://` offline submission. There is **no Tauri event emission** from Rust and **no `listen(...)` subscription** from the frontend — progress for batch operations is driven by **JS-side callbacks** (`onProgress`) that the lib helpers call after each per-item/per-chunk `invoke()` returns. Cancellation is via `AbortSignal` checked at iteration boundaries (in-flight `invoke`s always complete). The sidecar contract is **process-based stdio JSON** (one request line in, one response line out).
 
 ---
 
@@ -129,31 +130,33 @@ The eight user-visible flows, from UI click down to Python execution. File:line 
 
 ```
 main.rs::main                                    (app/src-tauri/src/main.rs:4)
-└── lib.rs::run                                  (app/src-tauri/src/lib.rs:396)
+└── lib.rs::run                                  (app/src-tauri/src/lib.rs:422)
     └── Builder::default()
         ├── .plugin(store / shell / clipboard-manager / dialog)
         ├── .setup(|app| ...)
         │   ├── PathManager::new + ensure_dirs   (app/src-tauri/src/path_manager.rs)
-        │   ├── load_handshake_inputs            (lib.rs:49)
+        │   ├── load_handshake_inputs            (lib.rs:59)
         │   │   ├── load_cookies → migrate_cookies_from_file (cookies.txt → keyring)
         │   │   │                  else cookie_store::get_cookies
+        │   │   ├── p115_store::get_p115_cookies (degrades to None on keyring failure)
         │   │   ├── read <data_dir>/settings.json
         │   │   ├── secret_store::get_rd_token, else migrate_legacy_token
         │   │   └── commands::blank_rd_api_token(settings) — handshake never carries rd.api_token
-        │   ├── block_on(SidecarManager::spawn_and_handshake)  (lib.rs:418) ⚠ blocks setup
-        │   │   │                                (app/src-tauri/src/sidecar_manager.rs:258)
-        │   │   ├── sidecar_command → app.shell().sidecar("sidecar") + JAVDB_LOG_DIR env
+        │   ├── block_on(SidecarManager::spawn_and_handshake)  (lib.rs:444) ⚠ blocks setup
+        │   │   │                                (app/src-tauri/src/sidecar_manager.rs)
+        │   │   ├── sidecar_command → app.shell().sidecar("sidecar") + JAVDB_LOG_DIR env (debug E2E: live Python via JAVDB_E2E_PYTHON + JAVDB_E2E_SIDECAR_SCRIPT)
         │   │   ├── spawn child; async_runtime::spawn(stdout line reader → oneshot)
         │   │   ├── request("hello", { protocol_version: 1 })
-        │   │   └── request("handshake", { cookies, rd_token, settings, paths })
+        │   │   └── request("handshake", { cookies, rd_token, p115_cookies, settings, paths })
         │   └── app.manage(PathManager) / app.manage(SidecarManager)
-        └── .invoke_handler(generate_handler![...31 commands])
+        └── .invoke_handler(generate_handler![...42 commands])
         ↓ webview opens, App.svelte mounts
-App.svelte::onMount                              (app/src/App.svelte:233)
+App.svelte::onMount                              (app/src/App.svelte:339)
 ├── invoke('get_paths')              → settings::get_paths
 ├── loadAndApplySettings
 │   └── invoke('read_settings')      → settings::read_settings
 ├── invoke('rd_has_token')           → commands::rd_has_token
+├── invoke('p115_has_cookies')       → commands::p115_has_cookies (App.svelte:365)
 ├── reloadPendingSilently
 │   └── invoke('pending_list')       → commands::pending_list
 ├── invoke('get_legacy_default_dir') → commands::get_legacy_default_dir
@@ -244,18 +247,19 @@ App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte:1231)
     completed links → invoke('copy_rd_links_bulk', { links })
 ```
 
-### Flow 5 — Paste magnets (manual entry)
+### Flow 5 — Quick Paste (`magnet:` / `ed2k://` / JavDB URLs)
 
 ```
-App.svelte::registerPastedMagnets  (~106 lines — refactor hotspot) (app/src/App.svelte:436)
-├── lib/scraper.ts::parseMagnetBatch → list of magnet strings
-├── invoke('register_magnets', { magnets })     — one call for the whole batch
-│   → commands::register_magnets                 (commands.rs:135)
-│     └── SidecarManager::request("register_magnets", ...)
-│         ↓ sidecar.exe
-│         sidecar.py::cmd_register_magnets → _intern_magnet (handle table) + manual_meta
-└── synthesize ScrapedGroup with url = `manual://${Date.now()}`
-    ↑ sentinel recognized everywhere through lib/magnetUtils.ts::isManualGroup
+App.svelte::handleQuickPasteSubmit               (app/src/App.svelte:531)
+├── lib/scraper.ts::parseUrlBatch → appends valid JavDB URLs to urlBatch
+├── lib/ed2k.ts::parseMixedLinks → splits magnet: / valid ed2k:// (UTF-8 <=4096B) / invalidEd2k
+│   └── all-invalid guard: keeps modal open with quickPasteError when 0 items imported/deduped & invalidTotal > 0
+├── registerMagnetsIntoGroups                    (app/src/App.svelte:439)
+│   └── invoke('register_magnets', { magnets }) → commands::register_magnets → sidecar.py::cmd_register_magnets
+│       └── synthesize ScrapedGroup with url = `manual://${Date.now()}-${++manualGroupSeq}`
+│           ↑ sentinel recognized everywhere through lib/magnetUtils.ts::isManualGroup
+└── registerEd2kLinks                            (app/src/App.svelte:503)
+    └── invoke('p115_register_ed2k', { links }) → commands::p115_register_ed2k → sidecar.py::cmd_p115_register_ed2k
 ```
 
 ### Flow 6 — Save settings
@@ -310,9 +314,29 @@ App.svelte::rdTestToken (click "測試連線")        (app/src/App.svelte:898)
 App.svelte::rdSaveToken                          (app/src/App.svelte:914)
 └── invoke('rd_save_token') → is_valid_rd_token → secret_store::set_rd_token
     → sidecar rd_set_token (token changed → _close_rd_session); then invoke('rd_check_user')
-App.svelte::rdClearToken                         (app/src/App.svelte:939)
+App.svelte::rdClearToken                         (app/src/App.svelte:996)
 └── invoke('rd_clear_token') → secret_store::delete_rd_token
     → sidecar rd_set_token { token: null } → _close_rd_session
+```
+
+### Flow 9 — 115 Cloud Offline (`QR login`, `ed2k://` submit, `task_list`)
+
+```
+SettingsView / App.svelte::startP115QrLogin      (app/src/App.svelte:1528)
+├── invoke('p115_qr_start') → sidecar p115_qr_start → lib/qrSvg.ts::encodeQrSvgData (inline CSP-safe <svg>)
+├── poll invoke('p115_qr_poll') until status === 'confirmed'
+└── invoke('p115_qr_complete', { uid, app }) → sidecar p115_qr_exchange → p115_store::set_p115_cookies → sidecar p115_set_cookies
+    (App.svelte always syncs p115HasCookies/uidMasked/circuitBreak even if controller aborted mid-RPC)
+
+P115View / App.svelte::sendSelectedToP115        (app/src/App.svelte:1785)
+└── lib/p115Sender.ts::sendP115OfflineBatch      (concurrency=1, <=20 per chunk, 2000-3500ms jitter)
+    └── invoke('p115_add_offline', { handleIds, wpPathId }) → commands::p115_add_offline → sidecar cmd_p115_add_offline
+        └── p115.py::P115Client.add_offline_urls
+            ├── auth_required=True: HTTP 3xx → p115_auth_expired (_close_p115_session + 0-retry circuit break)
+            └── top-level errcode=10008 → already_exists results (circuit_break: None)
+
+P115View / App.svelte::loadP115Tasks             (app/src/App.svelte:1892)
+└── invoke('p115_task_list', { page }) → sidecar cmd_p115_task_list → p115.py::P115Client.task_list
 ```
 
 ---
@@ -321,7 +345,7 @@ App.svelte::rdClearToken                         (app/src/App.svelte:939)
 
 ### Tauri command surface (Rust ↔ JS)
 
-31 `#[tauri::command]` exports (28 in `commands.rs`, 3 in `settings.rs`) registered in [`lib.rs::run`](contracts/rust-backend.md). The frontend uses all 31 names (3 from `lib/*`: `fetch_javdb`, `rd_send_magnet`, `rd_check_pending`; 28 from `App.svelte`). See [rust-backend.md](contracts/rust-backend.md) for the full table.
+42 `#[tauri::command]` exports (39 in `commands.rs`, 3 in `settings.rs`) registered in [`lib.rs::run`](contracts/rust-backend.md). The frontend uses all 42 names (4 from `lib/*`: `fetch_javdb`, `rd_send_magnet`, `rd_check_pending`, `p115_add_offline`; 38 from `App.svelte`). See [rust-backend.md](contracts/rust-backend.md) for the full table.
 
 ### Sidecar command surface (Rust ↔ Python via stdio JSON)
 
@@ -334,6 +358,7 @@ Per the live Rust caller, the sidecar accepts a JSON line `{ "cmd": "...", "requ
 - `rd_user`, `rd_set_token`
 - `rd_send_magnet`
 - `rd_check_pending`
+- `p115_qr_start`, `p115_qr_poll`, `p115_qr_exchange`, `p115_set_cookies`, `p115_check_session`, `p115_register_ed2k`, `p115_forget_ed2k`, `p115_add_offline`, `p115_task_list`
 
 The Rust side sends every command above except `cancel` and `shutdown`, which the sidecar accepts but no Rust caller issues. [`contracts/sidecar.md`](contracts/sidecar.md) covers only the PyInstaller build; the argv-style spike driver it used to describe was deleted in M9 Phase 8-C.
 
@@ -347,39 +372,45 @@ The Rust side sends every command above except `cancel` and `shutdown`, which th
 
 ```
 Rust backend (app/src-tauri/src/):
-  main.rs ─→ lib.rs ─→ {commands, cookie_store, sidecar_manager, settings,
-                        secret_store, path_manager, pending, legacy_import}
+  main.rs ─→ lib.rs ─→ {commands, cookie_store, p115_store, sidecar_manager, settings,
+                        secret_store, path_manager, pending, legacy_import,
+                        e2e_bridge (#[cfg(debug_assertions)])}
   commands.rs  ─→ {sidecar_manager, pending, settings, secret_store, cookie_store,
-                   legacy_import, path_manager,
+                   p115_store, legacy_import, path_manager,
                    lib::{STORE_FILE, migrate_cookies_from_file}}
   legacy_import.rs ─→ {pending}
   settings.rs ─→ {path_manager, sidecar_manager::{MIN,MAX}_RD_CACHE_WAIT_SECS, lib::STORE_FILE}
-  secret_store.rs, cookie_store.rs ─→ (keyring)
-  sidecar_manager.rs ─→ (tauri_plugin_shell sidecar Command, tokio mpsc)
+  cookie_store.rs, p115_store.rs ─→ secret_store::keyring_service() ─→ (keyring)
+  secret_store.rs ─→ (keyring)
+  sidecar_manager.rs ─→ (tauri_plugin_shell sidecar Command / debug E2E Python, tokio mpsc)
 
 Frontend (app/src/):
   main.ts ─→ App.svelte
-  App.svelte ─→ {lib/scraper, lib/rdSender, lib/magnetUtils, lib/rdPriority,
-                 lib/settingsValidation, lib/errText, lib/flashAction, lib/types,
-                 @tauri-apps/api/core::invoke, @tauri-apps/plugin-shell::open}
-  lib/{scraper,rdSender} ─→ {lib/errText, lib/types, @tauri-apps/api/core::invoke}
+  App.svelte ─→ {components/*,
+                 lib/{scraper,rdSender,p115Sender,ed2k,qrSvg,magnetUtils,rdPriority,
+                      settingsValidation,errText,flashAction,types},
+                 @tauri-apps/api/core::invoke}
+  components/SettingsView.svelte ─→ @tauri-apps/plugin-shell::open
+  lib/{scraper,rdSender,p115Sender} ─→ {lib/errText, lib/types, @tauri-apps/api/core::invoke}
   lib/{settingsValidation,rdPriority} ─→ lib/types only
+  lib/{ed2k,qrSvg,errText,types} ─→ (leaf, zero internal imports)
   lib/flashAction ─→ svelte/reactivity
   lib/magnetUtils ─→ lib/rdPriority ─→ lib/types
   ↑ 2026-08-01: the lib layer is no longer entirely flat. magnetUtils imports
     rdPriority (isHdRow / pickRdCandidate) so "HD" and the RD-cache heuristic
     have ONE definition. rdPriority must stay a leaf — that is why its
     same-date tie-break is an injected comparator instead of a parseSizeGb
-    import, which would close a cycle. Apart from scraper/rdSender importing
+    import, which would close a cycle. Apart from scraper/rdSender/p115Sender importing
     errText, every other lib module is still a leaf.
 
 Sidecar (PyInstaller bundle, runtime):
   sidecar/sidecar.py ─→ {app_logging::setup_logging (in main),
                          realdebrid::{RealDebrid, RealDebridError} (lazy local import),
+                         p115,
                          rd_outcome_log,
                          javdb_scraper::{create_session, fetch_magnets,
                                          parse_size_gb}}
-  realdebrid.py ─→ app_logging::get_logger
+  realdebrid.py, p115.py ─→ app_logging::get_logger
   ↑ M9 Phase 5-A: javdb_scraper.py provides the four pure HTTP/parse helpers
     extracted from the retired javdb_magnet_gui.py. The sidecar bundle no
     longer pulls in Tk/tkinter/ttk/messagebox/DPI helpers (-3.02 MiB).
@@ -401,7 +432,7 @@ Each agent surfaced refactor-relevant oddities. Consolidated here.
 - ~~**`forget_magnets` skips the `ok` check**~~ **RESOLVED M9 Phase 0-A**: updated `commands.rs` to call `ensure_ok(&resp)?` (now inside `parse_forget_magnets_response`). [`commands.rs:147`](../../app/src-tauri/src/commands.rs#L147)
 - **No Rust-side log file.** Sidecar stderr is dropped on the floor ([`sidecar_manager.rs:303`](../../app/src-tauri/src/sidecar_manager.rs#L303)); the sidecar writes its own `debug.log` via `app_logging` (Rust forwards `JAVDB_LOG_DIR`). Rust's only diagnostics are six `eprintln!` calls in `lib.rs` (cookie handshake/migration + legacy-token migration, [`lib.rs:93`](../../app/src-tauri/src/lib.rs#L93)–[`195`](../../app/src-tauri/src/lib.rs#L195)), invisible from the windows-subsystem release exe.
 - ~~**`SidecarManager` has no `Drop`**~~ — `SidecarInner` now implements `Drop` (kills the child) ([`sidecar_manager.rs:124`](../../app/src-tauri/src/sidecar_manager.rs#L124)). **Still no respawn-on-crash**: any timeout / closed stdout / parse error / `request_id` mismatch calls `mark_dead`, and every later `request()` fails with `sidecar is dead: …` until the user restarts the app.
-- **`block_on` during `.setup`** for the sidecar handshake. Any sidecar slowness delays window open. [`lib.rs:418`](../../app/src-tauri/src/lib.rs#L418)
+- **`block_on` during `.setup`** for the sidecar handshake. Any sidecar slowness delays window open. [`lib.rs:444`](../../app/src-tauri/src/lib.rs#L444)
 - ~~**`STORE_FILE` is defined twice**~~ **RESOLVED**: consolidated into `pub(crate) const STORE_FILE` at [`lib.rs:28`](../../app/src-tauri/src/lib.rs#L28) (imported by `commands.rs` and `settings.rs`). Same duplication remains for `pending_torrents.json` (`pending.rs` `FILE_NAME`, `legacy_import.rs` `LEGACY_PENDING_FILE`) and `cookies.txt` (`lib.rs` literal, `commands.rs` `COOKIES_FILE_NAME`, `legacy_import.rs` `LEGACY_COOKIES_FILE`).
 - **`update_sidecar_settings` is not chained from `write_settings`** — frontend must call both. Silent footgun if a future caller only calls one. (The legacy `.env` import is the exception: `push_imported_settings` sends `update_settings` from Rust after saving.)
 - **`rd_has_token` is gratuitously `async`** — no `await`, no `State<'_, _>`; it only calls the synchronous `secret_store::get_rd_token`.
@@ -421,9 +452,9 @@ Each agent surfaced refactor-relevant oddities. Consolidated here.
 
 ### Sidecar runtime (`sidecar-runtime.md`)
 
-- ~~**`cmd_forget_magnets` ignores `handle_ids`**~~ **RESOLVED M9 Phase 0-B**: updated `cmd_forget_magnets` in `sidecar.py` to support optional `handle_ids` subset deletion, reverse index cleanup, and element type validation. [`sidecar.py:672`](../../sidecar/sidecar.py#L672)
-- **`cmd_cancel` is an acknowledgement only** — it cannot interrupt in-flight JavDB or RD work because the daemon loop is synchronous. User-visible cancellation is batch-boundary cancellation in JS (`AbortSignal`), not Python-level cancellation; no Rust caller sends `cancel` at all. [`sidecar.py:818`](../../sidecar/sidecar.py#L818)
-- **`main` accepts `--daemon` but always runs daemon mode** — harmless now, but the CLI shape implies a mode switch that no longer exists. [`sidecar.py:1467`](../../sidecar/sidecar.py#L1467)
+- ~~**`cmd_forget_magnets` ignores `handle_ids`**~~ **RESOLVED M9 Phase 0-B**: updated `cmd_forget_magnets` in `sidecar.py` to support optional `handle_ids` subset deletion, reverse index cleanup, and element type validation. [`sidecar.py:720`](../../sidecar/sidecar.py#L720)
+- **`cmd_cancel` is an acknowledgement only** — it cannot interrupt in-flight JavDB or RD work because the daemon loop is synchronous. User-visible cancellation is batch-boundary cancellation in JS (`AbortSignal`), not Python-level cancellation; no Rust caller sends `cancel` at all. [`sidecar.py:866`](../../sidecar/sidecar.py#L866)
+- **`main` accepts `--daemon` but always runs daemon mode** — harmless now, but the CLI shape implies a mode switch that no longer exists. [`sidecar.py:1848`](../../sidecar/sidecar.py#L1848)
 
 ### Sidecar build/driver (`sidecar.md`)
 

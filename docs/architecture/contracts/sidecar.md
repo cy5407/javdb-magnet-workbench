@@ -9,7 +9,7 @@
 
 ## 1. Overview
 
-The **sidecar** is a PyInstaller-bundled, single-file Windows executable that wraps the project's Python scraping/Real-Debrid stack (`sidecar/sidecar.py`, plus `javdb_scraper`, `realdebrid`, `app_logging`, `rd_outcome_log`). It ships as `sidecar-x86_64-pc-windows-msvc.exe` and is placed inside the Tauri app's `externalBin` folder so Tauri 2's sidecar resolver can discover it by target-triple naming convention.
+The **sidecar** is a PyInstaller-bundled, single-file Windows executable that wraps the project's Python scraping/Real-Debrid/115 stack (`sidecar/sidecar.py`, plus `javdb_scraper`, `realdebrid`, `p115`, `app_logging`, `rd_outcome_log`). It ships as `sidecar-x86_64-pc-windows-msvc.exe` and is placed inside the Tauri app's `externalBin` folder so Tauri 2's sidecar resolver can discover it by target-triple naming convention.
 
 This document covers the **build pipeline** only. The runtime protocol (handshake + per-command JSONL request/response over stdin/stdout) lives in [`sidecar-runtime.md`](sidecar-runtime.md). M9 Phase 8-C removed the previous `driver_rust` argv-style spike harness — it pre-dated M3 and only spoke the obsolete `<exe> fetch-javdb <url>` argv contract, which made it actively misleading once production switched to JSONL. The Tauri-side wiring (`tauri-plugin-shell` `sidecar(...)` API, command handlers, IPC types) lives in `app/src-tauri/src/sidecar_manager.rs` and `app/src-tauri/src/commands.rs`.
 
@@ -92,7 +92,7 @@ Top-level constants ([`build_sidecar.py:28-38`](../../../spikes/pyinstaller_side
 
 **Calls**: `Path.exists()`, `subprocess.check_call(cmd, cwd=REPO_ROOT)`.
 
-PyInstaller command ([`build_sidecar.py:104-134`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L104-L134)):
+PyInstaller command ([`build_sidecar.py:104-135`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L104-L135)):
 
 ```
 <python> -m PyInstaller
@@ -109,6 +109,7 @@ PyInstaller command ([`build_sidecar.py:104-134`](../../../spikes/pyinstaller_si
     --collect-all   curl_cffi                # curl_cffi has native deps; --hidden-import alone is insufficient
     --hidden-import javdb_scraper          # M9: replaces javdb_magnet_gui (Tk no longer bundled)
     --hidden-import realdebrid
+    --hidden-import p115                   # 115 QR login + ed2k offline client (uses pinned requests; zero new deps)
     --hidden-import app_logging
     --hidden-import rd_outcome_log         # top-level import, Analysis finds it anyway; listed so the bundle is explicit
     --exclude-module chardet                 # LGPL; force requests to use charset-normalizer (MIT)
@@ -148,7 +149,7 @@ Sequence:
 - `spikes/pyinstaller_sidecar/build/` — PyInstaller intermediates.
 - `spikes/pyinstaller_sidecar/sidecar-x86_64-pc-windows-msvc.spec` — generated spec file.
 
-**Files explicitly NOT bundled**: `.env`, `cookies.txt` (no `--add-data` flags). Confirmed by absence in [`build_sidecar.py:104-134`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L104-L134).
+**Files explicitly NOT bundled**: `.env`, `cookies.txt` (no `--add-data` flags). Confirmed by absence in [`build_sidecar.py:104-135`](../../../spikes/pyinstaller_sidecar/build_sidecar.py#L104-L135).
 
 ---
 
@@ -165,7 +166,7 @@ End-to-end, from invocation to artifact:
 4. **Build** — PyInstaller is invoked with the command shown in §2 / `build()`. Key inputs:
    - Entry: `<repo>/sidecar/sidecar.py`
    - Search path: `<repo>` (for cross-package imports like `javdb_scraper`)
-   - Hidden imports: `curl_cffi`, `curl_cffi.requests`, `javdb_scraper`, `realdebrid`, `app_logging`, `rd_outcome_log` *(M9: `javdb_magnet_gui` → `javdb_scraper`; Tk no longer bundled)*
+   - Hidden imports: `curl_cffi`, `curl_cffi.requests`, `javdb_scraper`, `realdebrid`, `p115`, `app_logging`, `rd_outcome_log` *(M9: `javdb_magnet_gui` → `javdb_scraper`; Tk no longer bundled)*
    - Collected: `curl_cffi` (`--collect-all`, required for native deps)
    - Mode: `--onefile --console`
    - Working dir: `<repo>` (`cwd=REPO_ROOT`)

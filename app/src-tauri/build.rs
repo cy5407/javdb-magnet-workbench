@@ -15,15 +15,38 @@ fn main() {
     // actually holds one. The detection lives in build_support.rs, which the
     // lib unit tests also compile and test.
     println!("cargo:rerun-if-changed=tests");
+    println!("cargo:rerun-if-changed=examples");
     println!("cargo:rerun-if-changed=build_support.rs");
-    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc")
-        && build_support::has_integration_tests(std::path::Path::new("tests"))
-    {
-        println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
-        println!(
-            "cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' \
-             name='Microsoft.Windows.Common-Controls' version='6.0.0.0' \
-             processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
-        );
+    if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
+        if build_support::has_integration_tests(std::path::Path::new("tests")) {
+            println!("cargo:rustc-link-arg-tests=/MANIFEST:EMBED");
+            println!(
+                "cargo:rustc-link-arg-tests=/MANIFESTDEPENDENCY:type='win32' \
+                 name='Microsoft.Windows.Common-Controls' version='6.0.0.0' \
+                 processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+            );
+        }
+        if has_example_targets(std::path::Path::new("examples")) {
+            println!("cargo:rustc-link-arg-examples=/MANIFEST:EMBED");
+            println!(
+                "cargo:rustc-link-arg-examples=/MANIFESTDEPENDENCY:type='win32' \
+                 name='Microsoft.Windows.Common-Controls' version='6.0.0.0' \
+                 processorArchitecture='*' publicKeyToken='6595b64144ccf1df' language='*'"
+            );
+        }
     }
+}
+
+fn has_example_targets(examples_dir: &std::path::Path) -> bool {
+    let Ok(entries) = std::fs::read_dir(examples_dir) else {
+        return false;
+    };
+    entries.flatten().any(|entry| {
+        let path = entry.path();
+        if path.is_dir() {
+            path.join("main.rs").is_file()
+        } else {
+            path.extension().is_some_and(|ext| ext == "rs")
+        }
+    })
 }

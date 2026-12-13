@@ -22,7 +22,6 @@
 //! decides what's valid. We just enforce a generous upper bound so a
 //! pasted HTML dump or log file can't balloon the credential store.
 
-const SERVICE: &str = "JavDBMagnet";
 const ACCOUNT: &str = "JAVDB_COOKIES";
 
 /// Upper bound on what we'll accept as a cookie blob. A real JavDB
@@ -37,7 +36,8 @@ pub const COOKIES_MAX_BYTES: usize = 64 * 1024;
 pub const COOKIES_TOO_LARGE_ERR: &str = "cookies_too_large";
 
 fn entry() -> Result<keyring::Entry, String> {
-    keyring::Entry::new(SERVICE, ACCOUNT).map_err(|e| format!("keyring entry: {e}"))
+    let svc = crate::secret_store::keyring_service();
+    keyring::Entry::new(svc.as_ref(), ACCOUNT).map_err(|e| format!("keyring entry: {e}"))
 }
 
 /// Pure-function size check. Extracted so tests can exercise the rule

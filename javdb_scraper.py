@@ -14,10 +14,12 @@ Source-of-truth note:
 
 import logging
 import math
+import os
 import queue
 import re
 import threading
 import time
+import urllib.parse
 from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
@@ -529,10 +531,67 @@ def _parse_retry_after_header(resp) -> Optional[float]:
     return max(0.0, delta) if math.isfinite(delta) else None
 
 
+def _is_loopback_http_url(val: str) -> bool:
+    """Strict loopback allowlist for E2E test URL overrides.
+
+    Accepts ONLY ``http://127.0.0.1:<port>...`` or ``http://localhost:<port>...``
+    without credentials, backslashes, query/fragment, control characters, or
+    ``..`` path traversal segments.
+    """
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    if not s or "\\" in s or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        return False
+    try:
+        parsed = urllib.parse.urlparse(s)
+    except ValueError:
+        return False
+    if parsed.scheme != "http":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.params or parsed.query or parsed.fragment:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost"):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None or not (1 <= port <= 65535):
+        return False
+    if ".." in parsed.path.split("/"):
+        return False
+    return True
+
+
+def _resolve_javdb_transport_url(url: str) -> str:
+    override = os.environ.get("JAVDB_TEST_JAVDB_BASE", "").strip()
+    if not override or not _is_loopback_http_url(override):
+        return url
+    base = urllib.parse.urlparse(override)
+    orig = urllib.parse.urlparse(url)
+    base_path = base.path.rstrip("/")
+    orig_path = orig.path or "/"
+    if not orig_path.startswith("/"):
+        orig_path = "/" + orig_path
+    return urllib.parse.urlunparse((
+        "http",
+        base.netloc,
+        f"{base_path}{orig_path}",
+        orig.params,
+        orig.query,
+        orig.fragment,
+    ))
+
+
 def fetch_magnets(url: str, session, cookies: dict) -> dict:
     start = time.monotonic()
+    transport_url = _resolve_javdb_transport_url(url)
     try:
-        resp = session.get(url, cookies=cookies, timeout=30, allow_redirects=False)
+        resp = session.get(transport_url, cookies=cookies, timeout=30, allow_redirects=False)
     except Exception as e:
         elapsed = time.monotonic() - start
         logger.warning("fetch %s -> %s (%.1fs)", url, type(e).__name__, elapsed)

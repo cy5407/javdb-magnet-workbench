@@ -1,8 +1,11 @@
 import { describe, expect, it } from "vitest";
 import {
+  P115_QR_APP_VALUES,
   validateCacheWaitSeconds,
   validateFilePick,
   validateMinSizeMb,
+  validateP115QrApp,
+  validateP115WpPathId,
   validateScale,
   validateSettingsDraft,
   validateTheme,
@@ -18,6 +21,11 @@ const draft = (over: Partial<Settings> = {}): Settings => ({
     min_size_mb: 500,
     cache_wait_seconds: 15,
     ...(over.rd ?? {}),
+  },
+  p115: {
+    qr_app: "tv",
+    wp_path_id: "",
+    ...(over.p115 ?? {}),
   },
 });
 
@@ -132,6 +140,43 @@ describe("validateTheme", () => {
   });
 });
 
+describe("validateP115QrApp", () => {
+  it("exposes exact whitelist tv / linux / mac / windows", () => {
+    expect([...P115_QR_APP_VALUES]).toEqual(["tv", "linux", "mac", "windows"]);
+  });
+  it("accepts all whitelisted qr_app values", () => {
+    for (const app of ["tv", "linux", "mac", "windows"]) {
+      expect(validateP115QrApp(app)).toBeNull();
+    }
+  });
+  it("rejects web, android, ios, and unknown values", () => {
+    expect(validateP115QrApp("web")).not.toBeNull();
+    expect(validateP115QrApp("android")).not.toBeNull();
+    expect(validateP115QrApp("ios")).not.toBeNull();
+    expect(validateP115QrApp("qandroid")).not.toBeNull();
+    expect(validateP115QrApp("")).not.toBeNull();
+  });
+});
+
+describe("validateP115WpPathId", () => {
+  it("accepts empty string (default offline folder)", () => {
+    expect(validateP115WpPathId("")).toBeNull();
+  });
+  it("accepts pure ASCII digits up to 32 chars", () => {
+    expect(validateP115WpPathId("0")).toBeNull();
+    expect(validateP115WpPathId("1234567890")).toBeNull();
+    expect(validateP115WpPathId("9".repeat(32))).toBeNull();
+  });
+  it("rejects non-digit characters and strings longer than 32 chars", () => {
+    expect(validateP115WpPathId("abc")).not.toBeNull();
+    expect(validateP115WpPathId("123abc")).not.toBeNull();
+    expect(validateP115WpPathId(" 123 ")).not.toBeNull();
+    expect(validateP115WpPathId("-123")).not.toBeNull();
+    expect(validateP115WpPathId("9".repeat(33))).not.toBeNull();
+    expect(validateP115WpPathId(123 as unknown as string)).not.toBeNull();
+  });
+});
+
 describe("validateSettingsDraft", () => {
   it("valid draft has no errors", () => {
     expect(validateSettingsDraft(draft())).toEqual({});
@@ -145,9 +190,15 @@ describe("validateSettingsDraft", () => {
         min_size_mb: -1,
         cache_wait_seconds: 1,
       },
+      p115: {
+        qr_app: "web",
+        wp_path_id: "not-a-number",
+      },
     } as unknown as Partial<Settings>);
     const errs = validateSettingsDraft(bad);
     expect(Object.keys(errs).sort()).toEqual([
+      "p115.qr_app",
+      "p115.wp_path_id",
       "rd.cache_wait_seconds",
       "rd.file_pick",
       "rd.min_size_mb",

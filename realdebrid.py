@@ -65,7 +65,7 @@ class RealDebrid:
         else:
             http_timeout = 30.0
 
-        url = f"{API_BASE}{path}"
+        url = f"{_resolve_rd_api_base()}{path}"
         logger.debug(f"→ {method} {path} {self._redact_log_kwargs(kwargs)}")
 
         resp = self.session.request(method, url, timeout=http_timeout, allow_redirects=False, **kwargs)
@@ -548,3 +548,48 @@ class RealDebrid:
         max_workers = min(4, len(links))
         with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as executor:
             return list(executor.map(_unrestrict_one, links))
+
+
+def _is_loopback_http_url(val: str) -> bool:
+    """Strict loopback allowlist for E2E test URL overrides.
+
+    Accepts ONLY ``http://127.0.0.1:<port>...`` or ``http://localhost:<port>...``
+    without credentials, backslashes, query/fragment, control characters, or
+    ``..`` path traversal segments.
+    """
+    if not isinstance(val, str):
+        return False
+    s = val.strip()
+    if not s or "\\" in s or any(ord(c) < 0x20 or ord(c) == 0x7F for c in s):
+        return False
+    try:
+        parsed = urlparse(s)
+    except ValueError:
+        return False
+    if parsed.scheme != "http":
+        return False
+    if parsed.username is not None or parsed.password is not None:
+        return False
+    if parsed.params or parsed.query or parsed.fragment:
+        return False
+    host = (parsed.hostname or "").lower()
+    if host not in ("127.0.0.1", "localhost"):
+        return False
+    try:
+        port = parsed.port
+    except ValueError:
+        return False
+    if port is None or not (1 <= port <= 65535):
+        return False
+    if ".." in parsed.path.split("/"):
+        return False
+    return True
+
+
+def _resolve_rd_api_base() -> str:
+    import os
+
+    override = os.environ.get("JAVDB_TEST_RD_API_BASE", "").strip()
+    if override and _is_loopback_http_url(override):
+        return override.rstrip("/")
+    return API_BASE

@@ -1,5 +1,8 @@
 mod commands;
 mod cookie_store;
+#[cfg(debug_assertions)]
+pub mod e2e_bridge;
+mod p115_store;
 mod path_manager;
 mod pending;
 mod legacy_import;
@@ -46,7 +49,14 @@ const COOKIES_MAX_BYTES: u64 = 64 * 1024;
 ///    migration. If found, we copy it into the credential store and
 ///    blank the JSON field, so subsequent reads come from the secure
 ///    backend. The value is never returned to the frontend.
-fn load_handshake_inputs(path_manager: &PathManager) -> (String, Option<String>, Value) {
+pub(crate) struct HandshakeInputs {
+    pub(crate) cookies: String,
+    pub(crate) rd_token: Option<String>,
+    pub(crate) p115_cookies: Option<String>,
+    pub(crate) settings: Value,
+}
+
+pub(crate) fn load_handshake_inputs(path_manager: &PathManager) -> HandshakeInputs {
     let cookies = load_cookies(path_manager);
 
     let settings_path = path_manager.data_dir.join(STORE_FILE);
@@ -63,7 +73,23 @@ fn load_handshake_inputs(path_manager: &PathManager) -> (String, Option<String>,
     };
     commands::blank_rd_api_token(&mut settings_value);
 
-    (cookies, rd_token, settings_value)
+    // 115 cookies: credential store only; failure degrades to logged-out
+    // without blocking app startup.
+    let p115_cookies = match p115_store::get_p115_cookies() {
+        Ok(Some(c)) if !c.is_empty() => Some(c),
+        Ok(_) => None,
+        Err(e) => {
+            eprintln!("[handshake] p115 cookie keyring read failed: {e}");
+            None
+        }
+    };
+
+    HandshakeInputs {
+        cookies,
+        rd_token,
+        p115_cookies,
+        settings: settings_value,
+    }
 }
 
 /// Resolve cookies for the sidecar handshake.
@@ -365,11 +391,11 @@ mod tests {
         let pm = temp_data_dir();
         write_wrapper(&pm, "abc-123");
 
-        let (_cookies, _token, settings) = load_handshake_inputs(&pm);
+        let inputs = load_handshake_inputs(&pm);
 
-        assert_eq!(settings["rd"]["api_token"], json!(""));
-        assert_eq!(settings["rd"]["file_pick"], json!("smart"));
-        assert_eq!(settings["ui"]["theme"], json!("dark"));
+        assert_eq!(inputs.settings["rd"]["api_token"], json!(""));
+        assert_eq!(inputs.settings["rd"]["file_pick"], json!("smart"));
+        assert_eq!(inputs.settings["ui"]["theme"], json!("dark"));
         let disk: Value =
             serde_json::from_str(&fs::read_to_string(pm.data_dir.join(STORE_FILE)).unwrap())
                 .unwrap();
@@ -383,12 +409,12 @@ mod tests {
     #[test]
     fn load_handshake_inputs_defaults_settings_when_missing_or_corrupt() {
         let pm = temp_data_dir();
-        let (_cookies, _token, missing_settings) = load_handshake_inputs(&pm);
-        assert_eq!(missing_settings, json!({}));
+        let missing = load_handshake_inputs(&pm);
+        assert_eq!(missing.settings, json!({}));
 
         fs::write(pm.data_dir.join(STORE_FILE), "{not json").unwrap();
-        let (_cookies, _token, corrupt_settings) = load_handshake_inputs(&pm);
-        assert_eq!(corrupt_settings, json!({}));
+        let corrupt = load_handshake_inputs(&pm);
+        assert_eq!(corrupt.settings, json!({}));
     }
 }
 
@@ -403,7 +429,7 @@ pub fn run() {
             let path_manager = PathManager::new(app.handle())?;
             path_manager.ensure_dirs()?;
 
-            let (cookies, rd_token, settings_value) = load_handshake_inputs(&path_manager);
+            let inputs = load_handshake_inputs(&path_manager);
             let paths = json!({
                 "data_dir": path_manager.data_dir.to_string_lossy(),
                 "log_dir": path_manager.log_dir.to_string_lossy(),
@@ -418,9 +444,10 @@ pub fn run() {
             let manager = tauri::async_runtime::block_on(
                 SidecarManager::spawn_and_handshake(
                     &app_handle,
-                    cookies,
-                    rd_token,
-                    settings_value,
+                    inputs.cookies,
+                    inputs.rd_token,
+                    inputs.p115_cookies,
+                    inputs.settings,
                     paths,
                 ),
             )
@@ -461,6 +488,17 @@ pub fn run() {
             commands::open_data_dir,
             commands::open_logs_dir,
             commands::update_sidecar_settings,
+            commands::p115_has_cookies,
+            commands::p115_save_cookies,
+            commands::p115_clear_cookies,
+            commands::p115_qr_start,
+            commands::p115_qr_poll,
+            commands::p115_qr_complete,
+            commands::p115_check_session,
+            commands::p115_register_ed2k,
+            commands::p115_forget_ed2k,
+            commands::p115_add_offline,
+            commands::p115_task_list,
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

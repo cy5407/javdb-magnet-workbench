@@ -13,6 +13,12 @@ use crate::STORE_FILE;
 
 const SETTINGS_KEY: &str = "settings";
 
+/// Allowed 115 QR login terminal slots (user-approved whitelist).
+/// Must stay in sync with Python sidecar and TypeScript frontend.
+pub const ALLOWED_P115_QR_APPS: [&str; 4] = ["tv", "linux", "mac", "windows"];
+pub const DEFAULT_P115_QR_APP: &str = "tv";
+pub const MAX_P115_WP_PATH_ID_LEN: usize = 32;
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UiSettings {
     pub theme: String,
@@ -47,6 +53,27 @@ impl Default for RdSettings {
     }
 }
 
+fn default_p115_qr_app() -> String {
+    DEFAULT_P115_QR_APP.to_string()
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct P115Settings {
+    #[serde(default = "default_p115_qr_app")]
+    pub qr_app: String,
+    #[serde(default)]
+    pub wp_path_id: String,
+}
+
+impl Default for P115Settings {
+    fn default() -> Self {
+        Self {
+            qr_app: default_p115_qr_app(),
+            wp_path_id: String::new(),
+        }
+    }
+}
+
 fn default_version() -> u32 {
     1
 }
@@ -59,6 +86,8 @@ pub struct Settings {
     pub ui: UiSettings,
     #[serde(default)]
     pub rd: RdSettings,
+    #[serde(default)]
+    pub p115: P115Settings,
 }
 
 impl Default for Settings {
@@ -67,11 +96,31 @@ impl Default for Settings {
             version: 1,
             ui: UiSettings::default(),
             rd: RdSettings::default(),
+            p115: P115Settings::default(),
         }
     }
 }
 
-/// Clamp persisted RD numerics into the range the send path accepts.
+/// Normalize persisted 115 settings: unknown `qr_app` falls back to `"tv"`,
+/// and invalid/overlong `wp_path_id` is cleared to `""`.
+pub(crate) fn normalize_p115_settings(mut p115: P115Settings) -> P115Settings {
+    if !ALLOWED_P115_QR_APPS.contains(&p115.qr_app.as_str()) {
+        p115.qr_app = DEFAULT_P115_QR_APP.to_string();
+    }
+    let trimmed = p115.wp_path_id.trim();
+    if trimmed.is_empty()
+        || trimmed.len() > MAX_P115_WP_PATH_ID_LEN
+        || !trimmed.bytes().all(|b| b.is_ascii_digit())
+    {
+        p115.wp_path_id.clear();
+    } else if trimmed.len() != p115.wp_path_id.len() {
+        p115.wp_path_id = trimmed.to_string();
+    }
+    p115
+}
+
+/// Clamp persisted RD numerics and normalize 115 settings into the ranges
+/// accepted by the backend and sidecar.
 /// The frontend validates too, but legacy import and hand-edited
 /// settings.json bypass it — and an out-of-range value silently breaks
 /// every RD send at `timeout_for` with an unrelated-looking error.
@@ -81,6 +130,7 @@ pub(crate) fn clamp_rd_settings(mut s: Settings) -> Settings {
         MAX_RD_CACHE_WAIT_SECS as u32,
     );
     s.rd.min_size_mb = s.rd.min_size_mb.min(1_000_000);
+    s.p115 = normalize_p115_settings(s.p115);
     s
 }
 
@@ -184,5 +234,67 @@ mod tests {
         let clamped3 = clamp_rd_settings(s3);
         assert_eq!(clamped3.rd.cache_wait_seconds, 15);
         assert_eq!(clamped3.rd.min_size_mb, 500);
+    }
+
+    #[test]
+    fn legacy_settings_json_without_p115_deserializes_with_defaults() {
+        let legacy = serde_json::json!({
+            "version": 1,
+            "ui": { "theme": "dark", "scale": "1.0" },
+            "rd": {
+                "api_token": "",
+                "file_pick": "smart",
+                "min_size_mb": 500,
+                "cache_wait_seconds": 15
+            }
+        });
+        let parsed: Settings = serde_json::from_value(legacy).expect("legacy settings deserialize");
+        assert_eq!(parsed.p115.qr_app, "tv");
+        assert_eq!(parsed.p115.wp_path_id, "");
+    }
+
+    #[test]
+    fn p115_settings_normalize_enforces_whitelist_and_wp_path_id_rules() {
+        // Every allowed qr_app is preserved.
+        for allowed in ALLOWED_P115_QR_APPS {
+            let mut s = Settings::default();
+            s.p115.qr_app = allowed.to_string();
+            s.p115.wp_path_id = "123456".to_string();
+            let norm = clamp_rd_settings(s);
+            assert_eq!(norm.p115.qr_app, allowed);
+            assert_eq!(norm.p115.wp_path_id, "123456");
+        }
+
+        // Disallowed qr_app falls back to "tv".
+        for bad_app in ["web", "qandroid", "alipaymini", "wechatmini", "TV", ""] {
+            let mut s = Settings::default();
+            s.p115.qr_app = bad_app.to_string();
+            let norm = clamp_rd_settings(s);
+            assert_eq!(norm.p115.qr_app, "tv", "bad_app={bad_app:?}");
+        }
+
+        // wp_path_id boundary: 32 digits ok, 33 digits / non-digits cleared.
+        let mut exact32 = Settings::default();
+        exact32.p115.wp_path_id = "9".repeat(MAX_P115_WP_PATH_ID_LEN);
+        assert_eq!(
+            clamp_rd_settings(exact32).p115.wp_path_id,
+            "9".repeat(MAX_P115_WP_PATH_ID_LEN)
+        );
+
+        for bad_wp in [
+            "9".repeat(MAX_P115_WP_PATH_ID_LEN + 1),
+            "123abc".to_string(),
+            "-1".to_string(),
+            "12.34".to_string(),
+            "   ".to_string(),
+        ] {
+            let mut s = Settings::default();
+            s.p115.wp_path_id = bad_wp.clone();
+            assert_eq!(
+                clamp_rd_settings(s).p115.wp_path_id,
+                "",
+                "bad_wp={bad_wp:?}"
+            );
+        }
     }
 }

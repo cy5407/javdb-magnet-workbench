@@ -1,17 +1,24 @@
 # `app/src/App.svelte` — Function & State Contract Reference
 
-**Source**: [`app/src/App.svelte`](../../../app/src/App.svelte) (3462 lines, single-file Svelte 5 component)
-**Last refreshed**: against HEAD `d67c907` (release 0.4.0) on 2026-12-06 (originally written on `codex/function-contracts-analysis` against a 2177-line revision).
+**Source**: [`app/src/App.svelte`](../../../app/src/App.svelte) (2228 lines, state coordinator & app shell) + 8 modular components under `app/src/components/`
+**Last refreshed**: 2026-12-08 (post-Plan-A modular UI redesign + Milestones 1–3 layout/UX/115/`ed2k://` edge-case fixes; `App.svelte` refactored from 4452-line monolith into shell + 8 components, styles moved to `app/src/app.css` and per-component `<style>`).
 
 The file is organized as:
 
-- `<script lang="ts">` — lines [1–1704](../../../app/src/App.svelte#L1)
-- `<main>` markup — lines [1706–2909](../../../app/src/App.svelte#L1706)
-- `<style>` — lines [2911–3462](../../../app/src/App.svelte#L2911)
+- `<script lang="ts">` — lines [1–1962](../../../app/src/App.svelte#L1)
+- `<div class="app-shell">` markup — lines [1964–2229](../../../app/src/App.svelte#L1964)
 
-Surface at a glance: 66 top-level functions (+ the `onMount` callback), 56 `$state` vars, 31
-`$derived` (8 of them `$derived.by`), 36 `invoke()` call sites reaching 28 distinct Rust
-commands.
+**Modular UI components (`app/src/components/`)** (all local inline SVG, zero external assets / zero `data:` URIs, strict CSP compliant):
+- `Sidebar.svelte` (314 lines) — collapsible left navigation (`工作台`: 擷取與挑選 / 115 離線, `任務佇列`: RD 任務, bottom-pinned `設定`; auto-collapses to 56px Icon Rail at `< 860px`)
+- `StatusBar.svelte` (141 lines) — bottom status bar showing local credential/sidecar state (`JavDB Cookies`, `RD Token`, `115 Cookie`, `Sidecar 待命`) + theme toggle; zero startup network probes
+- `ToastHost.svelte` (88 lines) — unified toast notifications with clickable jump actions
+- `QuickPasteModal.svelte` (95 lines) — global `+ 快速貼上` modal accepting mixed `javdb.com` URLs, `magnet:`, and `ed2k://`
+- `JavdbWorkspace.svelte` (683 lines) — merged scrape + select workspace (collapsible batch input, sticky filter bar, `.table-wrap` group magnet table, floating Bulk Action Bar + low-likelihood Inline Popover)
+- `RdTasksView.svelte` (447 lines) — RD tasks view (fixed Primary copy-all button + Sub-tabs `本次下載連結` / `待處理佇列` with `.table-wrap` fixed-layout tables)
+- `P115View.svelte` (505 lines) — 115 offline view (inline `wp_path_id` + `存為預設` toolbar, Sub-tabs `待送清單` with select-all/per-row remove/cancel feedback + `雲端離線進度` with unique task key and inner `.progress-cell` wrapper)
+- `SettingsView.svelte` (883 lines) — 4-section split settings (`帳號與憑證` / `下載偏好` / `外觀與目錄` / `維護與匯入`; single source of truth for `qr_app`; leaving settings/account triggers `cancelP115Qr()`; disables `"登出 115"` while `isP115Sending`)
+
+Surface at a glance: `activeNav: NavId` (`"workspace" | "p115" | "rd" | "settings"` at [App.svelte:95](../../../app/src/App.svelte#L95)), 50 `invoke()` call sites reaching 38 distinct direct Rust commands (+ 4 indirect in `lib/*` = 42 total).
 
 ---
 
@@ -22,63 +29,76 @@ commands.
 **Svelte / Tauri APIs**
 
 - `onDestroy`, `onMount` from `svelte` ([App.svelte:2](../../../app/src/App.svelte#L2))
-- `invoke` from `@tauri-apps/api/core` ([App.svelte:4](../../../app/src/App.svelte#L4))
-- `open as openExternal` from `@tauri-apps/plugin-shell` ([App.svelte:5](../../../app/src/App.svelte#L5))
+- `invoke` from `@tauri-apps/api/core` ([App.svelte:3](../../../app/src/App.svelte#L3))
+- Note: `@tauri-apps/plugin-shell` `open` moved into `SettingsView.svelte` (for the external RD API token link).
 
 **Lib modules**
 
-- `./lib/flashAction` — `createFlashController` ([App.svelte:3](../../../app/src/App.svelte#L3))
-- `./lib/scraper` — `applyScrapeProgressForRun`, `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `parseMagnetBatch`, `parseUrlBatch`, `scrapeBatch`, type `ScrapeProgressEvent` ([App.svelte:6–15](../../../app/src/App.svelte#L6))
-- `./lib/errText` — `errText` ([App.svelte:16](../../../app/src/App.svelte#L16))
-- `./lib/magnetUtils` — `dedupeByHandleId`, `isManualGroup`, `pickRdReadyRow`, `processGroupRows` ([App.svelte:17–22](../../../app/src/App.svelte#L17))
-- `./lib/rdPriority` — `classifyRow`, `rdBadge`, `summarizeRdLikelihood`, types `RdCandidate`, `RdPickTier`, `RdRowClass` ([App.svelte:23–30](../../../app/src/App.svelte#L23))
-- `./lib/settingsValidation` — `FILE_PICK_VALUES`, `SCALE_PRESETS`, `THEME_VALUES`, `validateSettingsDraft` ([App.svelte:31–36](../../../app/src/App.svelte#L31))
-- `./lib/rdSender` — `applyRetryEventToProgressRows`, `buildRdDisplayRows`, `collectDownloadLinksFromRow`, `formatCompletedAt`, `rdErrorMessage`, `retryPending`, `sendBatch`, `sortCompletedRowsByCompletionTime`, types `RdRetryEvent`, `RdSendBatchEvent`, `RdSendItem` ([App.svelte:37–49](../../../app/src/App.svelte#L37))
+- `./lib/flashAction` — `createFlashController` ([App.svelte:4](../../../app/src/App.svelte#L4))
+- `./lib/scraper` — `applyScrapeProgressForRun`, `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `parseUrlBatch`, `scrapeBatch`, type `ScrapeProgressEvent` ([App.svelte:5–13](../../../app/src/App.svelte#L5))
+- `./lib/errText` — `errText` ([App.svelte:14](../../../app/src/App.svelte#L14))
+- `./lib/magnetUtils` — `dedupeByHandleId`, `isManualGroup`, `pickRdReadyRow`, `processGroupRows` ([App.svelte:15–20](../../../app/src/App.svelte#L15))
+- `./lib/rdPriority` — `classifyRow`, `summarizeRdLikelihood`, types `RdCandidate`, `RdPickTier`, `RdRowClass` ([App.svelte:21–27](../../../app/src/App.svelte#L21))
+- `./lib/settingsValidation` — `DEFAULT_P115_QR_APP`, `validateP115WpPathId`, `validateSettingsDraft` ([App.svelte:28–32](../../../app/src/App.svelte#L28))
+- `./lib/ed2k` — `parseMixedLinks` ([App.svelte:33](../../../app/src/App.svelte#L33))
+- `./lib/qrSvg` — `encodeQrSvgData`, type `QrSvgData` ([App.svelte:34](../../../app/src/App.svelte#L34))
+- `./lib/p115Sender` — `MAX_P115_FRONTEND_BATCH`, `p115ErrorMessage`, `sendP115OfflineBatch`, type `P115BatchProgressEvent` ([App.svelte:35–40](../../../app/src/App.svelte#L35))
+- `./lib/rdSender` — `applyRetryEventToProgressRows`, `buildRdDisplayRows`, `collectDownloadLinksFromRow`, `rdErrorMessage`, `retryPending`, `sendBatch`, `sortCompletedRowsByCompletionTime`, types `RdRetryEvent`, `RdSendBatchEvent`, `RdSendItem` ([App.svelte:41–52](../../../app/src/App.svelte#L41))
 
-**Types (from `./lib/types`)** ([App.svelte:50–70](../../../app/src/App.svelte#L50))
+**Types (from `./lib/types`)** ([App.svelte:53–84](../../../app/src/App.svelte#L53))
 
-`defaultFilterState`, `CookiesStatus`, `CopyBulkResult`, `CopyRdLinksBulkResult`, `FilterState`, `LegacyImportPreview`, `LegacyImportReport`, `GroupPick`, `MagnetRow`, `PathInfo`, `PendingEntry`, `PingResponse`, `RdSendProgress`, `RdUserInfo`, `ScrapedGroup`, `Settings`, `SortColumn`, `SortDirection`, `Theme`.
+`defaultFilterState`, `CookiesStatus`, `CopyBulkResult`, `CopyRdLinksBulkResult`, `Ed2kRow`, `FilterState`, `GroupPick`, `LegacyImportPreview`, `LegacyImportReport`, `MagnetRow`, `P115CircuitBreakCode`, `P115HasCookiesResult`, `P115LoginResult`, `P115OfflineItemResult`, `P115QrApp`, `P115QrPollResult`, `P115QrStartResult`, `P115SessionStatus`, `P115TaskListResult`, `PathInfo`, `PendingEntry`, `PingResponse`, `RdSendProgress`, `RdUserInfo`, `RegisterEd2kResult`, `ScrapedGroup`, `Settings`, `SortColumn`, `SortDirection`, `Theme`.
 
-**Svelte 5 runes used**: `$state`, `$derived`, `$derived.by`. Lifecycle: `onMount`, plus `onDestroy(() => flash.dispose())` ([App.svelte:1145](../../../app/src/App.svelte#L1145)) which clears all pending flash timers; no `$effect`.
+**Svelte 5 runes used**: `$state`, `$derived`, `$derived.by`. Lifecycle: `onMount` ([App.svelte:339–381](../../../app/src/App.svelte#L339)), plus `onDestroy` ([App.svelte:268–277](../../../app/src/App.svelte#L268)) which disposes `flash`, aborts all active `AbortController`s (`p115QrAbort`, `p115SendAbort`, `scrapeAbort`, `rdSendAbort`, `retryAbort`), and clears pending toast timers; no `$effect`.
 
-**Non-reactive module-level bindings**: `TAB_ORDER` (const, [78](../../../app/src/App.svelte#L78)), `scrapeAbort` / `scrapeRunId` ([111–112](../../../app/src/App.svelte#L111)), `rdSendAbort` ([137](../../../app/src/App.svelte#L137)), `retryAbort` ([152](../../../app/src/App.svelte#L152)), `flash` (const `createFlashController()`, [1144](../../../app/src/App.svelte#L1144)). The three `AbortController` holders are plain `let`, not `$state`.
+**Non-reactive module-level bindings**: `nextToastId` / `toastTimers` ([104–105](../../../app/src/App.svelte#L104)), `scrapeAbort` / `scrapeRunId` ([169–170](../../../app/src/App.svelte#L169)), `rdSendAbort` ([190](../../../app/src/App.svelte#L190)), `retryAbort` ([195](../../../app/src/App.svelte#L195)), `p115QrAbort` ([232](../../../app/src/App.svelte#L232)), `p115SendAbort` ([242](../../../app/src/App.svelte#L242)), `manualGroupSeq` ([437](../../../app/src/App.svelte#L437)), `flash` (const `createFlashController()`, [267](../../../app/src/App.svelte#L267)).
 
 ### 1.2 Tauri command surface — every `invoke()` call
 
-36 call sites, 28 distinct commands:
+50 call sites, 38 distinct direct commands (plus 4 indirect commands in `lib/*`, totaling all 42 registered commands; all `invoke()` calls remain centralized in `App.svelte` and `lib/*` — `components/*.svelte` are purely callback-driven):
 
 | Rust command | Caller (App.svelte) | Line |
 |---|---|---|
-| `get_paths` | `onMount` | [235](../../../app/src/App.svelte#L235) |
-| `read_settings` | `loadAndApplySettings` (used by `onMount`, `saveSettings`, `applyLegacyImportConfirmed`) | [217](../../../app/src/App.svelte#L217) |
-| `rd_has_token` | `onMount` | [252](../../../app/src/App.svelte#L252) |
-| `pending_list` | `reloadPendingSilently` (used by `onMount`, `runSendBatch` finally, `retryAllPending` finally, `applyLegacyImportConfirmed`), `refreshPending` | [227](../../../app/src/App.svelte#L227), [1220](../../../app/src/App.svelte#L1220) |
-| `get_legacy_default_dir` | `onMount` | [262](../../../app/src/App.svelte#L262) |
-| `write_settings` | `toggleTheme`, `saveSettings` | [293](../../../app/src/App.svelte#L293), [1577](../../../app/src/App.svelte#L1577) |
-| `sidecar_ping` | `pingSidecar` | [317](../../../app/src/App.svelte#L317) |
-| `forget_magnets` | `startScrape` (stale web handles), `clearResults` | [377](../../../app/src/App.svelte#L377), [743](../../../app/src/App.svelte#L743) |
-| `register_magnets` | `registerPastedMagnets` | [453](../../../app/src/App.svelte#L453) |
-| `copy_magnet` | `copyOne` | [545](../../../app/src/App.svelte#L545) |
-| `copy_magnets_bulk` | `copySelected` | [560](../../../app/src/App.svelte#L560) |
-| `rd_test_token` | `rdTestToken` | [901](../../../app/src/App.svelte#L901) |
-| `rd_save_token` | `rdSaveToken` | [920](../../../app/src/App.svelte#L920) |
-| `rd_check_user` | `rdSaveToken`, `rdRefreshUser` | [928](../../../app/src/App.svelte#L928), [960](../../../app/src/App.svelte#L960) |
-| `rd_clear_token` | `rdClearToken` | [941](../../../app/src/App.svelte#L941) |
-| `copy_rd_links_bulk` | `copyRdDownloads`, `copyRdRow`, `copyRdSingleLink`, `retryAllPending` | [1161](../../../app/src/App.svelte#L1161), [1180](../../../app/src/App.svelte#L1180), [1198](../../../app/src/App.svelte#L1198), [1300](../../../app/src/App.svelte#L1300) |
-| `preview_legacy_import` | `previewLegacyImport` | [1343](../../../app/src/App.svelte#L1343) |
-| `migrate_cookies_now` | `refreshCookiesStatus` | [1364](../../../app/src/App.svelte#L1364) |
-| `get_cookies_status` | `refreshCookiesStatus` (fallback), `clearCookies` (`cookies_cleared_sidecar_stale` path) | [1372](../../../app/src/App.svelte#L1372), [1434](../../../app/src/App.svelte#L1434) |
-| `clear_cookies` | `clearCookies` | [1413](../../../app/src/App.svelte#L1413) |
-| `save_cookies` | `saveCookies` | [1462](../../../app/src/App.svelte#L1462) |
-| `open_data_dir` | `openDataDir` | [1489](../../../app/src/App.svelte#L1489) |
-| `open_logs_dir` | `openLogsDir` | [1498](../../../app/src/App.svelte#L1498) |
-| `create_cookies_template` | `createCookiesTemplate` | [1512](../../../app/src/App.svelte#L1512) |
-| `update_sidecar_settings` | `saveSettings` | [1581](../../../app/src/App.svelte#L1581) |
-| `apply_legacy_import` | `applyLegacyImportConfirmed` | [1619](../../../app/src/App.svelte#L1619) |
-| `pending_remove` | `removePending` | [1653](../../../app/src/App.svelte#L1653) |
-| `pending_clear` | `clearAllPending` | [1668](../../../app/src/App.svelte#L1668) |
+| `read_settings` | `loadAndApplySettings` | [307](../../../app/src/App.svelte#L307) |
+| `pending_list` | `reloadPendingSilently`, `refreshPending` | [327](../../../app/src/App.svelte#L327), [1176](../../../app/src/App.svelte#L1176) |
+| `get_paths` | `onMount` | [341](../../../app/src/App.svelte#L341) |
+| `rd_has_token` | `onMount` | [357](../../../app/src/App.svelte#L357) |
+| `p115_has_cookies` | `onMount` | [365](../../../app/src/App.svelte#L365) |
+| `get_legacy_default_dir` | `onMount` | [372](../../../app/src/App.svelte#L372) |
+| `write_settings` | `toggleTheme`, `saveSettings`, `saveP115DefaultWpPathId` | [402](../../../app/src/App.svelte#L402), [1431](../../../app/src/App.svelte#L1431), [1740](../../../app/src/App.svelte#L1740) |
+| `sidecar_ping` | `pingSidecar` | [426](../../../app/src/App.svelte#L426) |
+| `register_magnets` | `registerMagnetsIntoGroups` | [444](../../../app/src/App.svelte#L444) |
+| `p115_register_ed2k` | `registerEd2kLinks` | [508](../../../app/src/App.svelte#L508) |
+| `forget_magnets` | `startScrape`, `clearResults` | [631](../../../app/src/App.svelte#L631), [700](../../../app/src/App.svelte#L700) |
+| `copy_magnet` | `copyOne` | [714](../../../app/src/App.svelte#L714) |
+| `copy_magnets_bulk` | `copySelected` | [729](../../../app/src/App.svelte#L729) |
+| `rd_test_token` | `rdTestToken` | [965](../../../app/src/App.svelte#L965) |
+| `rd_save_token` | `rdSaveToken` | [981](../../../app/src/App.svelte#L981) |
+| `rd_check_user` | `rdSaveToken`, `rdRefreshUser` | [988](../../../app/src/App.svelte#L988), [1017](../../../app/src/App.svelte#L1017) |
+| `rd_clear_token` | `rdClearToken` | [999](../../../app/src/App.svelte#L999) |
+| `copy_rd_links_bulk` | `copyRdDownloads`, `copyRdRow`, `copyRdSingleLink`, `retryAllPending` | [1140](../../../app/src/App.svelte#L1140), [1152](../../../app/src/App.svelte#L1152), [1163](../../../app/src/App.svelte#L1163), [1248](../../../app/src/App.svelte#L1248) |
+| `pending_remove` | `removePending` | [1273](../../../app/src/App.svelte#L1273) |
+| `pending_clear` | `clearAllPending` | [1283](../../../app/src/App.svelte#L1283) |
+| `migrate_cookies_now` | `refreshCookiesStatus` | [1296](../../../app/src/App.svelte#L1296) |
+| `get_cookies_status` | `refreshCookiesStatus` (fallback), `clearCookies` | [1301](../../../app/src/App.svelte#L1301), [1337](../../../app/src/App.svelte#L1337) |
+| `clear_cookies` | `clearCookies` | [1321](../../../app/src/App.svelte#L1321) |
+| `save_cookies` | `saveCookies` | [1363](../../../app/src/App.svelte#L1363) |
+| `open_data_dir` | `openDataDir` | [1387](../../../app/src/App.svelte#L1387) |
+| `open_logs_dir` | `openLogsDir` | [1395](../../../app/src/App.svelte#L1395) |
+| `create_cookies_template` | `createCookiesTemplate` | [1405](../../../app/src/App.svelte#L1405) |
+| `update_sidecar_settings` | `saveSettings`, `saveP115DefaultWpPathId` | [1433](../../../app/src/App.svelte#L1433), [1742](../../../app/src/App.svelte#L1742) |
+| `preview_legacy_import` | `previewLegacyImport` | [1467](../../../app/src/App.svelte#L1467) |
+| `apply_legacy_import` | `applyLegacyImportConfirmed` | [1484](../../../app/src/App.svelte#L1484) |
+| `p115_qr_start` | `startP115QrLogin` | [1542](../../../app/src/App.svelte#L1542) |
+| `p115_qr_poll` | `startP115QrLogin` (polling loop) | [1555](../../../app/src/App.svelte#L1555) |
+| `p115_qr_complete` | `startP115QrLogin` (on `confirmed`) | [1572](../../../app/src/App.svelte#L1572) |
+| `p115_check_session` | `p115CheckSession`, `saveP115Cookies` | [1616](../../../app/src/App.svelte#L1616), [1659](../../../app/src/App.svelte#L1659) |
+| `p115_save_cookies` | `saveP115Cookies` | [1653](../../../app/src/App.svelte#L1653) |
+| `p115_clear_cookies` | `p115Logout` | [1704](../../../app/src/App.svelte#L1704) |
+| `p115_forget_ed2k` | `removeP115Row`, `clearP115Queue` | [1772](../../../app/src/App.svelte#L1772), [1881](../../../app/src/App.svelte#L1881) |
+| `p115_task_list` | `loadP115Tasks` | [1901](../../../app/src/App.svelte#L1901) |
 
-Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`fetch_javdb`, [scraper.ts:197](../../../app/src/lib/scraper.ts#L197)), `sendBatch` (`rd_send_magnet`, [rdSender.ts:138](../../../app/src/lib/rdSender.ts#L138)) and `retryPending` (`rd_check_pending`, [rdSender.ts:144](../../../app/src/lib/rdSender.ts#L144)) each issue their own per-item invokes. They are documented in `frontend-lib.md`; from App.svelte's perspective they are a single async call with a progress callback. Together the 28 direct + 3 indirect commands are exactly the 31 registered in `generate_handler!` ([lib.rs:432–464](../../../app/src-tauri/src/lib.rs#L432)).
+Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`fetch_javdb`, [scraper.ts:197](../../../app/src/lib/scraper.ts#L197)), `sendBatch` (`rd_send_magnet`, [rdSender.ts:138](../../../app/src/lib/rdSender.ts#L138)), `retryPending` (`rd_check_pending`, [rdSender.ts:144](../../../app/src/lib/rdSender.ts#L144)), and `sendP115OfflineBatch` (`p115_add_offline`, [p115Sender.ts:69](../../../app/src/lib/p115Sender.ts#L69)) each issue their own per-item/per-chunk invokes. Together the 38 direct + 4 indirect commands are exactly the 42 registered in `generate_handler!` ([lib.rs:457–500](../../../app/src-tauri/src/lib.rs#L457)).
 
 ### 1.3 Event subscription surface
 
@@ -88,42 +108,45 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 
 | Derived | Depends on | Line |
 |---|---|---|
-| `settingsWriteBusy` | `isThemeSaving`, `settingsSaving`, `legacyBusy` — every `settings.json` writer excludes the others (`write_settings` is a whole-file overwrite) | [194](../../../app/src/App.svelte#L194) |
-| `groupProcessedRowsMap` (`$derived.by`) | `groups`, `filter`, `sortColumn`, `sortDirection` — memoised `processGroupRows` per group url | [574](../../../app/src/App.svelte#L574) |
-| `webGroups` | `groups` (non-manual) | [772](../../../app/src/App.svelte#L772) |
-| `manualGroups` | `groups` (manual) | [773](../../../app/src/App.svelte#L773) |
-| `okCount` | `webGroups[].status` | [774](../../../app/src/App.svelte#L774) |
-| `errCount` | `webGroups[].status` | [775](../../../app/src/App.svelte#L775) |
-| `totalRawMagnets` | `webGroups[].result.magnet_count` | [776](../../../app/src/App.svelte#L776) |
-| `webVisibleRows` | `webGroups`, `processedRows` | [783](../../../app/src/App.svelte#L783) |
-| `manualVisibleRows` | `manualGroups`, `processedRows` | [784](../../../app/src/App.svelte#L784) |
-| `allVisibleRows` | `webVisibleRows`, `manualVisibleRows` | [787](../../../app/src/App.svelte#L787) |
-| `webVisibleMagnets` (`$derived.by`) | `webVisibleRows` (deduped count via `Set`) | [791](../../../app/src/App.svelte#L791) |
-| `allSelectableRows` | `groups[].result.magnets`（不看 `filter`） | [796](../../../app/src/App.svelte#L796) |
-| `uniqueSelectableRows` | `allSelectableRows` via `dedupeByHandleId` | [799](../../../app/src/App.svelte#L799) |
-| `webHandleIds` | `webGroups[].result.magnets` (`Set<string>`) | [800](../../../app/src/App.svelte#L800) |
-| `manualHandleIds` | `manualGroups[].result.magnets` (`Set<string>`) | [803](../../../app/src/App.svelte#L803) |
-| `selectableMagnets` | `uniqueSelectableRows.length` | [806](../../../app/src/App.svelte#L806) |
-| `selectedMagnets` (`$derived.by`) | `uniqueSelectableRows`, `selectedHandles` | [807](../../../app/src/App.svelte#L807) |
-| `sendButtonLabel` (`$derived.by`) | `manualVisibleRows`, `selectedMagnets`, `webHandleIds`, `manualHandleIds`, `selectedHandles` (via `countSelectedIds`) | [814](../../../app/src/App.svelte#L814) |
-| `rdCandidates` (`$derived.by`) | `groups`, `filter`, `sortColumn`, `sortDirection`（全部經 `rdConsideredRows` → `processedRows`） | [828](../../../app/src/App.svelte#L828) |
-| `rdPickByGroup` | `rdCandidates` | [841](../../../app/src/App.svelte#L841) |
-| `rdPickedHandles` | `rdCandidates` | [846](../../../app/src/App.svelte#L846) |
-| `rowClassByHandle` (`$derived.by`) | `groups[].result.magnets`（不看 `filter`） | [859](../../../app/src/App.svelte#L859) |
-| `rdSendTriage` (`$derived.by`) | `groups`, `selectedHandles`（經 `buildSelectedSendItems`）, `rowClassByHandle` — 送出前確認面板與 `confirmSend` 的唯一資料來源 | [874](../../../app/src/App.svelte#L874) |
-| `settingsErrors` | `settingsDraft` | [1533](../../../app/src/App.svelte#L1533) |
-| `settingsValid` | `settingsErrors` | [1536](../../../app/src/App.svelte#L1536) |
-| `rdProgressStats` (`$derived.by`) | `rdSendProgress` (single-pass `{ completed, pending, error, downloadLinks }`) | [1677](../../../app/src/App.svelte#L1677) |
-| `rdCompletedCount` | `rdProgressStats.completed` | [1696](../../../app/src/App.svelte#L1696) |
-| `rdPendingCount` | `rdProgressStats.pending` | [1697](../../../app/src/App.svelte#L1697) |
-| `rdErrorCount` | `rdProgressStats.error` | [1698](../../../app/src/App.svelte#L1698) |
-| `rdDownloadLinkCount` | `rdProgressStats.downloadLinks` | [1699](../../../app/src/App.svelte#L1699) |
-| `rdDisplayRows` | `rdSendProgress` via `buildRdDisplayRows` (display-only order; `rdSendProgress` itself is never reordered) | [1703](../../../app/src/App.svelte#L1703) |
+| `settingsWriteBusy` | `isThemeSaving`, `settingsSaving`, `legacyBusy` — every `settings.json` writer excludes the others (`write_settings` is a whole-file overwrite) | [252](../../../app/src/App.svelte#L252) |
+| `settingsErrors` | `settingsDraft` | [253](../../../app/src/App.svelte#L253) |
+| `settingsValid` | `settingsErrors` | [256](../../../app/src/App.svelte#L256) |
+| `p115WpPathIdError` | `p115WpPathIdInput` | [257](../../../app/src/App.svelte#L257) |
+| `ed2kSelectedCount` (`$derived.by`) | `ed2kRows`, `selectedEd2kHandles` | [259](../../../app/src/App.svelte#L259) |
+| `groupProcessedRowsMap` (`$derived.by`) | `groups`, `filter`, `sortColumn`, `sortDirection` — memoised `processGroupRows` per group url | [743](../../../app/src/App.svelte#L743) |
+| `webGroups` | `groups` (non-manual) | [859](../../../app/src/App.svelte#L859) |
+| `manualGroups` | `groups` (manual) | [860](../../../app/src/App.svelte#L860) |
+| `okCount` | `webGroups[].status` | [861](../../../app/src/App.svelte#L861) |
+| `errCount` | `webGroups[].status` | [862](../../../app/src/App.svelte#L862) |
+| `totalRawMagnets` | `webGroups[].result.magnet_count` | [863](../../../app/src/App.svelte#L863) |
+| `webVisibleRows` | `webGroups`, `processedRows` | [866](../../../app/src/App.svelte#L866) |
+| `manualVisibleRows` | `manualGroups`, `processedRows` | [867](../../../app/src/App.svelte#L867) |
+| `allVisibleRows` | `webVisibleRows`, `manualVisibleRows` | [868](../../../app/src/App.svelte#L868) |
+| `webVisibleMagnets` (`$derived.by`) | `webVisibleRows` (deduped count via `Set`) | [869](../../../app/src/App.svelte#L869) |
+| `allSelectableRows` | `groups[].result.magnets`（不看 `filter`） | [874](../../../app/src/App.svelte#L874) |
+| `uniqueSelectableRows` | `allSelectableRows` via `dedupeByHandleId` | [875](../../../app/src/App.svelte#L875) |
+| `webHandleIds` | `webGroups[].result.magnets` (`Set<string>`) | [876](../../../app/src/App.svelte#L876) |
+| `manualHandleIds` | `manualGroups[].result.magnets` (`Set<string>`) | [879](../../../app/src/App.svelte#L879) |
+| `selectableMagnets` | `uniqueSelectableRows.length` | [882](../../../app/src/App.svelte#L882) |
+| `selectedMagnets` (`$derived.by`) | `uniqueSelectableRows`, `selectedHandles` | [883](../../../app/src/App.svelte#L883) |
+| `sendButtonLabel` (`$derived.by`) | `manualVisibleRows`, `selectedMagnets`, `webHandleIds`, `manualHandleIds`, `selectedHandles` (via `countSelectedIds`) | [891](../../../app/src/App.svelte#L891) |
+| `rdCandidates` (`$derived.by`) | `groups`, `filter`, `sortColumn`, `sortDirection`（全部經 `rdConsideredRows` → `processedRows`） | [902](../../../app/src/App.svelte#L902) |
+| `rdPickByGroup` | `rdCandidates` | [910](../../../app/src/App.svelte#L910) |
+| `rdPickedHandles` | `rdCandidates` | [911](../../../app/src/App.svelte#L911) |
+| `rowClassByHandle` (`$derived.by`) | `groups[].result.magnets`（不看 `filter`） | [918](../../../app/src/App.svelte#L918) |
+| `rdSendTriage` (`$derived.by`) | `groups`, `selectedHandles`（經 `buildSelectedSendItems`）, `rowClassByHandle` — 送出前確認面板與 `confirmSend` 的唯一資料來源 | [947](../../../app/src/App.svelte#L947) |
+| `rdProgressStats` (`$derived.by`) | `rdSendProgress` (single-pass `{ completed, pending, error, downloadLinks }`) | [1922](../../../app/src/App.svelte#L1922) |
+| `rdCompletedCount` | `rdProgressStats.completed` | [1941](../../../app/src/App.svelte#L1941) |
+| `rdPendingCount` | `rdProgressStats.pending` | [1942](../../../app/src/App.svelte#L1942) |
+| `rdErrorCount` | `rdProgressStats.error` | [1943](../../../app/src/App.svelte#L1943) |
+| `rdDownloadLinkCount` | `rdProgressStats.downloadLinks` | [1944](../../../app/src/App.svelte#L1944) |
+| `rdDisplayRows` | `rdSendProgress` via `buildRdDisplayRows` (display-only order; `rdSendProgress` itself is never reordered) | [1945](../../../app/src/App.svelte#L1945) |
+| `workspaceBadge` / `rdBadgeText` / `headerTitle` | `selectableMagnets`/`selectedMagnets`, `rdSendDone`/`pendingEntries`, `activeNav` | [1947–1961](../../../app/src/App.svelte#L1947) |
 
 ### 1.5 Lifecycle
 
-- `onMount` ([App.svelte:233–273](../../../app/src/App.svelte#L233)) — boot-time IPC to populate paths, settings, RD token presence, pending list, legacy default dir, cookies status. Best-effort: every step is wrapped in its own `try/catch` (or a helper that swallows) so a partial failure still allows the rest of the UI to render.
-- `onDestroy(() => flash.dispose())` clears all pending flash timers on unmount. No `$effect`. Cancellation tokens (`scrapeAbort`, `rdSendAbort`, `retryAbort`) are not torn down on unmount — fine for a top-level component but worth noting.
+- `onMount` ([App.svelte:339–381](../../../app/src/App.svelte#L339)) — boot-time IPC to populate paths, settings, RD token presence, pending list, 115 cookie presence (`p115_has_cookies`), legacy default dir, cookies status. Best-effort: every step is wrapped in its own `try/catch` (or a helper that swallows) so a partial failure still allows the rest of the UI to render.
+- `onDestroy` ([App.svelte:268–277](../../../app/src/App.svelte#L268)) disposes `flash`, aborts `p115QrAbort`, `p115SendAbort`, `scrapeAbort`, `rdSendAbort`, and `retryAbort`, and clears `toastTimers`. No `$effect`.
 
 ---
 
@@ -1238,90 +1261,41 @@ button.onclick [1977]
 
 ## 5. Markup-side notes
 
-### 5.1 Top-level structure
+### 5.1 Top-level structure (Plan A modular shell)
 
-`<main class="container">` opens with the title and a four-button tab bar (`<nav class="tabs">`
-[1710–1751](../../../app/src/App.svelte#L1710): 1. 擷取 Magnet / 2. 挑選 Magnet / 3. RD 下載連結 /
-4. 設定, each with a live count badge), then the global `statusMessage` line, then a sequence of
-`<section>` blocks. There is **no router**, **no modal overlay**, **no nested component**. Most
-sections stay mounted and are hidden with `hidden={activeTab !== "<tab>"}`; only the two RD
-result tables are `{#if}`-gated on `activeTab === "rd"`.
+> Note: Sections §2–§4 above retain historical pre-Plan-A line references for legacy RD/Scrape/Cookies helpers; all live markup and styling were extracted in Plan A into `app/src/app.css` and `app/src/components/*.svelte` (rendered inside `<div class="app-shell">` at [`App.svelte:1964–2229`](../../../app/src/App.svelte#L1964)).
 
-| Section | Lines | Tab / gate | Notes |
-|---|---|---|---|
-| `<h1>` + subtitle | [1707–1708](../../../app/src/App.svelte#L1707) | always | header |
-| Tab bar | [1710–1751](../../../app/src/App.svelte#L1710) | always | `onTabKeydown` on each button |
-| Global status | [1753–1755](../../../app/src/App.svelte#L1753) | `{#if statusMessage}` | |
-| Real-Debrid Token | [1757–1839](../../../app/src/App.svelte#L1757) | settings | token input, test/save; 查詢帳號 / 清除 Token only when `rdHasToken`; `rdUser` line, `rdMessage` |
-| 儲存位置 (Storage paths) | [1841–1849](../../../app/src/App.svelte#L1841) | settings | shows `dataDir`, `logDir` |
-| 主題 (Theme) | [1851–1856](../../../app/src/App.svelte#L1851) | settings | `toggleTheme` button |
-| Sidecar | [1858–1871](../../../app/src/App.svelte#L1858) | settings | `pingSidecar` button + `pingMessage` |
-| Real-Debrid (send panel) | [1873–1939](../../../app/src/App.svelte#L1873) | rd | 回到挑選 / send button (`sendButtonLabel`), no-token hint, 送出前確認 panel, `rdMessage` |
-| 匯入舊版資料 (Legacy import) | [1941–2062](../../../app/src/App.svelte#L1941) | settings; `{#if legacyShown}` [1950](../../../app/src/App.svelte#L1950) | preview / apply / report inside; preview-vs-report shown by `{#if legacyPreview}` and `{#if legacyReport}` |
-| 應用程式設定 (Settings editor) | [2064–2177](../../../app/src/App.svelte#L2064) | settings; `{#if settingsShown && settingsDraft}` [2076](../../../app/src/App.svelte#L2076) | two `<fieldset>`s (RD behaviour + UI). Bound via `bind:value={settingsDraft.rd.*/ui.*}`; the min-size `<input id="set-min-size" type="number" min="0" max="1000000" step="1">` ([2099](../../../app/src/App.svelte#L2099)) mirrors `MAX_MIN_SIZE_MB` / `validateMinSizeMb` |
-| JavDB Cookies | [2179–2331](../../../app/src/App.svelte#L2179) | settings; `{#if cookiesShown}` [2188](../../../app/src/App.svelte#L2188) | status by `storage` (keyring / file / none), refresh / open dirs / paste / two-click clear / create template |
-| 批次擷取 (Scrape) | [2333–2410](../../../app/src/App.svelte#L2333) | search | URL textarea + action row + status bar + per-URL outcome list (`{#if webGroups.length > 0}` [2377](../../../app/src/App.svelte#L2377)) + empty state |
-| 直接貼磁力 (Paste magnet) | [2412–2450](../../../app/src/App.svelte#L2412) | search | magnet textarea + register button + `registerStatus` |
-| 每個番號選取 Magnet (Select) | [2452–2705](../../../app/src/App.svelte#L2452) | select; `{#if groups.length > 0}` [2457](../../../app/src/App.svelte#L2457) | selection summary + filter row + **groups list rendering lives here** (checkbox table) |
-| 送至 Real-Debrid 進度 (Send progress) | [2707–2838](../../../app/src/App.svelte#L2707) | `{#if activeTab === "rd" && rdSendProgress.length > 0}` | status bar, cancel (only while sending), bulk copy; per-row table over `rdDisplayRows` |
-| 待處理（Real-Debrid） (Pending) | [2840–2908](../../../app/src/App.svelte#L2840) | `{#if activeTab === "rd" && pendingEntries.length > 0}` | retry-all / cancel / refresh-local / clear-all + per-row table |
+`<div class="app-shell">` renders:
+- `<Sidebar>` (4 primary nav views: `workspace`, `p115`, `rd`, `settings`, auto-collapsing to 56px Icon Rail below `860px`)
+- `.workspace-column` (`header.workspace-header` with `+ 快速貼上` + `<main class="workspace-scroll">` containing `JavdbWorkspace`, `RdTasksView`, `P115View`, and `SettingsView`, hidden via `hidden={activeNav !== ...}`)
+- `<StatusBar>`, `<QuickPasteModal>`, and `<ToastHost>`
 
-**RD hit-likelihood markup (2026-08-01).**
-
-| Block | Line | Rendered when | Notes |
-|---|---|---|---|
-| 送出前確認 panel | [1906–1930](../../../app/src/App.svelte#L1906) | `{#if sendPlanOpen}` | 高機率／低機率／未判定 counts + 全部送出 / 只送高機率 / 取消送出. Only appears when the batch actually contains low-likelihood rows, so a clean batch never grows an extra click. |
-| 只勾選 RD 優先候選 button | [2472](../../../app/src/App.svelte#L2472) | `{#if groups.length > 0}` | Sits in the selection-summary action row next to 只勾選目前顯示. |
-| `rd_ready` `<option>` | [2536](../../../app/src/App.svelte#L2536) | always (within the select tab) | 每組只留 select, placed directly after 全部. |
-| Per-row RD badge | [2635–2636](../../../app/src/App.svelte#L2635), [2665–2668](../../../app/src/App.svelte#L2665) | `{#if rdMark}` | `{@const rdCls = rowClassByHandle.get(m.handle_id) ?? classifyRow(m)}` → `rdBadge(rdCls)`. The map, not a direct `classifyRow(m)`: a manual row and its web twin are one BTIH and the web row is the one carrying metadata. `data-rd={rdCls}` drives the badge colour from CSS. |
-| Per-row ★ 首選 | [2669–2675](../../../app/src/App.svelte#L2669) | `{#if rdPick && rdPick.row.handle_id === m.handle_id}` | `{@const rdPick = isManualGroup(g) ? undefined : rdPickByGroup.get(g.url)}` [2552](../../../app/src/App.svelte#L2552) — per-GROUP lookup so the same BTIH in a web and a manual group cannot cross-star, and manual groups get no ★ at all (`processGroupRows` never narrows them). `title` from `rdPickTitle(tier)`. |
-| ＝網頁同筆 badge | [2659–2664](../../../app/src/App.svelte#L2659) | manual row whose handle is in `webHandleIds` | Tells the user the checkbox state is shared and RD gets it once. |
-
-### 5.2 Event binding hotspots
-
-- **Tab bar**: [1715–1746](../../../app/src/App.svelte#L1715).
-- **Settings form binds** (drives derived `settingsErrors`/`settingsValid`): [2086, 2105, 2120, 2134, 2147](../../../app/src/App.svelte#L2086).
-- **Filter row** (drives `processedRows`): [2501, 2506, 2515–2516, 2525–2526, 2532–2533, 2542](../../../app/src/App.svelte#L2501).
-- **Selection summary row**: [2466–2488](../../../app/src/App.svelte#L2466).
-- **Group table sort header buttons**: [2606–2621](../../../app/src/App.svelte#L2606).
-- **Per-row checkbox**: [2644–2653](../../../app/src/App.svelte#L2644).
-- **Per-row magnet copy** (both row dblclick and per-row button): [2640, 2683](../../../app/src/App.svelte#L2640).
-- **Scrape action row**: [2346–2362](../../../app/src/App.svelte#L2346).
-- **Send-to-RD action row**: [1883–1897](../../../app/src/App.svelte#L1883); progress actions [2719, 2725](../../../app/src/App.svelte#L2719).
-- **Cookies action row**: [2253–2288](../../../app/src/App.svelte#L2253).
-- **Pending action row**: [2855–2871](../../../app/src/App.svelte#L2855).
-- **Per-pending row remove**: [2901](../../../app/src/App.svelte#L2901).
-
-### 5.3 `{#each}` lists
-
-- `legacyPreview.warnings` [2015](../../../app/src/App.svelte#L2015)
-- `legacyReport.sources` [2042](../../../app/src/App.svelte#L2042)
-- `legacyReport.warnings` [2052](../../../app/src/App.svelte#L2052)
-- `FILE_PICK_VALUES` / `THEME_VALUES` / `SCALE_PRESETS` `<option>` lists [2087, 2135, 2148](../../../app/src/App.svelte#L2087)
-- `webGroups` keyed by `g.url` (scrape outcome list) [2382](../../../app/src/App.svelte#L2382)
-- `groups` keyed by `g.url` [2546](../../../app/src/App.svelte#L2546)
-- `rows` keyed by `m.handle_id` [2630](../../../app/src/App.svelte#L2630)
-- `rdDisplayRows` keyed by `row.handle_id` [2748](../../../app/src/App.svelte#L2748)
-- `row.links` (per `completed` row) [2792](../../../app/src/App.svelte#L2792)
-- `pendingEntries` keyed by `p.torrent_id` [2892](../../../app/src/App.svelte#L2892)
-
-### 5.4 Style
-
-The `<style>` block ([2911–3462](../../../app/src/App.svelte#L2911)) is component-scoped (Svelte default). It uses CSS custom properties (`--color-*`, `--border`, `--ui-scale`) that `applyTheme` / `applyScale` and `index.css` are responsible for defining. No `@keyframes` and no nested selectors; there is one short button `transition` (press / `flash-ok` feedback) and one `@media (max-width: 760px)` block ([3446](../../../app/src/App.svelte#L3446)) that stacks the tab bar and the selection / send / plan panels on narrow windows.
+All global design tokens, buttons, `.table-wrap`, `.data-table`, `.bulk-bar`, `.modal`, and `.app-shell` rules live in [`app/src/app.css`](../../../app/src/app.css); per-view layout rules live in each component's scoped `<style>` block (`App.svelte` has no `<style>` block).
 
 ---
 
-## 6. Refactor hotspots
+## 6. Plan A Layout Invariants & 115 / Quick-Paste Edge-Case Contracts
 
-Brief and factual; final judgement is the user's. Status as of HEAD `7a66e1e` working tree.
+### 6.1 Layout & Viewport Invariants (`app/src/app.css` + `app/src/components/*.svelte`)
 
-1. **`retryAllPending` ([1231–1320](../../../app/src/App.svelte#L1231)) is ~90 lines**, mixing iteration/accumulators, per-event reconciliation, post-loop pending-list refresh, and a multi-fragment summary builder that also performs a follow-up clipboard write. The former duplicated reconciliation loops are gone — both the completed and missing branches now call `applyRetryEventToProgressRows` (lib/rdSender.ts). Remaining easy split: summary-string builder vs. thin orchestrator.
+- **Table containment & horizontal-overflow prevention**:
+  - Every `<table class="data-table">` (`JavdbWorkspace.svelte:358`, `RdTasksView.svelte:132, 292`, `P115View.svelte:204, 373`) is wrapped in `<div class="table-wrap">` (`width: 100%; max-width: 100%; overflow-x: auto; border: 1px solid var(--color-border); border-radius: 8px;` in `app.css:370-377`).
+  - `table.data-table` uses `table-layout: fixed` (`app.css:379-385`) with explicit `<colgroup>` column widths and `td.wrap-cell` (`overflow-wrap: anywhere; word-break: break-all;` at `app.css:395-399`) so long CJK/emoji filenames and redacted URIs wrap cleanly without clipping right-hand `"狀態"` / `"動作"` columns at `1080×760`.
+- **Per-component layout rules**:
+  - `P115View.svelte`: cloud progress flex container sits inside an inner `<div class="progress-cell">` inside `<td>` (`P115View.svelte:399`) rather than setting `display: flex` on `<td>`; `.wp-group { min-width: 0; max-width: 100%; }` and `.wp-input { flex: 1 1 180px; min-width: 0; max-width: 100%; }` (`:437-446`); cloud tasks `{#each}` uses composite unique key `` `${task.info_hash}:${task.file_id}:${idx}` `` (`:390`) so empty or duplicate `info_hash` values never trigger Svelte 5 `each_key_duplicate`.
+  - `RdTasksView.svelte`: `.link-row` sets `min-width: 0` (`:445`) and `.link-row input` sets `min-width: 0; width: 100%;` (`:448-451`) so browser default input width cannot push the RD progress table past `.table-wrap`.
+  - `SettingsView.svelte`: `.settings-layout` uses `grid-template-columns: 168px minmax(0, 1fr)` (`:799`, collapsing to `minmax(0, 1fr)` at `@media (max-width: 820px)` `:888-891`), `.settings-content` sets `min-width: 0` (`:804-806`), and `.path-list` uses `5.5rem minmax(0, 1fr)` (`:871-876`).
+  - `StatusBar.svelte`: `.statusbar` uses `min-height: 30px; height: auto; flex-wrap: wrap; padding: 0.2rem 0.75rem;` (`:83-97`) so status items never clip vertically at `ui.scale >= 1.5`.
+  - `app/src/app.css`: `body` uses `font-size: 0.875rem` (`:80-82`, scaling proportionally with `--ui-scale` / root `fontSize`), `.card` sets `min-width: 0` (`:268`), `.workspace-scroll` sets `min-width: 0; overflow-x: hidden; overflow-y: auto;` (`:521-528`), and `.workspace-scroll > div` sets `min-width: 0` (`:530-532`).
 
-2. **Status-message state is fragmented across 9+ variables** with similar shapes: `statusMessage` (plain string), `pingMessage` (plain string), `rdMessage` (plain string), `registerStatus` ({kind,text}), `pendingMessage` ({kind,text}), `cookiesError`+`cookiesMessage`, `settingsMessage`+`settingsMessageKind`, `legacyError`. Several pieces of code write to one or another based on which section they belong to; consolidating around a single `{kind, text, scope}` discriminated union (or one-per-section helper) would also let the markup use a single inline-msg component.
+### 6.2 115 & Quick-Paste State Contracts (`App.svelte`)
 
-3. **`registerPastedMagnets` ([436–541](../../../app/src/App.svelte#L436)) is ~106 lines** packing four steps inline: parse + heuristic error detection, sidecar invoke, manual-group dedupe with re-selection, and synthetic group construction with bespoke `name`/`code` logic. Notice `buildSelectedSendItems` ([998–1019](../../../app/src/App.svelte#L998)) already uses `isManualGroup(g)` cleanly, so the `manual://` sentinel check is now centralized.
-
-Adjacent smaller observations (not in the top 3, but worth listing):
-
-- Resolved since the original pass: boot / save / legacy-import now share `loadAndApplySettings` and `reloadPendingSilently`; the draft clone is a single `freshSettingsDraft`; scrape progress no longer does per-index slot replacement on `groups` (`applyScrapeProgressForRun` returns a new array); `manualGroups`, `manualHandleIds`, `uniqueSelectableRows`, and `rdProgressStats` now replace repeated inline loops.
-- `cancelScrape` / `cancelRdSend` / `cancelRetry` are no longer identical: `cancelScrape` also bumps `scrapeRunId` and resets state immediately, `cancelRdSend` sets `isCancelingSend`. Only `cancelRetry` is a bare `abort()` wrapper.
+- **Monotonic manual group keys (`manualGroupSeq`, `App.svelte:437, 476`)**: `registerMagnetsIntoGroups` generates `` `manual://${Date.now()}-${++manualGroupSeq}` `` so rapid same-millisecond pastes never collide on `g.url`.
+- **`handleQuickPasteSubmit` all-invalid guard (`App.svelte:531-596`)**: splits mixed JavDB URLs, `magnet:`, and `ed2k://` links; when `urls.length === 0 && magRes.added === 0 && magRes.skippedExisting === 0 && ed2kRes.added === 0 && ed2kRes.skippedExisting === 0 && invalidTotal > 0`, sets `quickPasteError` and returns `false` (keeps modal open) instead of showing an `ok` toast.
+- **`startP115QrLogin` abort state sync (`App.svelte:1572-1576`)**: once `await invoke("p115_qr_complete", ...)` succeeds, ALWAYS updates `p115HasCookies = login.logged_in`, `p115UidMasked = login.uid_masked`, and `p115CircuitBreak = null` even if `controller.signal.aborted` (skipping only QR UI message/flash updates when aborted), keeping frontend state synchronized with the Rust keyring + sidecar write.
+- **`saveP115Cookies` verification error surfacing (`App.svelte:1640-1690`)**: after `p115_save_cookies`, runs `p115_check_session`; if verification throws, surfaces `kind: "error"` (`115 Cookie 已存進系統金鑰圈，但連線驗證失敗：...`) and sets `p115CircuitBreak = "p115_auth_expired"` when `errText(e) === "p115_auth_expired"`.
+- **`p115Logout` `isP115Sending` guard (`App.svelte:1692-1701`, `SettingsView.svelte:339`)**: disables `"登出 115"` in `SettingsView` while `isP115Sending` is true, and early-returns with an `info` message in `p115Logout` if called during an active batch send.
+- **`sendSelectedToP115` / `cancelP115Send` (`App.svelte:1785-1876`)**:
+  - Reactive `isCancelingP15Send` (`App.svelte:241`) is set `true` in `cancelP115Send()` (`:1874`) and reset `false` in `sendSelectedToP115()` `finally` (`:1868`), disabling `"取消送出"` and rendering `"取消中…"` in `P115View` (`:297-299`).
+  - Passes `wpPathId: trimmedWp` (string, including explicit `""`) to `sendP115OfflineBatch` (`:1838`) so clearing the input overrides any saved default `wp_path_id`.
+- **`loadP115Tasks` `p115_auth_expired` surfacing (`App.svelte:1892-1919`)**: sets `p115CircuitBreak = "p115_auth_expired"` when `errText(e) === "p115_auth_expired"` (displaying the `"前往設定重新登入"` banner in `P115View`), and clears `p115CircuitBreak = null` on `p115_task_list` success (as well as `p115CheckSession` when `s.valid`).

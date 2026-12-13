@@ -763,6 +763,7 @@ Settings / pending:            %APPDATA%\JavDBMagnet\
 Logs:                          %LOCALAPPDATA%\JavDBMagnet\logs\
 RD API token:                  Windows Credential Manager (target: RD_API_TOKEN.JavDBMagnet)
 JavDB cookies:                 Windows Credential Manager (target: JAVDB_COOKIES.JavDBMagnet)
+115 cookies:                   Windows Credential Manager (target: P115_COOKIES.JavDBMagnet)
 
 REMOVAL
 -------
@@ -772,6 +773,7 @@ REMOVAL
     rmdir /s /q %LOCALAPPDATA%\JavDBMagnet
     cmdkey /delete:RD_API_TOKEN.JavDBMagnet
     cmdkey /delete:JAVDB_COOKIES.JavDBMagnet
+    cmdkey /delete:P115_COOKIES.JavDBMagnet
 
 SMARTSCREEN
 -----------

@@ -205,12 +205,48 @@ const LOG_DIR_ENV: &str = "JAVDB_LOG_DIR";
 /// as-is: `app_logging` already `.strip()`s `JAVDB_LOG_DIR`, and keeping that
 /// rule on one side avoids two copies drifting apart.
 fn sidecar_env(paths: &Value) -> Vec<(&'static str, String)> {
-    paths
+    #[allow(unused_mut)]
+    let mut env = paths
         .get("log_dir")
         .and_then(Value::as_str)
         .filter(|dir| !dir.trim().is_empty())
         .map(|dir| vec![(LOG_DIR_ENV, dir.to_string())])
-        .unwrap_or_default()
+        .unwrap_or_default();
+
+    #[cfg(debug_assertions)]
+    {
+        for key in [
+            "JAVDB_TEST_P115_QRCODE_BASE",
+            "JAVDB_TEST_P115_PASSPORT_BASE",
+            "JAVDB_TEST_P115_OFFLINE_BASE",
+            "JAVDB_TEST_RD_API_BASE",
+            "JAVDB_TEST_JAVDB_BASE",
+        ] {
+            if let Ok(val) = std::env::var(key) {
+                if !val.trim().is_empty() {
+                    env.push((key, val));
+                }
+            }
+        }
+    }
+
+    env
+}
+
+#[cfg(debug_assertions)]
+fn resolve_e2e_python_sidecar(
+    python_opt: Option<&str>,
+    script_opt: Option<&str>,
+) -> Option<(String, String)> {
+    let py = python_opt?.trim();
+    let script = script_opt?.trim();
+    if py.is_empty() || script.is_empty() {
+        return None;
+    }
+    if std::path::Path::new(py).is_file() && std::path::Path::new(script).is_file() {
+        return Some((py.to_string(), script.to_string()));
+    }
+    None
 }
 
 /// Resolve the bundled sidecar and attach its environment. Kept apart from
@@ -221,6 +257,21 @@ pub fn sidecar_command<R: Runtime>(
     app: &AppHandle<R>,
     paths: &Value,
 ) -> Result<Command, String> {
+    #[cfg(debug_assertions)]
+    {
+        let py = std::env::var("JAVDB_E2E_PYTHON").ok();
+        let script = std::env::var("JAVDB_E2E_SIDECAR_SCRIPT").ok();
+        if let Some((py_path, script_path)) =
+            resolve_e2e_python_sidecar(py.as_deref(), script.as_deref())
+        {
+            return Ok(app
+                .shell()
+                .command(&py_path)
+                .args([script_path.as_str(), "--daemon"])
+                .envs(sidecar_env(paths)));
+        }
+    }
+
     Ok(app
         .shell()
         .sidecar("sidecar")
@@ -259,6 +310,7 @@ impl SidecarManager {
         app: &AppHandle,
         cookies: String,
         rd_token: Option<String>,
+        p115_cookies: Option<String>,
         settings: Value,
         paths: Value,
     ) -> Result<Self, String> {
@@ -326,6 +378,7 @@ impl SidecarManager {
         let handshake_body = json!({
             "cookies": cookies,
             "rd_token": rd_token,
+            "p115_cookies": p115_cookies,
             "settings": settings,
             "paths": paths,
         });
@@ -785,7 +838,50 @@ mod tests {
         assert_eq!(dead_err, "sidecar is dead: test down");
     }
 
+    #[test]
+    fn timeout_for_all_p115_commands_uses_default_60s() {
+        for cmd in [
+            "p115_qr_start",
+            "p115_qr_poll",
+            "p115_qr_exchange",
+            "p115_set_cookies",
+            "p115_check_session",
+            "p115_register_ed2k",
+            "p115_forget_ed2k",
+            "p115_add_offline",
+            "p115_task_list",
+        ] {
+            assert_eq!(
+                timeout_for(cmd, &json!({})).unwrap(),
+                DEFAULT_REQUEST_TIMEOUT_SECS,
+                "cmd={cmd}"
+            );
+        }
+    }
+
     // sidecar_command's wiring tests live in tests/sidecar_command.rs: they
     // build a mock App, which needs the Common Controls v6 manifest that only
     // integration-test executables get (see build.rs).
+
+    #[cfg(debug_assertions)]
+    #[test]
+    fn resolve_e2e_python_sidecar_requires_both_existing_files() {
+        assert!(resolve_e2e_python_sidecar(None, None).is_none());
+        assert!(resolve_e2e_python_sidecar(Some(""), Some("")).is_none());
+        assert!(resolve_e2e_python_sidecar(Some("Cargo.toml"), None).is_none());
+        assert!(resolve_e2e_python_sidecar(Some("no_such_py"), Some("Cargo.toml")).is_none());
+
+        // Use two real files inside the crate dir for a deterministic positive check.
+        let manifest_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+        let f1 = manifest_dir.join("Cargo.toml");
+        let f2 = manifest_dir.join("build.rs");
+        let resolved = resolve_e2e_python_sidecar(
+            f1.to_str(),
+            f2.to_str(),
+        );
+        assert_eq!(
+            resolved,
+            Some((f1.to_string_lossy().into_owned(), f2.to_string_lossy().into_owned())),
+        );
+    }
 }

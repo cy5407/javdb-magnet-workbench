@@ -26,10 +26,18 @@ export interface RdSettings {
   cache_wait_seconds: number;
 }
 
+export type P115QrApp = "tv" | "linux" | "mac" | "windows";
+
+export interface P115Settings {
+  qr_app: P115QrApp;
+  wp_path_id: string;
+}
+
 export interface Settings {
   version: number;
   ui: UiSettings;
   rd: RdSettings;
+  p115: P115Settings;
 }
 
 export interface MagnetRow {
@@ -249,4 +257,101 @@ export interface RdSendProgress {
    * after retry succeeds).
    */
   torrent_id?: string;
+}
+
+// ---------------------------------------------------------------------------
+// 115 Cloud Offline (QR login & ed2k batch offline download)
+// ---------------------------------------------------------------------------
+
+export interface P115HasCookiesResult {
+  present: boolean;
+}
+
+export interface P115QrStartResult {
+  uid: string;
+  time: number;
+  sign: string;
+  qrcode: string;
+}
+
+export type P115QrPollStatus =
+  | "waiting"
+  | "scanned"
+  | "confirmed"
+  | "cancelled"
+  | "expired";
+
+export interface P115QrPollResult {
+  status: P115QrPollStatus;
+  raw_status: number | null;
+}
+
+export interface P115LoginResult {
+  logged_in: boolean;
+  uid_masked: string;
+  app: P115QrApp;
+}
+
+export interface P115SessionStatus {
+  valid: boolean;
+  uid_masked: string;
+  has_sign: boolean;
+}
+
+export interface Ed2kRow {
+  handle_id: string;
+  name: string;
+  size_bytes: number;
+  ed2k_redacted: string;
+  deduped: boolean;
+}
+
+export interface RegisterEd2kResult {
+  registered: Ed2kRow[];
+  invalid: string[];
+}
+
+export interface P115OfflineItemResult {
+  handle_id: string;
+  status: "added" | "already_exists" | "failed";
+  info_hash: string;
+  errcode: number;
+  message: string;
+}
+
+export type P115CircuitBreakCode =
+  | "p115_auth_expired"
+  | "p115_captcha_required"
+  | "p115_rate_limited"
+  | "p115_quota_exceeded";
+
+export interface P115AddOfflineResult {
+  results: P115OfflineItemResult[];
+  unknown_handles: string[];
+  circuit_break: P115CircuitBreakCode | null;
+}
+
+export type P115TaskStatus =
+  | "failed"
+  | "queued"
+  | "downloading"
+  | "completed"
+  | "parsing"
+  | "unknown";
+
+export interface P115TaskItem {
+  info_hash: string;
+  name: string;
+  size_bytes: number;
+  status: P115TaskStatus;
+  raw_status: number;
+  percent_done: number;
+  file_id: string;
+}
+
+export interface P115TaskListResult {
+  page: number;
+  page_count: number;
+  count: number;
+  tasks: P115TaskItem[];
 }

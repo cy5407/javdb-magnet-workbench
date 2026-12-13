@@ -11,6 +11,7 @@
     "test": "vitest run",
     "test:coverage": "vitest run --coverage",
     "test:watch": "vitest",
+    "test:e2e": "playwright test",
     "tauri": "tauri",
     "sidecar:build": "python ../spikes/pyinstaller_sidecar/build_sidecar.py",
     "tauri:dev": "npm run sidecar:build && tauri dev",
@@ -26,6 +27,7 @@
     "@tauri-apps/plugin-store": "^2"
   },
   "devDependencies": {
+    "@playwright/test": "^1.65.2",
     "@sveltejs/vite-plugin-svelte": "^5",
     "@tauri-apps/cli": "^2",
     "@testing-library/svelte": "^5.3.1",
