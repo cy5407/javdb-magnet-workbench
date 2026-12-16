@@ -14,7 +14,7 @@ The file is organized as:
 - `ToastHost.svelte` (88 lines) — unified toast notifications with clickable jump actions
 - `QuickPasteModal.svelte` (95 lines) — global `+ 快速貼上` modal accepting mixed `javdb.com` URLs, `magnet:`, and `ed2k://`
 - `JavdbWorkspace.svelte` (683 lines) — merged scrape + select workspace (collapsible batch input, sticky filter bar, `.table-wrap` group magnet table, floating Bulk Action Bar + low-likelihood Inline Popover)
-- `RdTasksView.svelte` (447 lines) — RD tasks view (fixed Primary copy-all button + Sub-tabs `本次下載連結` / `待處理佇列` with `.table-wrap` fixed-layout tables)
+- `RdTasksView.svelte` (511 lines) — RD tasks view (fixed Primary copy-all button + `重試失敗項（N）` button + per-error-row `重試` button + Sub-tabs `本次下載連結` / `待處理佇列` with single-row `重查` and `清除錯誤項（N）`)
 - `P115View.svelte` (505 lines) — 115 offline view (inline `wp_path_id` + `存為預設` toolbar, Sub-tabs `待送清單` with select-all/per-row remove/cancel feedback + `雲端離線進度` with unique task key and inner `.progress-cell` wrapper)
 - `SettingsView.svelte` (883 lines) — 4-section split settings (`帳號與憑證` / `下載偏好` / `外觀與目錄` / `維護與匯入`; single source of truth for `qr_app`; leaving settings/account triggers `cancelP115Qr()`; disables `"登出 115"` while `isP115Sending`)
 
@@ -809,6 +809,14 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
+#### `retryFailedRdRows(targetHandleIds?: string[]): Promise<void>`  *(App.svelte)*
+
+**Purpose**: Re-send only failed RD rows (`status === "error"` and `error_code !== "unknown_handle"`, optionally filtered to `targetHandleIds`) via `sendBatch` with `concurrency: DEFAULT_RD_SEND_CONCURRENCY`, updating matching `rdSendProgress[origIdx]` slots in place while preserving completed/pending rows and recalculating `rdSendDone` against `rdSendProgress.length`.
+
+**Triggered by**: `RdTasksView` top toolbar `重試失敗項（{rdErrorCount}）` and per-row `重試` buttons.
+
+---
+
 #### `copyRdDownloads(): Promise<void>`  *(App.svelte:[1147](../../../app/src/App.svelte#L1147))*
 
 **Purpose**: Collect every download URL from `completed` rows and dump to clipboard via Rust bulk-copy.
@@ -892,6 +900,16 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 **Purpose**: Remove a single pending entry; Rust returns the new list. Guard: returns while `isRdSending || isRetryingPending`. Writes `pendingEntries`, `pendingMessage`.
 
 **Calls**: `invoke('pending_remove', { torrentId })` → `PendingEntry[]`.
+
+---
+
+#### `retrySinglePending(entry: PendingEntry): Promise<void>` & `clearErrorPending(): Promise<void>`  *(App.svelte)*
+
+**Purpose**:
+- `retrySinglePending(entry)`: re-polls one pending entry via `retryPending([entry], ...)` (syncing `rdSendProgress` via `applyRetryEventToProgressRows`, auto-copying newly completed links, and refreshing `pendingEntries` in `finally`).
+- `clearErrorPending()`: removes all `pendingEntries` where `last_rd_status === "error"` via sequential `invoke('pending_remove', { torrentId })` calls.
+
+**Triggered by**: `RdTasksView` pending queue `重查` and `清除錯誤項（{pendingErrorCount}）` buttons.
 
 **Triggered by**: Per-row 「移除」 button [2901](../../../app/src/App.svelte#L2901).
 

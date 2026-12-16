@@ -515,6 +515,129 @@ describe("RD progress table completion time and pending retry", () => {
       expect(screen.getByText(/已取消：完成 \d+\/3/)).not.toBeNull();
     });
   });
+
+  it("retries only failed RD rows via 重試失敗項 and single-row 重試 while preserving completed rows", async () => {
+    let attemptH2 = 0;
+    const sentHandles: string[] = [];
+    handlers.rd_send_magnet = (args) => {
+      const hid = String(args?.handleId ?? "");
+      sentHandles.push(hid);
+      if (hid === "h-1") {
+        return {
+          status: "completed",
+          torrent_id: "t-1",
+          name: "AAA-001",
+          links: [
+            {
+              original: "magnet:?xt=urn:btih:aaa",
+              download: "https://rd.example/aaa",
+              filename: "AAA-001.mp4",
+              filesize: 1,
+              streamable: 0,
+            },
+          ],
+        } satisfies RdSendOutcome;
+      }
+      attemptH2 += 1;
+      if (attemptH2 < 3) {
+        throw new Error("rd_api_error");
+      }
+      return {
+        status: "completed",
+        torrent_id: "t-2",
+        name: "BBB-002",
+        links: [
+          {
+            original: "magnet:?xt=urn:btih:bbb",
+            download: "https://rd.example/bbb",
+            filename: "BBB-002.mp4",
+            filesize: 2,
+            streamable: 0,
+          },
+        ],
+      } satisfies RdSendOutcome;
+    };
+
+    await mountApp();
+    await registerTwo();
+    await fireEvent.click(within(bulkBar()).getByRole("button", { name: /送至 RD/ }));
+    await clickNav(RD_NAV);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "重試失敗項（1）" })).not.toBeNull();
+    });
+    expect(sentHandles).toEqual(["h-1", "h-2"]);
+
+    // Batch retry failed rows: only h-2 is re-sent; AAA-001 stays completed
+    await fireEvent.click(screen.getByRole("button", { name: "重試失敗項（1）" }));
+    await waitFor(() => {
+      expect(sentHandles).toEqual(["h-1", "h-2", "h-2"]);
+      expect(screen.queryByRole("button", { name: "重試失敗項（1）" })).not.toBeNull();
+    });
+
+    // Single-row retry on the failed row: h-2 succeeds and both rows are completed
+    await fireEvent.click(screen.getByRole("button", { name: "重試" }));
+    await waitFor(() => {
+      expect(sentHandles).toEqual(["h-1", "h-2", "h-2", "h-2"]);
+      expect(screen.queryByRole("button", { name: /重試失敗項/ })).toBeNull();
+      expect(screen.queryByText(/✓ 完成 2/)).not.toBeNull();
+    });
+  });
+
+  it("supports single-row 重查 and 清除錯誤項 on pending queue", async () => {
+    const removedIds: string[] = [];
+    const checkedIds: string[] = [];
+    const errEntry: PendingEntry = { ...pending("t-2", "BBB-002"), last_rd_status: "error" };
+    let currentPending: PendingEntry[] = [pending("t-1", "AAA-001"), errEntry];
+
+    handlers.pending_list = () => currentPending;
+    handlers.rd_check_pending = (args) => {
+      const tid = String(args?.torrentId ?? "");
+      checkedIds.push(tid);
+      currentPending = currentPending.filter((p) => p.torrent_id !== tid);
+      return {
+        status: "completed",
+        torrent_id: tid,
+        name: "AAA-001",
+        links: [
+          {
+            original: "magnet:?xt=urn:btih:aaa",
+            download: "https://rd.example/aaa",
+            filename: "AAA-001.mp4",
+            filesize: 1,
+            streamable: 0,
+          },
+        ],
+      };
+    };
+    handlers.pending_remove = (args) => {
+      const tid = String(args?.torrentId ?? "");
+      removedIds.push(tid);
+      currentPending = currentPending.filter((p) => p.torrent_id !== tid);
+      return currentPending;
+    };
+
+    await mountApp();
+    await clickNav(RD_NAV);
+    await fireEvent.click(screen.getByRole("tab", { name: /待處理佇列/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "清除錯誤項（1）" })).not.toBeNull();
+    });
+
+    const retryBtns = screen.getAllByRole("button", { name: "重查" });
+    await fireEvent.click(retryBtns[0]);
+    await waitFor(() => {
+      expect(checkedIds).toEqual(["t-1"]);
+      expect(screen.queryByText(/AAA-001 已完成/)).not.toBeNull();
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "清除錯誤項（1）" }));
+    await waitFor(() => {
+      expect(removedIds).toEqual(["t-2"]);
+      expect(screen.queryByText(/已清除 1 筆錯誤項/)).not.toBeNull();
+    });
+  });
 });
 
 describe("clearing JavDB cookies from Settings -> 帳號與憑證", () => {

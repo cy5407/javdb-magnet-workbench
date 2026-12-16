@@ -1181,6 +1181,81 @@
     rdSendAbort?.abort();
   }
 
+  function countSettledRdRows(): number {
+    let settled = 0;
+    for (const r of rdSendProgress) {
+      if (r.status !== "sending" && r.status !== "pending") settled += 1;
+    }
+    return settled;
+  }
+
+  async function retryFailedRdRows(targetHandleIds?: string[]) {
+    if (isRdSending || isRetryingPending) return;
+    if (!rdHasToken) {
+      pushToast("error", "請先至設定頁設定 Real-Debrid Token");
+      return;
+    }
+    const targetSet = targetHandleIds ? new Set(targetHandleIds) : null;
+    const retryRows = rdSendProgress.filter(
+      (r) =>
+        r.status === "error" &&
+        r.error_code !== "unknown_handle" &&
+        (!targetSet || targetSet.has(r.handle_id)),
+    );
+    if (retryRows.length === 0) {
+      pushToast("info", "沒有可重試的失敗項目");
+      return;
+    }
+
+    const indexByHandle = new Map<string, number>();
+    for (let i = 0; i < rdSendProgress.length; i++) {
+      indexByHandle.set(rdSendProgress[i].handle_id, i);
+    }
+
+    const items: RdSendItem[] = retryRows.map((r) => ({
+      handle_id: r.handle_id,
+      code: r.code,
+      size_label: r.size_label,
+    }));
+
+    lastBatchStartAt = new Date().toISOString();
+    isRdSending = true;
+    rdSendAbort = new AbortController();
+    rdSendDone = { done: countSettledRdRows(), total: rdSendProgress.length };
+    pushToast("info", `已重新送出 ${items.length} 筆失敗項目至 RD`);
+
+    try {
+      await sendBatch(
+        items,
+        (ev: RdSendBatchEvent) => {
+          const origIdx = indexByHandle.get(ev.item.handle_id);
+          if (origIdx !== undefined) {
+            rdSendProgress[origIdx] = ev.item;
+          }
+          if (ev.item.status !== "sending" && ev.item.status !== "pending") {
+            rdSendDone = { done: countSettledRdRows(), total: rdSendProgress.length };
+          }
+        },
+        {
+          signal: rdSendAbort.signal,
+          concurrency: DEFAULT_RD_SEND_CONCURRENCY,
+          defaults: settings
+            ? {
+                strategy: settings.rd.file_pick,
+                min_size_mb: settings.rd.min_size_mb,
+                cache_wait: settings.rd.cache_wait_seconds,
+              }
+            : {},
+        },
+      );
+    } finally {
+      isRdSending = false;
+      isCancelingSend = false;
+      rdSendAbort = null;
+      await reloadPendingSilently();
+    }
+  }
+
   async function copyRdDownloads() {
     const lines: string[] = [];
     const completedRows = sortCompletedRowsByCompletionTime(
@@ -1326,6 +1401,90 @@
 
   function cancelRetry() {
     retryAbort?.abort();
+  }
+
+  async function retrySinglePending(entry: PendingEntry) {
+    if (isRdSending || isRetryingPending) return;
+    lastBatchStartAt = new Date().toISOString();
+    isRetryingPending = true;
+    retryAbort = new AbortController();
+    pendingMessage = { kind: "info", text: `重查中：${entry.code || entry.torrent_id}…` };
+
+    let singleEvent: RdRetryEvent | null = null;
+    try {
+      await retryPending(
+        [entry],
+        (ev: RdRetryEvent) => {
+          singleEvent = ev;
+          if (ev.result.kind === "completed" || ev.result.kind === "missing") {
+            rdSendProgress = applyRetryEventToProgressRows(rdSendProgress, ev);
+          }
+        },
+        { signal: retryAbort.signal },
+      );
+    } finally {
+      isRetryingPending = false;
+      retryAbort = null;
+      await reloadPendingSilently("pending_list after single retry");
+    }
+
+    const ev = singleEvent as RdRetryEvent | null;
+    if (!ev) return;
+    const label = entry.code || entry.torrent_id;
+    if (ev.result.kind === "completed") {
+      const links = ev.result.links
+        .map((l) => l.download)
+        .filter((d): d is string => typeof d === "string" && d.trim().length > 0);
+      let msg = `${label} 已完成`;
+      if (links.length > 0) {
+        try {
+          const result = await invoke<CopyRdLinksBulkResult>("copy_rd_links_bulk", { links });
+          msg += `；已複製 ${result.copied} 條 RD 下載連結到剪貼簿`;
+        } catch (e) {
+          msg += `；剪貼簿寫入失敗：${e}`;
+        }
+      }
+      pendingMessage = { kind: "ok", text: msg };
+    } else if (ev.result.kind === "pending") {
+      pendingMessage = {
+        kind: "info",
+        text: `${label} 仍在 RD 處理中（${ev.result.rd_status}，${ev.result.progress.toFixed(0)}%）`,
+      };
+    } else if (ev.result.kind === "missing") {
+      pendingMessage = { kind: "info", text: `${label} 已從 RD 消失（已移除）` };
+    } else {
+      pendingMessage = {
+        kind: "error",
+        text: `${label} 重查失敗：${rdErrorMessage(ev.result.error_code)}（code: ${ev.result.error_code}）`,
+      };
+    }
+  }
+
+  async function clearErrorPending() {
+    if (isRdSending || isRetryingPending) return;
+    const errItems = pendingEntries.filter((e) => e.last_rd_status === "error");
+    if (errItems.length === 0) return;
+
+    let removed = 0;
+    let latest = pendingEntries;
+    for (const item of errItems) {
+      try {
+        latest = await invoke<PendingEntry[]>("pending_remove", { torrentId: item.torrent_id });
+        removed += 1;
+      } catch (e) {
+        pendingEntries = latest;
+        pendingMessage = {
+          kind: "error",
+          text: `清除錯誤項失敗（已移除 ${removed}/${errItems.length}）：${e}`,
+        };
+        return;
+      }
+    }
+    pendingEntries = latest;
+    pendingMessage = {
+      kind: "ok",
+      text: `已清除 ${removed} 筆錯誤項，剩 ${pendingEntries.length} 筆`,
+    };
   }
 
   async function removePending(torrent_id: string) {
@@ -2132,10 +2291,14 @@
             onCopyRdDownloads={copyRdDownloads}
             onCopyRdRow={copyRdRow}
             onCopyRdSingleLink={copyRdSingleLink}
+            onRetryFailedRd={() => retryFailedRdRows()}
+            onRetryRdRow={(handleId) => retryFailedRdRows([handleId])}
             onRetryAllPending={retryAllPending}
             onCancelRetry={cancelRetry}
             onRefreshPending={refreshPending}
+            onRetrySinglePending={retrySinglePending}
             onRemovePending={removePending}
+            onClearErrorPending={clearErrorPending}
             onClearAllPending={clearAllPending}
             onGoToWorkspace={() => switchNav("workspace")}
             onGoToSettings={() => jumpToSettings("accounts")}

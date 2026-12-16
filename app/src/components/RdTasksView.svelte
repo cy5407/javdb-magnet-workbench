@@ -24,10 +24,14 @@
     onCopyRdDownloads: () => void;
     onCopyRdRow: (row: RdSendProgress) => void;
     onCopyRdSingleLink: (rowKey: string, link: string, linkIndex: number) => void;
+    onRetryFailedRd: () => void;
+    onRetryRdRow: (handleId: string) => void;
     onRetryAllPending: () => void;
     onCancelRetry: () => void;
     onRefreshPending: () => void;
+    onRetrySinglePending: (entry: PendingEntry) => void;
     onRemovePending: (torrentId: string) => void;
+    onClearErrorPending: () => void;
     onClearAllPending: () => void;
     onGoToWorkspace: () => void;
     onGoToSettings: () => void;
@@ -51,16 +55,23 @@
     onCopyRdDownloads,
     onCopyRdRow,
     onCopyRdSingleLink,
+    onRetryFailedRd,
+    onRetryRdRow,
     onRetryAllPending,
     onCancelRetry,
     onRefreshPending,
+    onRetrySinglePending,
     onRemovePending,
+    onClearErrorPending,
     onClearAllPending,
     onGoToWorkspace,
     onGoToSettings,
   }: Props = $props();
 
   let subTab = $state<"progress" | "pending">("progress");
+  let pendingErrorCount = $derived(
+    pendingEntries.filter((e) => e.last_rd_status === "error").length,
+  );
 </script>
 
 <div class="rd-stack">
@@ -86,6 +97,16 @@
         {#if isRdSending}
           <button type="button" class="btn-danger btn-sm" onclick={onCancelRdSend} disabled={isCancelingSend}>
             {isCancelingSend ? "取消中…" : "取消"}
+          </button>
+        {/if}
+        {#if rdErrorCount > 0 && !isRdSending}
+          <button
+            type="button"
+            class="btn-secondary btn-sm"
+            onclick={onRetryFailedRd}
+            disabled={isRetryingPending || !rdHasToken}
+          >
+            重試失敗項（{rdErrorCount}）
           </button>
         {/if}
         <button
@@ -227,7 +248,20 @@
                     {:else if row.status === "in_pending"}
                       <span class="muted small">已加入待處理佇列，可切換至「待處理佇列」重試</span>
                     {:else if row.status === "error"}
-                      <span class="small">{rdErrorMessage(row.error_code ?? "")}</span>
+                      <div class="row tight error-cell">
+                        <span class="small">{rdErrorMessage(row.error_code ?? "")}</span>
+                        <button
+                          type="button"
+                          class="btn-secondary btn-sm"
+                          onclick={() => onRetryRdRow(row.handle_id)}
+                          disabled={isRdSending ||
+                            isRetryingPending ||
+                            !rdHasToken ||
+                            row.error_code === "unknown_handle"}
+                        >
+                          重試
+                        </button>
+                      </div>
                     {/if}
                   </td>
                 </tr>
@@ -272,6 +306,16 @@
           >
             {flashKeys.has("pending-refresh") ? "已重讀 ✓" : "重讀本機紀錄"}
           </button>
+          {#if pendingErrorCount > 0}
+            <button
+              type="button"
+              class="btn-secondary btn-sm"
+              onclick={onClearErrorPending}
+              disabled={isRdSending || isRetryingPending}
+            >
+              清除錯誤項（{pendingErrorCount}）
+            </button>
+          {/if}
           <button
             type="button"
             class="btn-danger btn-sm"
@@ -321,14 +365,24 @@
                   <td>{p.strategy}</td>
                   <td class="small muted">{p.added_at.slice(0, 10)}</td>
                   <td>
-                    <button
-                      type="button"
-                      class="btn-ghost btn-sm"
-                      onclick={() => onRemovePending(p.torrent_id)}
-                      disabled={isRdSending || isRetryingPending}
-                    >
-                      移除
-                    </button>
+                    <div class="row tight">
+                      <button
+                        type="button"
+                        class="btn-secondary btn-sm"
+                        onclick={() => onRetrySinglePending(p)}
+                        disabled={isRdSending || isRetryingPending || !rdHasToken}
+                      >
+                        重查
+                      </button>
+                      <button
+                        type="button"
+                        class="btn-ghost btn-sm"
+                        onclick={() => onRemovePending(p.torrent_id)}
+                        disabled={isRdSending || isRetryingPending}
+                      >
+                        移除
+                      </button>
+                    </div>
                   </td>
                 </tr>
               {/each}
@@ -416,7 +470,12 @@
   }
 
   .rd-pending-table .col-action {
-    width: 4.5rem;
+    width: 7.5rem;
+  }
+
+  .error-cell {
+    align-items: center;
+    justify-content: space-between;
   }
 
   .row-bulk-copy {
