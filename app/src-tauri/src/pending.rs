@@ -147,6 +147,29 @@ pub fn remove(data_dir: &Path, torrent_id: &str) -> Result<Vec<PendingEntry>, St
     Ok(list)
 }
 
+/// Look up the saved JavDB `code` for `torrent_id` without removing the entry.
+pub fn get_code(data_dir: &Path, torrent_id: &str) -> Result<Option<String>, String> {
+    let list = load(data_dir)?;
+    Ok(list
+        .into_iter()
+        .find(|e| e.torrent_id == torrent_id)
+        .map(|e| e.code))
+}
+
+/// Remove the entry with `torrent_id` and return the removed entry if found.
+/// No-op returning `Ok(None)` when missing.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn remove_returning(data_dir: &Path, torrent_id: &str) -> Result<Option<PendingEntry>, String> {
+    let mut list = load(data_dir)?;
+    let Some(pos) = list.iter().position(|e| e.torrent_id == torrent_id) else {
+        return Ok(None);
+    };
+    let removed = list.remove(pos);
+    list.retain(|e| e.torrent_id != torrent_id);
+    save(data_dir, &list)?;
+    Ok(Some(removed))
+}
+
 /// Update an entry's last-observed status / progress fields and stamp
 /// `last_checked_at`. No-op if `torrent_id` is not in the list.
 pub fn update_status(
@@ -322,5 +345,40 @@ mod tests {
         save(&nested, &[sample("A")]).unwrap();
         assert!(pending_path(&nested).exists());
         assert!(!pending_path(&nested).with_extension("json.tmp").exists());
+    }
+
+    #[test]
+    fn remove_returning_returns_removed_entry_or_none() {
+        let d = temp_dir();
+        let mut a = sample("A");
+        a.code = "CODE-A".to_string();
+        let mut b = sample("B");
+        b.code = "CODE-B".to_string();
+        add(&d, a).unwrap();
+        add(&d, b).unwrap();
+
+        let missing = remove_returning(&d, "MISSING").unwrap();
+        assert!(missing.is_none());
+        assert_eq!(load(&d).unwrap().len(), 2);
+
+        let removed = remove_returning(&d, "A").unwrap().expect("entry A returned");
+        assert_eq!(removed.torrent_id, "A");
+        assert_eq!(removed.code, "CODE-A");
+
+        let remaining = load(&d).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].torrent_id, "B");
+    }
+
+    #[test]
+    fn get_code_reads_without_removing() {
+        let d = temp_dir();
+        let mut a = sample("A");
+        a.code = "CODE-A".to_string();
+        add(&d, a).unwrap();
+
+        assert_eq!(get_code(&d, "A").unwrap(), Some("CODE-A".to_string()));
+        assert_eq!(get_code(&d, "MISSING").unwrap(), None);
+        assert_eq!(load(&d).unwrap().len(), 1);
     }
 }

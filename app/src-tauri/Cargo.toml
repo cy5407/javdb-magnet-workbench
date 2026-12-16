@@ -24,7 +24,11 @@ serde_json = "1"
 # to per-request response reads. tauri's async runtime is built on tokio so
 # this aligns with what's already in the binary; we just need the explicit
 # dep to import mpsc::unbounded_channel without going through tauri internals.
-tokio = { version = "1", features = ["sync"] }
+tokio = { version = "1", features = ["sync", "fs", "io-util", "time", "rt", "macros"] }
+reqwest = { version = "0.13", default-features = false, features = ["native-tls", "stream", "http2", "system-proxy"] }
+tokio-util = "0.7"
+futures-util = { version = "0.3", default-features = false, features = ["std"] }
+url = "2"
 chrono = { version = "0.4", default-features = false, features = ["std", "clock", "serde"] }
 
 # RD API token storage, split per platform so each target pulls only its own
@@ -34,6 +38,7 @@ chrono = { version = "0.4", default-features = false, features = ["std", "clock"
 # unaffected in behaviour; it just stops compiling two backends it never uses.
 [target.'cfg(windows)'.dependencies]
 keyring = { version = "3", features = ["windows-native"] }
+windows-sys = { version = "0.61", features = ["Win32_Storage_FileSystem"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3", features = ["apple-native"] }
@@ -43,12 +48,16 @@ keyring = { version = "3", features = ["apple-native"] }
 [target.'cfg(target_os = "linux")'.dependencies]
 keyring = { version = "3", features = ["linux-native-sync-persistent", "crypto-rust"] }
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 # tauri's `test` feature (MockRuntime) is `test = []` in tauri's manifest: no
 # extra crates. tests/sidecar_command.rs uses it to build the real sidecar
 # Command without spawning. On Windows that test exe needs the Common Controls
 # v6 manifest; build.rs embeds it into test targets only.
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }
+tokio = { version = "1", features = ["net", "rt-multi-thread"] }
 
 [profile.release]
 panic = "abort"

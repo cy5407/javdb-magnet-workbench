@@ -84,3 +84,9 @@ Rust 端接線：`app/src-tauri/Cargo.toml` 相依 `tauri-plugin-clipboard-manag
   實際呼叫 `app.clipboard().write_text()` 的邊界仍靠手動／實機驗證。
 - 前端：`App.test.ts` 以 mock `invoke` 提供 `copy_rd_links_bulk`，並斷言 `retryAllPending` 以本輪完成的 links 呼叫它；`rdSender.test.ts` 覆蓋 `collectDownloadLinksFromRow`（決定要複製哪些連結）。`copy_magnet`／`copy_magnets_bulk` 的前端呼叫目前仍靠實機手動驗證。
 - jsdom 環境下 `invoke` 可以 mock，但 `app.clipboard().write_text()` 的真實寫入需要實機驗證。Tauri 沒有 fake clipboard backend。
+
+## 本機下載佇列持久化安全邊界（`download_queue.json`）
+
+- **檔案位置**：`<data_dir>/download_queue.json`（上限 `MAX_QUEUE_FILE_BYTES = 8 * 1024 * 1024` / 8 MiB，超過或 JSON 損壞時由 `quarantine_corrupt_queue_file` 隔離至 `download_queue.corrupt-<ts>.json`）。
+- **敏感資料邊界**：`download_queue.json` 僅保存下載任務中繼資料（`task_id`、`dedupe_key`、`torrent_id`、`code`、`filename`、`resolved_filename`、`target_dir`、`original_url`、`download_url` 等），**絕不包含 magnet URI、RD API token 或 JavDB / 115 cookies**。
+- **日誌脫敏規範**：Rust 端日誌嚴禁輸出完整 `download_url`，所有 URL 記錄一律必須經過 `download_guard::redact_download_url` 脫敏處理（移除 query 參數與憑證片段）。

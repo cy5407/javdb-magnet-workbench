@@ -20,6 +20,7 @@
     isRetryingPending: boolean;
     pendingMessage: { kind: "ok" | "info" | "error"; text: string } | null;
     flashKeys: Set<string>;
+    downloadCount: number;
     onCancelRdSend: () => void;
     onCopyRdDownloads: () => void;
     onCopyRdRow: (row: RdSendProgress) => void;
@@ -31,6 +32,7 @@
     onClearAllPending: () => void;
     onGoToWorkspace: () => void;
     onGoToSettings: () => void;
+    onGoToDownloads: () => void;
   }
 
   let {
@@ -47,6 +49,7 @@
     isRetryingPending,
     pendingMessage,
     flashKeys,
+    downloadCount,
     onCancelRdSend,
     onCopyRdDownloads,
     onCopyRdRow,
@@ -58,6 +61,7 @@
     onClearAllPending,
     onGoToWorkspace,
     onGoToSettings,
+    onGoToDownloads,
   }: Props = $props();
 
   let subTab = $state<"progress" | "pending">("progress");
@@ -78,6 +82,9 @@
         {/if}
       </div>
       <div class="row tight">
+        <button type="button" class="btn-secondary btn-sm" onclick={onGoToDownloads}>
+          前往本機下載（{downloadCount}）
+        </button>
         {#if !rdHasToken}
           <button type="button" class="btn-secondary btn-sm" onclick={onGoToSettings}>
             設定 RD Token

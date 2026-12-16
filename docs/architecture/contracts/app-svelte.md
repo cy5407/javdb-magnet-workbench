@@ -1299,3 +1299,18 @@ All global design tokens, buttons, `.table-wrap`, `.data-table`, `.bulk-bar`, `.
   - Reactive `isCancelingP15Send` (`App.svelte:241`) is set `true` in `cancelP115Send()` (`:1874`) and reset `false` in `sendSelectedToP115()` `finally` (`:1868`), disabling `"取消送出"` and rendering `"取消中…"` in `P115View` (`:297-299`).
   - Passes `wpPathId: trimmedWp` (string, including explicit `""`) to `sendP115OfflineBatch` (`:1838`) so clearing the input overrides any saved default `wp_path_id`.
 - **`loadP115Tasks` `p115_auth_expired` surfacing (`App.svelte:1892-1919`)**: sets `p115CircuitBreak = "p115_auth_expired"` when `errText(e) === "p115_auth_expired"` (displaying the `"前往設定重新登入"` banner in `P115View`), and clears `p115CircuitBreak = null` on `p115_task_list` success (as well as `p115CheckSession` when `s.valid`).
+
+---
+
+## Download Manager UI & Event Wiring
+
+- **`Sidebar.svelte`**:
+  - `NavId = "workspace" | "p115" | "rd" | "downloads" | "settings"` ([Sidebar.svelte:2](app/src/components/Sidebar.svelte:2)), `NAV_ORDER = ["workspace", "p115", "rd", "downloads", "settings"]` ([Sidebar.svelte:26](app/src/components/Sidebar.svelte:26)).
+  - Accepts `downloadsBadge: string` ([Sidebar.svelte:10](app/src/components/Sidebar.svelte:10)) and renders the `"本機下載"` nav button (`data-nav-item="downloads"` at [Sidebar.svelte:140](app/src/components/Sidebar.svelte:140)) under the task queue group.
+- **`DownloadsView.svelte`**:
+  - Svelte 5 runes component (`app/src/components/DownloadsView.svelte`) rendering target directory controls (`onPickDir`, `onOpenDir`), concurrency selector (`1`–`5`, `onChangeConcurrency`), batch actions (`全部開始`, `全部暫停`, `重試失敗項`, `複製全部連結`, `清除已完成`), summary badges, and per-item progress/speed/ETA/error/action rows.
+- **`RdTasksView.svelte`**:
+  - Accepts `downloadCount: number` ([RdTasksView.svelte:23](app/src/components/RdTasksView.svelte:23)) and `onGoToDownloads: () => void` ([RdTasksView.svelte:35](app/src/components/RdTasksView.svelte:35)), rendering the `"前往本機下載（{downloadCount}）"` shortcut button ([RdTasksView.svelte:85-86](app/src/components/RdTasksView.svelte:85)).
+- **`App.svelte`**:
+  - On mount, registers `listen<DownloadProgressEvent>("download://progress", ...)` ([App.svelte:421](app/src/App.svelte:421)) and `listen<DownloadStateEvent>("download://state", ...)` ([App.svelte:430](app/src/App.svelte:430)) **before** invoking `download_list` ([App.svelte:446](app/src/App.svelte:446)) so no initial state events are missed; both unlisten callbacks are cleaned up on destroy.
+  - When `download://state` arrives with `reason === "disk_full_circuit_break"` ([App.svelte:432](app/src/App.svelte:432)), triggers `pushToast("error", "磁碟空間不足，已自動暫停其餘排隊下載任務。")`.

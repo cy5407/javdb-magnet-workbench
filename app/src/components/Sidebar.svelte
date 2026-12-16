@@ -1,5 +1,5 @@
 <script lang="ts">
-  export type NavId = "workspace" | "p115" | "rd" | "settings";
+  export type NavId = "workspace" | "p115" | "rd" | "downloads" | "settings";
 
   interface Props {
     activeNav: NavId;
@@ -7,6 +7,7 @@
     workspaceBadge: string;
     p115Count: number;
     rdBadge: string;
+    downloadsBadge: string;
     onSelect: (id: NavId) => void;
     onToggleCollapse: () => void;
   }
@@ -17,11 +18,12 @@
     workspaceBadge,
     p115Count,
     rdBadge,
+    downloadsBadge,
     onSelect,
     onToggleCollapse,
   }: Props = $props();
 
-  const NAV_ORDER: readonly NavId[] = ["workspace", "p115", "rd", "settings"];
+  const NAV_ORDER: readonly NavId[] = ["workspace", "p115", "rd", "downloads", "settings"];
 
   function onKeydown(e: KeyboardEvent, index: number) {
     let next: number;
@@ -132,6 +134,27 @@
           <span class="nav-badge">{rdBadge}</span>
         {/if}
       </button>
+
+      <button
+        type="button"
+        data-nav-item="downloads"
+        class="nav-item"
+        class:active={activeNav === "downloads"}
+        aria-current={activeNav === "downloads" ? "page" : undefined}
+        title="本機下載"
+        onclick={() => onSelect("downloads")}
+        onkeydown={(e) => onKeydown(e, 3)}
+      >
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
+          <path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2" />
+          <path d="M7 11l5 5 5-5" />
+          <path d="M12 4v12" />
+        </svg>
+        <span class="nav-label">本機下載</span>
+        {#if downloadsBadge}
+          <span class="nav-badge">{downloadsBadge}</span>
+        {/if}
+      </button>
     </div>
 
     <div class="nav-footer">
@@ -143,7 +166,7 @@
         aria-current={activeNav === "settings" ? "page" : undefined}
         title="設定"
         onclick={() => onSelect("settings")}
-        onkeydown={(e) => onKeydown(e, 3)}
+        onkeydown={(e) => onKeydown(e, 4)}
       >
         <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true">
           <circle cx="12" cy="12" r="3" />

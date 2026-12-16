@@ -1808,16 +1808,9 @@ Maps 115 / RPC error codes (`p115_not_logged_in`, `p115_cookies_invalid`, `p115_
 
 ### 4.3 How does the frontend learn about backend events?
 
-- **It polls.** No `listen('event-name', …)` subscriptions exist in any `lib/*` module. The
-  pattern is uniformly:
-  1. Caller invokes a Rust command (`fetch_javdb`, `rd_send_magnet`, `rd_check_pending`).
-  2. Rust runs synchronously (from the WebView's POV — the actual sidecar work may be async
-     internally, but the command resolves only when settled).
-  3. Frontend awaits in a sequential loop and emits progress between iterations.
-- App.svelte registers no `listen(...)` calls either (it does not import
-  `@tauri-apps/api/event`).
-- The `signal: AbortSignal` pattern is how the UI requests cancellation; there is no
-  backend-initiated event push into the lib layer.
+- **Scraping & RD batch drivers poll** via sequential `invoke(...)` loops; no `listen('event-name', …)` subscriptions exist in any `lib/*` module.
+- **Download Manager pushes events**: `App.svelte` imports `listen` from `@tauri-apps/api/event` and subscribes to `download://progress` and `download://state` (see `app-svelte.md`), updating `DownloadItem[]` state via `applyProgressEvent` ([downloadUtils.ts:158](app/src/lib/downloadUtils.ts:158)).
+- The `signal: AbortSignal` pattern is how the UI requests cancellation for scraping/RD loops; download cancellation goes through `download_cancel` / `download_pause`.
 
 ### 4.4 Test-injection pattern
 
@@ -1826,3 +1819,17 @@ All three batch drivers expose an injectable `fetcher` (and `scrapeBatch` also i
 injectable `completedAt`) so that unit tests can run without a Tauri runtime. The default fetcher is a closed-over
 arrow function that calls `invoke(...)` — production code paths do not see the seam, and the
 seams have no side effect other than the `invoke` call itself.
+
+---
+
+### 4.5 Download Manager Libs (`downloadTypes.ts`, `downloadUtils.ts`, `settingsValidation.ts`)
+
+- **`app/src/lib/downloadTypes.ts`**:
+  - Constants: `DEFAULT_DOWNLOAD_CONCURRENCY = 2`, `MIN_DOWNLOAD_CONCURRENCY = 1`, `MAX_DOWNLOAD_CONCURRENCY = 5` ([downloadTypes.ts:1-3](app/src/lib/downloadTypes.ts:1)).
+  - Types/Interfaces: `DownloadSettings`, `DownloadStatus`, `DownloadErrorCode`, `DownloadItem`, `DownloadEnqueueInput`, `DownloadProgressItem`, `DownloadProgressEvent`, `DownloadStateReason`, `DownloadStateEvent` ([downloadTypes.ts:5-92](app/src/lib/downloadTypes.ts:5)).
+- **`app/src/lib/downloadUtils.ts`** (pure, zero Tauri/DOM dependencies):
+  - Formatting & math: `formatFileSize` ([downloadUtils.ts:32](app/src/lib/downloadUtils.ts:32)), `formatSpeed` ([downloadUtils.ts:41](app/src/lib/downloadUtils.ts:41)), `formatEta` ([downloadUtils.ts:50](app/src/lib/downloadUtils.ts:50)), `calcProgressPercent` ([downloadUtils.ts:66](app/src/lib/downloadUtils.ts:66)).
+  - Localization & labels: `downloadStatusLabel` ([downloadUtils.ts:73](app/src/lib/downloadUtils.ts:73)), `downloadErrorMessage` ([downloadUtils.ts:93](app/src/lib/downloadUtils.ts:93)).
+  - State & summary: `applyProgressEvent` ([downloadUtils.ts:158](app/src/lib/downloadUtils.ts:158)), `formatDownloadsBadge` ([downloadUtils.ts:181](app/src/lib/downloadUtils.ts:181)), `summarizeDownloads` ([downloadUtils.ts:194](app/src/lib/downloadUtils.ts:194)), `collectAllDownloadUrls` ([downloadUtils.ts:224](app/src/lib/downloadUtils.ts:224)), `validateDownloadConcurrency` ([downloadUtils.ts:238](app/src/lib/downloadUtils.ts:238)).
+- **`app/src/lib/settingsValidation.ts`**:
+  - `validateSettingsDraft(draft)` ([settingsValidation.ts:136](app/src/lib/settingsValidation.ts:136)) validates `draft.download.max_concurrency` via `validateDownloadConcurrency` and sets `errs["download.max_concurrency"]` when invalid ([settingsValidation.ts:152-154](app/src/lib/settingsValidation.ts:152)).

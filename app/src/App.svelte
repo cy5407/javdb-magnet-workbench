@@ -1,7 +1,19 @@
 <script lang="ts">
   import { onDestroy, onMount } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { createFlashController } from "./lib/flashAction";
+  import {
+    DEFAULT_DOWNLOAD_CONCURRENCY,
+    type DownloadItem,
+    type DownloadProgressEvent,
+    type DownloadStateEvent,
+  } from "./lib/downloadTypes";
+  import {
+    applyProgressEvent,
+    collectAllDownloadUrls,
+    formatDownloadsBadge,
+  } from "./lib/downloadUtils";
   import {
     applyScrapeProgressForRun,
     CONCURRENT_DELAY_RANGE_MS,
@@ -88,6 +100,7 @@
   import QuickPasteModal from "./components/QuickPasteModal.svelte";
   import JavdbWorkspace from "./components/JavdbWorkspace.svelte";
   import RdTasksView from "./components/RdTasksView.svelte";
+  import DownloadsView from "./components/DownloadsView.svelte";
   import P115View from "./components/P115View.svelte";
   import SettingsView, { type SettingsSection } from "./components/SettingsView.svelte";
 
@@ -195,6 +208,20 @@
   let retryAbort: AbortController | null = null;
   let pendingMessage = $state<{ kind: "ok" | "info" | "error"; text: string } | null>(null);
 
+  // ---- Local Downloads state -----------------------------------------
+  let downloadItems = $state<DownloadItem[]>([]);
+  let downloadBusy = $state(false);
+  let downloadStatusMessage = $state<{ kind: "ok" | "info" | "error"; text: string } | null>(null);
+  let disposed = false;
+  let unlistenDownloadProgress: UnlistenFn | null = null;
+  let unlistenDownloadState: UnlistenFn | null = null;
+
+  let downloadDir = $derived(settings?.download?.download_dir ?? "");
+  let downloadMaxConcurrency = $derived(
+    settings?.download?.max_concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY,
+  );
+  let downloadsBadgeText = $derived(formatDownloadsBadge(downloadItems));
+
   // ---- Legacy import & JavDB cookies state ---------------------------
   let legacyPath = $state("");
   let legacyPreview = $state<LegacyImportPreview | null>(null);
@@ -266,6 +293,11 @@
 
   const flash = createFlashController();
   onDestroy(() => {
+    disposed = true;
+    unlistenDownloadProgress?.();
+    unlistenDownloadState?.();
+    unlistenDownloadProgress = null;
+    unlistenDownloadState = null;
     flash.dispose();
     p115QrAbort?.abort();
     p115SendAbort?.abort();
@@ -300,6 +332,10 @@
         qr_app: s.p115?.qr_app ?? DEFAULT_P115_QR_APP,
         wp_path_id: s.p115?.wp_path_id ?? "",
       },
+      download: {
+        download_dir: s.download?.download_dir ?? "",
+        max_concurrency: s.download?.max_concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY,
+      },
     };
   }
 
@@ -310,6 +346,10 @@
       p115: {
         qr_app: raw.p115?.qr_app ?? DEFAULT_P115_QR_APP,
         wp_path_id: raw.p115?.wp_path_id ?? "",
+      },
+      download: {
+        download_dir: raw.download?.download_dir ?? "",
+        max_concurrency: raw.download?.max_concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY,
       },
     };
     settings = s;
@@ -375,6 +415,37 @@
       }
     } catch (e) {
       console.warn("get_legacy_default_dir failed:", e);
+    }
+
+    try {
+      const uProgress = await listen<DownloadProgressEvent>("download://progress", (event) => {
+        downloadItems = applyProgressEvent(downloadItems, event.payload);
+      });
+      if (disposed) {
+        uProgress();
+      } else {
+        unlistenDownloadProgress = uProgress;
+      }
+
+      const uState = await listen<DownloadStateEvent>("download://state", (event) => {
+        downloadItems = event.payload.items;
+        if (event.payload.reason === "disk_full_circuit_break") {
+          pushToast("error", "磁碟空間不足，已自動暫停其餘排隊下載任務。");
+        }
+      });
+      if (disposed) {
+        uState();
+      } else {
+        unlistenDownloadState = uState;
+      }
+    } catch (e) {
+      console.warn("download event listen failed:", e);
+    }
+
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_list");
+    } catch (e) {
+      console.warn("download_list failed:", e);
     }
 
     await refreshCookiesStatus();
@@ -1289,6 +1360,243 @@
     }
   }
 
+  // ---- Local Downloads handlers --------------------------------------
+  function upsertDownloadItem(updated: DownloadItem) {
+    const idx = downloadItems.findIndex((it) => it.task_id === updated.task_id);
+    if (idx === -1) {
+      downloadItems = [...downloadItems, updated];
+    } else {
+      downloadItems = downloadItems.map((it) => (it.task_id === updated.task_id ? updated : it));
+    }
+  }
+
+  function syncLocalDownloadSettings(patch: Partial<{ download_dir: string; max_concurrency: number }>) {
+    if (settings) {
+      settings = {
+        ...settings,
+        download: {
+          download_dir: patch.download_dir ?? settings.download?.download_dir ?? "",
+          max_concurrency:
+            patch.max_concurrency ??
+            settings.download?.max_concurrency ??
+            DEFAULT_DOWNLOAD_CONCURRENCY,
+        },
+      };
+    }
+    if (settingsDraft) {
+      settingsDraft = {
+        ...settingsDraft,
+        download: {
+          download_dir: patch.download_dir ?? settingsDraft.download?.download_dir ?? "",
+          max_concurrency:
+            patch.max_concurrency ??
+            settingsDraft.download?.max_concurrency ??
+            DEFAULT_DOWNLOAD_CONCURRENCY,
+        },
+      };
+    }
+  }
+
+  async function pickDownloadDir() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const picked = await invoke<string | null>("download_pick_dir");
+      if (picked) {
+        syncLocalDownloadSettings({ download_dir: picked });
+        downloadStatusMessage = { kind: "ok", text: `已設定下載資料夾：${picked}` };
+      }
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `選擇資料夾失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function openDownloadDir() {
+    try {
+      await invoke("download_open_dir");
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `開啟資料夾失敗：${msg}` };
+      pushToast("error", `開啟資料夾失敗：${msg}`);
+    }
+  }
+
+  async function changeDownloadConcurrency(n: number) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const clamped = await invoke<number>("download_set_concurrency", { maxConcurrency: n });
+      syncLocalDownloadSettings({ max_concurrency: clamped });
+      downloadStatusMessage = { kind: "ok", text: `最大並行下載數已更新為 ${clamped}` };
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `更新並行數失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function startAllDownloads() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_start_all");
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `全部開始失敗：${msg}` };
+      pushToast("error", `全部開始失敗：${msg}`);
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function pauseAllDownloads() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_pause_all");
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `全部暫停失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function retryFailedDownloads() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_retry_failed");
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `重試失敗項失敗：${msg}` };
+      pushToast("error", `重試失敗項失敗：${msg}`);
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function copyAllDownloadLinks() {
+    const links = collectAllDownloadUrls(downloadItems);
+    if (links.length === 0) {
+      pushToast("info", "目前沒有可複製的下載連結");
+      return;
+    }
+    try {
+      const res = await invoke<CopyRdLinksBulkResult>("copy_rd_links_bulk", { links });
+      pushToast("ok", `已複製 ${res.copied} 條下載連結`);
+      flash.flash("dl-copy-all");
+    } catch (e) {
+      pushToast("error", `複製失敗：${errText(e)}`);
+    }
+  }
+
+  async function clearCompletedDownloads() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_clear_completed");
+      downloadStatusMessage = { kind: "info", text: "已清除已完成紀錄（本機檔案仍保留）" };
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `清除失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function startOneDownload(taskId: string) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const updated = await invoke<DownloadItem>("download_start", { taskId });
+      upsertDownloadItem(updated);
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `啟動下載失敗：${msg}` };
+      pushToast("error", `啟動下載失敗：${msg}`);
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function pauseOneDownload(taskId: string) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const updated = await invoke<DownloadItem>("download_pause", { taskId });
+      upsertDownloadItem(updated);
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `暫停下載失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function cancelOneDownload(taskId: string, deletePart: boolean) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const updated = await invoke<DownloadItem>("download_cancel", { taskId, deletePart });
+      upsertDownloadItem(updated);
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `取消下載失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function retryOneDownload(taskId: string) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const updated = await invoke<DownloadItem>("download_retry", { taskId });
+      upsertDownloadItem(updated);
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `重試失敗：${msg}` };
+      pushToast("error", `重試失敗：${msg}`);
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function removeOneDownload(taskId: string) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_remove", { taskId, deletePart: false });
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `移除任務失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function copyOneDownloadLink(taskId: string, url: string) {
+    if (!url || !url.trim()) return;
+    try {
+      const res = await invoke<CopyRdLinksBulkResult>("copy_rd_links_bulk", { links: [url] });
+      if (res.copied > 0) {
+        pushToast("ok", "已複製 1 條下載連結");
+        flash.flash(`dl-link-${taskId}`);
+      }
+    } catch (e) {
+      pushToast("error", `複製失敗：${errText(e)}`);
+    }
+  }
+
   // ---- Cookies & Legacy import & Settings ----------------------------
   async function refreshCookiesStatus() {
     cookiesError = "";
@@ -1958,6 +2266,7 @@
     if (activeNav === "workspace") return "擷取與挑選";
     if (activeNav === "p115") return "115 離線";
     if (activeNav === "rd") return "RD 任務";
+    if (activeNav === "downloads") return "本機下載";
     return "設定";
   });
 </script>
@@ -1970,6 +2279,7 @@
       {workspaceBadge}
       p115Count={ed2kRows.length}
       rdBadge={rdBadgeText}
+      downloadsBadge={downloadsBadgeText}
       onSelect={switchNav}
       onToggleCollapse={() => (sidebarCollapsed = !sidebarCollapsed)}
     />
@@ -2067,6 +2377,7 @@
             {isRetryingPending}
             {pendingMessage}
             flashKeys={flash.keys}
+            downloadCount={downloadItems.length}
             onCancelRdSend={cancelRdSend}
             onCopyRdDownloads={copyRdDownloads}
             onCopyRdRow={copyRdRow}
@@ -2078,6 +2389,33 @@
             onClearAllPending={clearAllPending}
             onGoToWorkspace={() => switchNav("workspace")}
             onGoToSettings={() => jumpToSettings("accounts")}
+            onGoToDownloads={() => switchNav("downloads")}
+          />
+        </div>
+
+        <div hidden={activeNav !== "downloads"}>
+          <DownloadsView
+            items={downloadItems}
+            {downloadDir}
+            maxConcurrency={downloadMaxConcurrency}
+            busyAction={downloadBusy}
+            statusMessage={downloadStatusMessage}
+            flashKeys={flash.keys}
+            onPickDir={pickDownloadDir}
+            onOpenDir={openDownloadDir}
+            onChangeConcurrency={changeDownloadConcurrency}
+            onStartAll={startAllDownloads}
+            onPauseAll={pauseAllDownloads}
+            onRetryFailed={retryFailedDownloads}
+            onCopyAllLinks={copyAllDownloadLinks}
+            onClearCompleted={clearCompletedDownloads}
+            onStartOne={startOneDownload}
+            onPauseOne={pauseOneDownload}
+            onCancelOne={cancelOneDownload}
+            onRetryOne={retryOneDownload}
+            onRemoveOne={removeOneDownload}
+            onCopyOneLink={copyOneDownloadLink}
+            onGoToRdTasks={() => switchNav("rd")}
           />
         </div>
 
