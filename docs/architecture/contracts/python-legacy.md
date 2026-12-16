@@ -2,7 +2,7 @@
 
 > Reference for the Python modules in the repo, split by their current status after M9 Phase 5-B:
 >
-> - **LIVE in `sidecar.exe`** (loaded by the JSONL daemon): `app_logging.py`, `rd_outcome_log.py`, `realdebrid.py`, `javdb_scraper.py`. These four modules are bundled by `spikes/pyinstaller_sidecar/build_sidecar.py` and have first-class contract documentation here.
+> - **LIVE in `sidecar.exe`** (loaded by the JSONL daemon): `app_logging.py`, `rd_outcome_log.py`, `realdebrid.py`, `javdb_scraper.py`, `sehuatang_scraper.py`. These five modules are bundled by `spikes/pyinstaller_sidecar/build_sidecar.py` and have first-class contract documentation here.
 > - **RETIRED, kept under `legacy/`**: `legacy/javdb_magnet_gui.py` (the pre-Tauri Tk desktop app) and its private helper `legacy/_legacy_env.py` (`load_env`, moved out of `realdebrid.py` by F-06). Documented as an overview only — the live source is the canonical reference; this doc just orients readers.
 > - **REMOVED in M9**: `javdb_magnet.py` (standalone CLI, was never imported by anything; deleted in Phase 2). `build.py` (legacy Tk PyInstaller build; replaced by `scripts/build-release.ps1` + `build_sidecar.py`; deleted in Phase 2).
 >
@@ -67,6 +67,7 @@ Imports observed (current state):
 | `rd_outcome_log.py` | ✅ | Outcome log for `cmd_rd_send_magnet` / `cmd_rd_check_pending`. |
 | `realdebrid.py` | ✅ | `RealDebrid` + `RealDebridError` used by `cmd_rd_*`. (`load_env` no longer lives here — see `legacy/_legacy_env.py`.) |
 | `javdb_scraper.py` | ✅ | Provides `JavDBSessionPool`, `create_session`, and `fetch_magnets` for `cmd_fetch_javdb` and `parse_size_gb` for `_record_group_meta`; `parse_file_count` is bundled but only exercised by tests. |
+| `sehuatang_scraper.py` | ✅ | Provides `is_sehuatang_host`, `validate_sehuatang_url`, `create_sehuatang_session`, `parse_sehuatang_html`, `is_sehuatang_challenge_page`, and `fetch_sehuatang_magnets` for `cmd_fetch_sehuatang`. |
 | `legacy/javdb_magnet_gui.py` | ❌ | M9 Phase 5-A removed the `--hidden-import` for it; PyInstaller no longer drags Tk/ttk/messagebox into the bundle (-3.02 MiB). |
 | `legacy/_legacy_env.py` | ❌ | Only imported by the retired GUI and `tests/test_legacy_env.py`. |
 
@@ -846,3 +847,40 @@ When porting / refactoring the Python core, the following must remain true (unit
   - `smart` with code match: returns code-matching videos passing `min_size_mb`; if none pass, returns the code matches anyway (avoid empty result).
   - `smart` without code match: applies `min_size_mb` filter to videos; if empty, falls back to single largest file.
 - `parse_size_gb` and `parse_file_count` (now imported from `javdb_scraper`): the same regex contract documented in §5 above. Test classes `ParseSizeGB` (6 cases) and `ParseFileCount` (4 cases).
+
+---
+
+## 7. `sehuatang_scraper.py`
+
+Pure HTTP + Discuz HTML parser for `sehuatang.org` threads, physically isolated from `javdb_scraper.py` (no shared session, cookie, or logger state).
+
+### `is_sehuatang_host(host: str) -> bool`  *([sehuatang_scraper.py:97](../../../sehuatang_scraper.py#L97))*
+
+- Returns `True` iff `host` (lowercased, trailing `.` stripped) equals `sehuatang.org` or ends with `.sehuatang.org`.
+
+### `validate_sehuatang_url(url: Any) -> Optional[tuple[str, str]]`  *([sehuatang_scraper.py:105](../../../sehuatang_scraper.py#L105))*
+
+- Strict HTTPS allowlist validator. Rejects non-string/empty, backslashes or control chars (`< 0x20` or `0x7F`), non-`https://` scheme, embedded `username`/`password`, or hosts failing `is_sehuatang_host`.
+- Returns `None` on valid URL, or `("bad_request", <reason>)` on failure.
+
+### `create_sehuatang_session() -> tuple[object, str]`  *([sehuatang_scraper.py:127](../../../sehuatang_scraper.py#L127))*
+
+- Creates an isolated HTTP session configured with `Referer: https://www.sehuatang.org/` and Chrome 124 headers.
+- Uses `curl_cffi.requests.Session(impersonate="chrome124")` if available (returning `(session, "curl_cffi")`), else falls back to `requests.Session()` (returning `(session, "requests")`).
+
+### `parse_sehuatang_html(html_text: str) -> dict`  *([sehuatang_scraper.py:430](../../../sehuatang_scraper.py#L430))*
+
+- Parses Discuz thread HTML via `_SehuatangHTMLParser`.
+- Extracts `title` (from `#thread_subject` or `<title>` minus Discuz suffix, fallback `"未知"`), `date` (from `normalize_discuz_date`), `magnets` (prioritizing `blockcode` → `anchor` → `text` inside first `td.t_f`, deduplicated by BTIH), `code` (from `title` or first `dn`), `has_thread_dom`, and `raw_title`.
+
+### `is_sehuatang_challenge_page(html_text: str, parsed: dict) -> bool`  *([sehuatang_scraper.py:507](../../../sehuatang_scraper.py#L507))*
+
+- Returns `False` if `parsed["magnets"]` is non-empty or `parsed["has_thread_dom"]` is `True`.
+- Otherwise returns `True` if `raw_title` matches `_CHALLENGE_TITLES` / `_CHALLENGE_TITLE_SUBSTRS`, `html_text` contains `_CHALLENGE_HTML_MARKERS`, or stripped `html_text` length `< 2000`.
+
+### `fetch_sehuatang_magnets(url: str, session, cookies: dict) -> dict`  *([sehuatang_scraper.py:547](../../../sehuatang_scraper.py#L547))*
+
+- Resolves transport URL via `_resolve_sehuatang_transport_url(url)` (honors `JAVDB_TEST_SEHUATANG_BASE` env var **only** when it is a loopback HTTP URL).
+- Calls `session.get(transport_url, cookies=cookies, timeout=30, allow_redirects=False)`.
+- Non-200 status returns `{"url": url, "error": ..., "code": "", "title": "", "magnets": []}` (with optional `retry_after` on 429/503).
+- On 200: decodes HTML, runs `parse_sehuatang_html`, and if `is_sehuatang_challenge_page` is `True`, returns `error: "cloudflare_block"` (or verification/age gate). Otherwise returns `{"url", "code", "title", "magnets"}`.

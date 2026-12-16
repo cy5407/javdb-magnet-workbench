@@ -20,7 +20,8 @@ use crate::path_manager::PathManager;
 use crate::pending::PendingStore;
 use crate::sidecar_manager::SidecarManager;
 use crate::{
-    commands, cookie_store, load_handshake_inputs, p115_store, secret_store, settings,
+    commands, cookie_store, load_handshake_inputs, p115_store, secret_store,
+    sehuatang_cookie_store, settings,
     TauriEventSink,
 };
 
@@ -210,6 +211,7 @@ pub fn cleanup_e2e_keyring() -> Result<(), String> {
     let svc = secret_store::keyring_service();
     validate_cleanup_service_name(svc.as_ref())?;
     p115_store::delete_p115_cookies()?;
+    sehuatang_cookie_store::delete_sehuatang_cookies()?;
     secret_store::delete_rd_token()?;
     cookie_store::delete_cookies()?;
     Ok(())
@@ -246,6 +248,13 @@ async fn dispatch_invoke(
             let batch_id = req_str(&args, "batch_id")?;
             to_json_value(
                 commands::fetch_javdb(app.state::<SidecarManager>(), url, batch_id).await,
+            )
+        }
+        "fetch_sehuatang" => {
+            let url = req_str(&args, "url")?;
+            let batch_id = req_str(&args, "batch_id")?;
+            to_json_value(
+                commands::fetch_sehuatang(app.state::<SidecarManager>(), url, batch_id).await,
             )
         }
         "copy_magnet" => {
@@ -613,6 +622,18 @@ async fn dispatch_invoke(
         "p115_task_list" => {
             let page: Option<u32> = opt_json(&args, "page")?;
             to_json_value(commands::p115_task_list(app.state::<SidecarManager>(), page).await)
+        }
+        "get_sehuatang_cookies_status" => {
+            to_json_value(commands::get_sehuatang_cookies_status().await)
+        }
+        "save_sehuatang_cookies" => {
+            let cookies = req_str(&args, "cookies")?;
+            to_json_value(
+                commands::save_sehuatang_cookies(app.state::<SidecarManager>(), cookies).await,
+            )
+        }
+        "clear_sehuatang_cookies" => {
+            to_json_value(commands::clear_sehuatang_cookies(app.state::<SidecarManager>()).await)
         }
         "plugin:shell|open" => {
             let target = req_str(&args, "path")?;
@@ -987,6 +1008,7 @@ pub fn run_cli() -> i32 {
         inputs.cookies,
         inputs.rd_token,
         inputs.p115_cookies,
+        inputs.sehuatang_cookies,
         inputs.settings,
         paths,
     )) {

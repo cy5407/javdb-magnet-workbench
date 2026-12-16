@@ -49,7 +49,7 @@
         </button>
       </div>
       <p class="hint">
-        可一次混貼 <code>https://javdb.com/v/...</code>、<code>magnet:?xt=...</code>、<code>ed2k://</code>，系統將自動分流至對應工作台。
+        可一次混貼 <code>https://javdb.com/v/...</code>、<code>https://www.sehuatang.org/...</code>、<code>magnet:?xt=...</code>、<code>ed2k://</code>，系統將自動分流至對應工作台。
       </p>
       <textarea
         id="quick-paste-textarea"
@@ -57,7 +57,7 @@
         rows="6"
         bind:value={inputText}
         spellcheck="false"
-        placeholder="https://javdb.com/v/...&#10;magnet:?xt=urn:btih:...&#10;ed2k://|file|Example.mp4|123456789|0123456789abcdef0123456789abcdef|/"
+        placeholder="https://javdb.com/v/...&#10;https://www.sehuatang.org/...&#10;magnet:?xt=urn:btih:...&#10;ed2k://|file|Example.mp4|123456789|0123456789abcdef0123456789abcdef|/"
         disabled={busy}
       ></textarea>
       {#if errorText}

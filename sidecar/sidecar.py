@@ -52,14 +52,16 @@ for _stream in (sys.stdin, sys.stdout, sys.stderr):
 from javdb_scraper import JavDBSessionPool, create_session, fetch_magnets, parse_size_gb  # noqa: E402
 import p115  # noqa: E402
 import rd_outcome_log  # noqa: E402
+import sehuatang_scraper  # noqa: E402
 
 PROTOCOL_VERSION = 1
 SIDECAR_VERSION = "0.1.0"
 _MAX_SIDECAR_WORKERS = 24
 _MAX_JAVDB_WORKERS = 24
 _MAX_RD_WORKERS = 12
-_CONCURRENT_COMMANDS = frozenset({"fetch_javdb", "rd_send_magnet", "rd_check_pending"})
+_CONCURRENT_COMMANDS = frozenset({"fetch_javdb", "fetch_sehuatang", "rd_send_magnet", "rd_check_pending"})
 MAX_FETCH_RETRY_AFTER_SECONDS = 60.0
+SEHUATANG_COOKIES_MAX_BYTES = sehuatang_scraper.SEHUATANG_COOKIES_MAX_BYTES
 
 # Per-call input limits to prevent attacker-controlled HTML / IPC payloads
 # from ballooning state.magnets. Numbers calibrated to comfortably exceed
@@ -241,6 +243,9 @@ class DaemonState:
         self.rd_session = None
         self.rd_pool = None
         self.javdb_pool: Optional[JavDBSessionPool] = None
+        # Sehuatang state (strictly isolated from JavDB/RD/115)
+        self.sehuatang_cookies: dict[str, str] = {}
+        self.sehuatang_pool: Optional[JavDBSessionPool] = None
         # 115 cloud offline state (strictly isolated from RD/magnets)
         self.p115_cookies: dict[str, str] = {}
         self.p115_session = None
@@ -310,6 +315,33 @@ _HANDSHAKE_P115_COOKIES_WARNING = {
     ),
 }
 
+_HANDSHAKE_SEHUATANG_COOKIES_WARNING = {
+    "code": "sehuatang_cookies_invalid",
+    "message": (
+        "sehuatang_cookies from handshake was not well-formed; "
+        "the value has been dropped"
+    ),
+}
+
+
+def _parse_sehuatang_cookies(raw: Any) -> Optional[dict[str, str]]:
+    """Validate and parse Sehuatang Cookie header string. Returns None if invalid."""
+    if not isinstance(raw, str):
+        return None
+    if any(ord(c) < 0x20 or ord(c) == 0x7F for c in raw):
+        return None
+    if len(raw.encode("utf-8")) > SEHUATANG_COOKIES_MAX_BYTES:
+        return None
+    trimmed = raw.strip()
+    if trimmed.lower().startswith("cookie:"):
+        trimmed = trimmed[7:].strip()
+    if not trimmed:
+        return None
+    parsed = {k: v for k, v in parse_cookie_string(trimmed).items() if k}
+    if not parsed:
+        return None
+    return parsed
+
 
 def cmd_handshake(state: DaemonState, req: dict) -> dict:
     cookies_raw = req.get("cookies")
@@ -351,6 +383,23 @@ def cmd_handshake(state: DaemonState, req: dict) -> dict:
     if state.p115_cookies != new_p115_cookies:
         _close_p115_session(state)
     state.p115_cookies = new_p115_cookies
+
+    raw_sht = req.get("sehuatang_cookies")
+    if raw_sht is None or (isinstance(raw_sht, str) and not raw_sht.strip()):
+        new_sht_cookies: dict[str, str] = {}
+    elif isinstance(raw_sht, str):
+        parsed_sht = _parse_sehuatang_cookies(raw_sht)
+        if parsed_sht is not None:
+            new_sht_cookies = parsed_sht
+        else:
+            warnings.append(dict(_HANDSHAKE_SEHUATANG_COOKIES_WARNING))
+            new_sht_cookies = {}
+    else:
+        warnings.append(dict(_HANDSHAKE_SEHUATANG_COOKIES_WARNING))
+        new_sht_cookies = {}
+    if state.sehuatang_cookies != new_sht_cookies:
+        _close_sehuatang_pool(state)
+    state.sehuatang_cookies = new_sht_cookies
 
     settings_raw = req.get("settings")
     state.settings = _normalize_runtime_settings(settings_raw)
@@ -461,6 +510,7 @@ def _record_group_meta(
     code: str,
     rows: list[dict],
     batch_id: str | None = None,
+    source: str = "javdb",
 ) -> None:
     """Remember each row's scraped fields + its rank inside this fetch.
 
@@ -509,7 +559,7 @@ def _record_group_meta(
         # log a class the user never saw — and rank is unrecoverable once
         # overwritten. Manual metadata is the opposite case and must still be
         # upgraded: it only ever carries a `dn=`.
-        if (prev is not None and prev.get("source") == "javdb"
+        if (prev is not None and prev.get("source") in ("javdb", "sehuatang")
                 and prev.get("_batch_id") == batch_id):
             continue
         state.magnet_meta[hid] = {
@@ -518,7 +568,7 @@ def _record_group_meta(
             "size": r.get("size", ""),
             "tags": list(r.get("tags", []) or []),
             "date": r.get("date", ""),
-            "source": "javdb",
+            "source": source,
             # Internal ownership marker only; rd_outcome_log copies an
             # explicit allowlist of public metadata fields and never emits it.
             "_batch_id": batch_id,
@@ -542,7 +592,7 @@ def _begin_scrape_meta_batch(state: DaemonState, batch_id: str | None) -> None:
         return
     for hid in list(state.magnet_meta):
         meta = state.magnet_meta[hid]
-        if meta.get("source") != "javdb":
+        if meta.get("source") not in ("javdb", "sehuatang"):
             continue
         manual = state.manual_meta.get(hid)
         if manual is None:
@@ -679,6 +729,97 @@ def cmd_fetch_javdb(state: DaemonState, req: dict) -> dict:
             result.get("code", "") or "",
             magnets_out,
             batch_id=batch_id,
+        )
+
+    return _ok(req, {
+        "result": {
+            "engine": engine,
+            "url": url,
+            "code": result.get("code", "") or "",
+            "title": result.get("title", "") or "",
+            "magnet_count": len(magnets_out),
+            "magnets": magnets_out,
+        }
+    })
+
+
+def cmd_fetch_sehuatang(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before fetch_sehuatang")
+    url = req.get("url")
+    batch_id = req.get("batch_id")
+    batch_err = _validate_batch_id(batch_id)
+    if batch_err is not None:
+        return _err(req, batch_err[0], batch_err[1])
+    assert isinstance(batch_id, str)
+
+    with state.lock:
+        _begin_scrape_meta_batch(state, batch_id)
+        cookies = dict(state.sehuatang_cookies)
+        pool = state.sehuatang_pool
+
+    url_err = sehuatang_scraper.validate_sehuatang_url(url)
+    if url_err is not None:
+        return _err(req, url_err[0], url_err[1])
+    assert isinstance(url, str)
+
+    try:
+        if pool is not None:
+            session, engine, gen = pool.acquire()
+            broken = False
+            try:
+                result = sehuatang_scraper.fetch_sehuatang_magnets(url, session, cookies)
+                if "403" in (result.get("error", "") or ""):
+                    broken = True
+            except Exception:
+                broken = True
+                raise
+            finally:
+                pool.release(session, engine, gen, broken=broken)
+        else:
+            session, engine = sehuatang_scraper.create_sehuatang_session()
+            try:
+                result = sehuatang_scraper.fetch_sehuatang_magnets(url, session, cookies)
+            finally:
+                if hasattr(session, "close"):
+                    session.close()
+    except Exception as e:
+        return _err(req, "network", f"fetch failed: {type(e).__name__}")
+
+    error = result.get("error", "") or ""
+    if error:
+        if "403" in error:
+            return _err(
+                req,
+                "cloudflare_block",
+                "Sehuatang returned 403 / verification gate — 請至設定更新色花堂 Cookies",
+            )
+        if "redirect" in error:
+            return _err(
+                req,
+                "cloudflare_block",
+                "Sehuatang returned 403 / redirect to verification — 請至設定更新色花堂 Cookies",
+            )
+        retry_after = result.get("retry_after")
+        if (
+            isinstance(retry_after, (int, float))
+            and not isinstance(retry_after, bool)
+            and math.isfinite(retry_after)
+            and retry_after >= 0
+        ):
+            capped = round(min(float(retry_after), MAX_FETCH_RETRY_AFTER_SECONDS), 2)
+            return _err(req, "network", f"{error} (Retry-After: {capped:g}s)")
+        return _err(req, "network", error)
+
+    with state.lock:
+        magnets_out = _process_scraped_magnets(state, result.get("magnets", []) or [])
+        state.fetch_seq += 1
+        _record_group_meta(
+            state,
+            result.get("code", "") or "",
+            magnets_out,
+            batch_id=batch_id,
+            source="sehuatang",
         )
 
     return _ok(req, {
@@ -866,6 +1007,29 @@ def cmd_set_cookies(state: DaemonState, req: dict) -> dict:
         _close_javdb_pool(state)
     state.cookies = new_cookies
     return _ok(req, {"set": bool(state.cookies)})
+
+
+def cmd_sehuatang_set_cookies(state: DaemonState, req: dict) -> dict:
+    if not state.handshake_done:
+        return _err(req, "bad_request", "handshake required before sehuatang_set_cookies")
+    cookies = req.get("cookies")
+    if cookies is None:
+        _close_sehuatang_pool(state)
+        state.sehuatang_cookies = {}
+        return _ok(req, {"set": False})
+    if not isinstance(cookies, str):
+        return _err(req, "bad_request", "cookies must be a string when provided")
+    if not cookies.strip():
+        _close_sehuatang_pool(state)
+        state.sehuatang_cookies = {}
+        return _ok(req, {"set": False})
+    new_cookies = _parse_sehuatang_cookies(cookies)
+    if new_cookies is None:
+        return _err(req, "sehuatang_cookies_invalid", "sehuatang_cookies_invalid")
+    if state.sehuatang_cookies != new_cookies:
+        _close_sehuatang_pool(state)
+    state.sehuatang_cookies = new_cookies
+    return _ok(req, {"set": True})
 
 
 def cmd_cancel(state: DaemonState, req: dict) -> dict:
@@ -1486,6 +1650,15 @@ def _close_javdb_pool(state: DaemonState) -> None:
             pass
 
 
+def _close_sehuatang_pool(state: DaemonState) -> None:
+    pool = getattr(state, "sehuatang_pool", None)
+    if pool is not None:
+        try:
+            pool.close_all()
+        except Exception:
+            pass
+
+
 def _close_rd_session(state: DaemonState) -> None:
     session = getattr(state, "rd_session", None)
     if session is not None:
@@ -1829,6 +2002,7 @@ def cmd_shutdown(state: DaemonState, req: dict) -> dict:
     _close_rd_session(state)
     _close_p115_session(state)
     _close_javdb_pool(state)
+    _close_sehuatang_pool(state)
     return _ok(req)
 
 
@@ -1837,12 +2011,14 @@ DISPATCH = {
     "handshake": cmd_handshake,
     "ping": cmd_ping,
     "fetch_javdb": cmd_fetch_javdb,
+    "fetch_sehuatang": cmd_fetch_sehuatang,
     "resolve_magnet": cmd_resolve_magnet,
     "resolve_magnets": cmd_resolve_magnets,
     "forget_magnets": cmd_forget_magnets,
     "register_magnets": cmd_register_magnets,
     "update_settings": cmd_update_settings,
     "set_cookies": cmd_set_cookies,
+    "sehuatang_set_cookies": cmd_sehuatang_set_cookies,
     "cancel": cmd_cancel,
     "shutdown": cmd_shutdown,
     "rd_user": cmd_rd_user,
@@ -1909,6 +2085,12 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
             max_size=_MAX_SIDECAR_WORKERS,
             factory=lambda: create_session(),
         )
+    owns_sehuatang_pool = state.sehuatang_pool is None
+    if owns_sehuatang_pool:
+        state.sehuatang_pool = JavDBSessionPool(
+            max_size=_MAX_SIDECAR_WORKERS,
+            factory=lambda: sehuatang_scraper.create_sehuatang_session(),
+        )
     emit_lock = threading.Lock()
     pipe_broken = threading.Event()
     in_flight: set[concurrent.futures.Future] = set()
@@ -1970,7 +2152,11 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
                 done = {f for f in in_flight if f.done()}
                 if done:
                     in_flight.difference_update(done)
-                target_exec = javdb_executor if cmd == "fetch_javdb" else rd_executor
+                target_exec = (
+                    javdb_executor
+                    if cmd in ("fetch_javdb", "fetch_sehuatang")
+                    else rd_executor
+                )
                 in_flight.add(target_exec.submit(_run_worker, req))
                 continue
 
@@ -1989,6 +2175,9 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
         _close_javdb_pool(state)
         if owns_pool:
             state.javdb_pool = None
+        _close_sehuatang_pool(state)
+        if owns_sehuatang_pool:
+            state.sehuatang_pool = None
 
 
 # ---------------------------------------------------------------------------

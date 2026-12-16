@@ -1564,16 +1564,18 @@ class RdCheckPending(unittest.TestCase):
 class RdDispatchRegistration(unittest.TestCase):
     def test_dispatch_surface_and_handshake_guards_match_contract(self):
         expected_commands = {
-            "hello", "handshake", "ping", "fetch_javdb", "resolve_magnet",
-            "resolve_magnets", "forget_magnets", "register_magnets",
-            "update_settings", "set_cookies", "cancel", "shutdown", "rd_user",
+            "hello", "handshake", "ping", "fetch_javdb", "fetch_sehuatang",
+            "resolve_magnet", "resolve_magnets", "forget_magnets",
+            "register_magnets", "update_settings", "set_cookies",
+            "sehuatang_set_cookies", "cancel", "shutdown", "rd_user",
             "rd_set_token", "rd_send_magnet", "rd_check_pending",
             "p115_qr_start", "p115_qr_poll", "p115_qr_exchange",
             "p115_set_cookies", "p115_check_session", "p115_register_ed2k",
             "p115_forget_ed2k", "p115_add_offline", "p115_task_list",
         }
         expected_guarded = {
-            "fetch_javdb", "set_cookies", "rd_user", "rd_set_token",
+            "fetch_javdb", "fetch_sehuatang", "set_cookies",
+            "sehuatang_set_cookies", "rd_user", "rd_set_token",
             "rd_send_magnet", "rd_check_pending",
             "p115_qr_start", "p115_qr_poll", "p115_qr_exchange",
             "p115_set_cookies", "p115_check_session", "p115_register_ed2k",
@@ -2710,6 +2712,297 @@ class RdConcurrencyTests(unittest.TestCase):
         self.assertTrue(by_id[5]["ok"])
         for i in range(4):
             self.assertTrue(by_id[10 + i]["ok"], by_id[10 + i])
+
+
+class SehuatangProtocolTests(unittest.TestCase):
+    def test_sehuatang_cookie_isolation_javdb_cookies_never_sent_to_sehuatang(self):
+        state = sd.DaemonState()
+        javdb_sess = mock.MagicMock()
+        sht_sess = mock.MagicMock()
+        state.javdb_pool = sd.JavDBSessionPool(max_size=2, factory=lambda: (javdb_sess, "mock_jdb"))
+        state.sehuatang_pool = sd.JavDBSessionPool(max_size=2, factory=lambda: (sht_sess, "mock_sht"))
+
+        sd.dispatch(state, {
+            "request_id": 1,
+            "cmd": "handshake",
+            "protocol_version": 1,
+            "cookies": "_jdb_session=abc; cf_clearance=xyz; locale=zh",
+            "sehuatang_cookies": "_safe=sht_ok; cPNj_2132_auth=sht_auth",
+        })
+
+        seen_calls = []
+
+        def fake_fetch(url, session, cookies):
+            seen_calls.append((url, session, dict(cookies)))
+            return {
+                "url": url,
+                "code": "SSIS-001",
+                "title": "SSIS-001",
+                "magnets": [{
+                    "name": "SSIS-001",
+                    "size": "",
+                    "tags": [],
+                    "date": "2024-10-29",
+                    "magnet": f"magnet:?xt=urn:btih:{'a'*40}&dn=SSIS-001",
+                }],
+                "error": "",
+            }
+
+        with mock.patch.object(sd.sehuatang_scraper, "fetch_sehuatang_magnets", side_effect=fake_fetch):
+            resp = sd.dispatch(state, {
+                "request_id": 2,
+                "cmd": "fetch_sehuatang",
+                "url": "https://www.sehuatang.org/thread-123-1-1.html",
+                "batch_id": "b-1",
+            })
+
+        self.assertTrue(resp["ok"], resp)
+        self.assertEqual(len(seen_calls), 1)
+        _url, used_session, sent_cookies = seen_calls[0]
+        self.assertIs(used_session, sht_sess)
+        self.assertIsNot(used_session, javdb_sess)
+        self.assertEqual(sent_cookies, {"_safe": "sht_ok", "cPNj_2132_auth": "sht_auth"})
+        self.assertNotIn("_jdb_session", sent_cookies)
+        self.assertNotIn("cf_clearance", sent_cookies)
+        self.assertEqual(resp["result"]["engine"], "mock_sht")
+
+    def test_sehuatang_cookie_isolation_sehuatang_cookies_never_sent_to_javdb(self):
+        state = sd.DaemonState()
+        javdb_sess = mock.MagicMock()
+        sht_sess = mock.MagicMock()
+        state.javdb_pool = sd.JavDBSessionPool(max_size=2, factory=lambda: (javdb_sess, "mock_jdb"))
+        state.sehuatang_pool = sd.JavDBSessionPool(max_size=2, factory=lambda: (sht_sess, "mock_sht"))
+
+        sd.dispatch(state, {
+            "request_id": 1,
+            "cmd": "handshake",
+            "protocol_version": 1,
+            "cookies": "_jdb_session=abc",
+            "sehuatang_cookies": "_safe=sht_ok; cPNj_2132_auth=sht_auth",
+        })
+
+        seen_calls = []
+
+        def fake_javdb_fetch(url, session, cookies):
+            seen_calls.append((url, session, dict(cookies)))
+            return {
+                "url": url,
+                "code": "ABC-123",
+                "title": "ABC-123",
+                "magnets": [],
+                "error": "",
+            }
+
+        with mock.patch.object(sd, "fetch_magnets", side_effect=fake_javdb_fetch):
+            resp = sd.dispatch(state, {
+                "request_id": 2,
+                "cmd": "fetch_javdb",
+                "url": "https://javdb.com/v/abc",
+                "batch_id": "b-1",
+            })
+
+        self.assertTrue(resp["ok"], resp)
+        self.assertEqual(len(seen_calls), 1)
+        _url, used_session, sent_cookies = seen_calls[0]
+        self.assertIs(used_session, javdb_sess)
+        self.assertIsNot(used_session, sht_sess)
+        self.assertEqual(sent_cookies, {"_jdb_session": "abc"})
+        self.assertNotIn("_safe", sent_cookies)
+        self.assertNotIn("cPNj_2132_auth", sent_cookies)
+
+    def test_fetch_sehuatang_rejects_javdb_and_evil_hosts(self):
+        state = sd.DaemonState()
+        sd.dispatch(state, {"request_id": 1, "cmd": "handshake", "protocol_version": 1})
+        for bad_url in (
+            "https://javdb.com/v/abc",
+            "http://www.sehuatang.org/thread-1-1-1.html",
+            "https://evilsehuatang.org/thread-1-1-1.html",
+            "https://sehuatang.org.evil.com/thread-1-1-1.html",
+        ):
+            resp = sd.dispatch(state, {
+                "request_id": 2,
+                "cmd": "fetch_sehuatang",
+                "url": bad_url,
+                "batch_id": "b-1",
+            })
+            self.assertFalse(resp["ok"], bad_url)
+            self.assertEqual(resp["error"]["code"], "bad_request", bad_url)
+
+    def test_fetch_javdb_still_rejects_sehuatang_host(self):
+        state = sd.DaemonState()
+        sd.dispatch(state, {"request_id": 1, "cmd": "handshake", "protocol_version": 1})
+        resp = sd.dispatch(state, {
+            "request_id": 2,
+            "cmd": "fetch_javdb",
+            "url": "https://www.sehuatang.org/thread-1-1-1.html",
+            "batch_id": "b-1",
+        })
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"]["code"], "bad_request")
+
+    def test_sehuatang_set_cookies_lifecycle_and_pool_invalidation(self):
+        state = sd.DaemonState()
+        # Handshake gate
+        r0 = sd.dispatch(state, {"request_id": 1, "cmd": "sehuatang_set_cookies", "cookies": "a=1"})
+        self.assertFalse(r0["ok"])
+        self.assertEqual(r0["error"]["code"], "bad_request")
+
+        sd.dispatch(state, {"request_id": 2, "cmd": "handshake", "protocol_version": 1})
+        pool = mock.MagicMock()
+        state.sehuatang_pool = pool
+
+        # Invalid control char rejected without touching pool
+        r_bad = sd.dispatch(state, {"request_id": 3, "cmd": "sehuatang_set_cookies", "cookies": "a=1\r\nb=2"})
+        self.assertFalse(r_bad["ok"])
+        self.assertEqual(r_bad["error"]["code"], "sehuatang_cookies_invalid")
+        pool.close_all.assert_not_called()
+
+        # Set valid cookies -> closes old pool
+        r_set = sd.dispatch(state, {"request_id": 4, "cmd": "sehuatang_set_cookies", "cookies": "Cookie: _safe=1; k=v"})
+        self.assertTrue(r_set["ok"])
+        self.assertTrue(r_set["set"])
+        self.assertEqual(state.sehuatang_cookies, {"_safe": "1", "k": "v"})
+        self.assertEqual(pool.close_all.call_count, 1)
+
+        # Update to different cookies -> closes pool again
+        r_upd = sd.dispatch(state, {"request_id": 5, "cmd": "sehuatang_set_cookies", "cookies": "_safe=2"})
+        self.assertTrue(r_upd["ok"])
+        self.assertTrue(r_upd["set"])
+        self.assertEqual(pool.close_all.call_count, 2)
+
+        # Clear with None -> closes pool & clears dict
+        r_clr = sd.dispatch(state, {"request_id": 6, "cmd": "sehuatang_set_cookies", "cookies": None})
+        self.assertTrue(r_clr["ok"])
+        self.assertFalse(r_clr["set"])
+        self.assertEqual(state.sehuatang_cookies, {})
+        self.assertEqual(pool.close_all.call_count, 3)
+
+    def test_handshake_accepts_and_validates_sehuatang_cookies(self):
+        state = sd.DaemonState()
+        r_ok = sd.dispatch(state, {
+            "request_id": 1,
+            "cmd": "handshake",
+            "protocol_version": 1,
+            "sehuatang_cookies": "_safe=abc; cPNj_2132_auth=xyz",
+        })
+        self.assertTrue(r_ok["ok"])
+        self.assertNotIn("warnings", r_ok)
+        self.assertEqual(state.sehuatang_cookies, {"_safe": "abc", "cPNj_2132_auth": "xyz"})
+
+        # Oversized or CRLF -> dropped with warning, never echoes dirty value
+        secret_dirty = "SECRET_VAL\r\nevil=1"
+        r_crlf = sd.dispatch(state, {
+            "request_id": 2,
+            "cmd": "handshake",
+            "protocol_version": 1,
+            "sehuatang_cookies": secret_dirty,
+        })
+        self.assertTrue(r_crlf["ok"])
+        self.assertEqual(state.sehuatang_cookies, {})
+        codes = [w["code"] for w in r_crlf.get("warnings", [])]
+        self.assertIn("sehuatang_cookies_invalid", codes)
+        self.assertNotIn("SECRET_VAL", str(r_crlf))
+
+        too_big = "k=" + ("x" * (sd.SEHUATANG_COOKIES_MAX_BYTES + 10))
+        r_big = sd.dispatch(state, {
+            "request_id": 3,
+            "cmd": "handshake",
+            "protocol_version": 1,
+            "sehuatang_cookies": too_big,
+        })
+        self.assertTrue(r_big["ok"])
+        self.assertEqual(state.sehuatang_cookies, {})
+        codes_big = [w["code"] for w in r_big.get("warnings", [])]
+        self.assertIn("sehuatang_cookies_invalid", codes_big)
+
+    def test_fetch_sehuatang_challenge_maps_to_cloudflare_block(self):
+        state = sd.DaemonState()
+        sht_sess = mock.MagicMock()
+        pool = sd.JavDBSessionPool(max_size=2, factory=lambda: (sht_sess, "mock_sht"))
+        state.sehuatang_pool = pool
+        sd.dispatch(state, {"request_id": 1, "cmd": "handshake", "protocol_version": 1})
+
+        with mock.patch.object(
+            sd.sehuatang_scraper,
+            "fetch_sehuatang_magnets",
+            return_value={
+                "url": "https://www.sehuatang.org/thread-1-1-1.html",
+                "code": "",
+                "title": "",
+                "magnets": [],
+                "error": "HTTP 403 (sehuatang verification/age gate)",
+            },
+        ):
+            resp = sd.dispatch(state, {
+                "request_id": 2,
+                "cmd": "fetch_sehuatang",
+                "url": "https://www.sehuatang.org/thread-1-1-1.html",
+                "batch_id": "b-1",
+            })
+
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"]["code"], "cloudflare_block")
+
+    def test_fetch_sehuatang_interns_magnets_and_batch_meta_cleanup(self):
+        state = sd.DaemonState()
+        sht_sess = mock.MagicMock()
+        state.sehuatang_pool = sd.JavDBSessionPool(max_size=2, factory=lambda: (sht_sess, "mock_sht"))
+        sd.dispatch(state, {"request_id": 1, "cmd": "handshake", "protocol_version": 1})
+
+        full_uri = f"magnet:?xt=urn:btih:{'c'*40}&dn=FC2-PPV-1234567"
+        with mock.patch.object(
+            sd.sehuatang_scraper,
+            "fetch_sehuatang_magnets",
+            return_value={
+                "url": "https://www.sehuatang.org/thread-10-1-1.html",
+                "code": "FC2-PPV-1234567",
+                "title": "FC2-PPV-1234567 測試",
+                "magnets": [{
+                    "name": "FC2-PPV-1234567",
+                    "size": "",
+                    "tags": [],
+                    "date": "2024-10-29",
+                    "magnet": full_uri,
+                }],
+                "error": "",
+            },
+        ):
+            r1 = sd.dispatch(state, {
+                "request_id": 2,
+                "cmd": "fetch_sehuatang",
+                "url": "https://www.sehuatang.org/thread-10-1-1.html",
+                "batch_id": "batch-1",
+            })
+
+        self.assertTrue(r1["ok"], r1)
+        hid = r1["result"]["magnets"][0]["handle_id"]
+        self.assertIn(hid, state.magnet_meta)
+        self.assertEqual(state.magnet_meta[hid]["source"], "sehuatang")
+
+        resolved = sd.dispatch(state, {"request_id": 3, "cmd": "resolve_magnet", "handle_id": hid})
+        self.assertTrue(resolved["ok"])
+        self.assertEqual(resolved["magnet"], full_uri)
+
+        # Starting a new batch cleans up old sehuatang web meta
+        with mock.patch.object(
+            sd.sehuatang_scraper,
+            "fetch_sehuatang_magnets",
+            return_value={
+                "url": "https://www.sehuatang.org/thread-20-1-1.html",
+                "code": "SSIS-002",
+                "title": "SSIS-002",
+                "magnets": [],
+                "error": "",
+            },
+        ):
+            r2 = sd.dispatch(state, {
+                "request_id": 4,
+                "cmd": "fetch_sehuatang",
+                "url": "https://www.sehuatang.org/thread-20-1-1.html",
+                "batch_id": "batch-2",
+            })
+        self.assertTrue(r2["ok"])
+        self.assertNotIn(hid, state.magnet_meta)
 
 
 if __name__ == "__main__":

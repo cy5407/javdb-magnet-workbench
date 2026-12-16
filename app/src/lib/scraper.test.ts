@@ -3,6 +3,9 @@ import {
   applyScrapeProgressForRun,
   CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE,
   DEFAULT_CF_BLOCK_TRIP_THRESHOLD,
+  isAllowedJavdbUrl,
+  isAllowedScrapeUrl,
+  isAllowedSehuatangUrl,
   isCloudflareBlockError,
   isRateLimitError,
   MAX_RETRY_AFTER_MS,
@@ -11,6 +14,8 @@ import {
   parseUrlBatch,
   randomDelayMs,
   scrapeBatch,
+  SEHUATANG_ALLOWED_HOST,
+  selectFetchCommand,
 } from "./scraper";
 import type { FetchResult } from "./types";
 
@@ -84,6 +89,65 @@ describe("parseUrlBatch", () => {
       "https://www.javdb.com/v/B",
       "https://JAVDB.COM/v/C",
     ]);
+  });
+
+  it("accepts sehuatang.org and *.sehuatang.org HTTPS URLs", () => {
+    const raw = [
+      "https://www.sehuatang.org/forum.php?mod=viewthread&tid=123",
+      "https://sehuatang.org/thread-456-1-1.html",
+      "https://sub.sehuatang.org/forum.php?mod=viewthread&tid=789",
+    ].join("\n");
+    expect(parseUrlBatch(raw)).toEqual([
+      "https://www.sehuatang.org/forum.php?mod=viewthread&tid=123",
+      "https://sehuatang.org/thread-456-1-1.html",
+      "https://sub.sehuatang.org/forum.php?mod=viewthread&tid=789",
+    ]);
+  });
+
+  it("mixes JavDB and Sehuatang URLs and dedupes", () => {
+    const raw = [
+      "https://javdb.com/v/A",
+      "https://www.sehuatang.org/forum.php?mod=viewthread&tid=123",
+      "https://javdb.com/v/A",
+      "https://sehuatang.org/thread-456-1-1.html",
+      "https://www.sehuatang.org/forum.php?mod=viewthread&tid=123",
+    ].join("\n");
+    expect(parseUrlBatch(raw)).toEqual([
+      "https://javdb.com/v/A",
+      "https://www.sehuatang.org/forum.php?mod=viewthread&tid=123",
+      "https://sehuatang.org/thread-456-1-1.html",
+    ]);
+  });
+
+  it("rejects http, lookalike hosts, credentials, backslashes, and control chars for sehuatang and javdb", () => {
+    const raw = [
+      "http://www.sehuatang.org/forum.php?mod=viewthread&tid=123",
+      "https://evilsehuatang.org/thread-1-1-1.html",
+      "https://sehuatang.org.evil.com/thread-1-1-1.html",
+      "https://user:pass@www.sehuatang.org/thread-1-1-1.html",
+      "https://user@javdb.com/v/A",
+      String.raw`https://www.sehuatang.org\thread-1-1-1.html`,
+      "https://www.sehuatang.org/thread-1-1-1.html\x00",
+      "https://www.sehuatang.org/thread-999-1-1.html",
+    ].join("\n");
+    expect(parseUrlBatch(raw)).toEqual([
+      "https://www.sehuatang.org/thread-999-1-1.html",
+    ]);
+    expect(isAllowedJavdbUrl("https://user:pass@javdb.com/v/A")).toBe(false);
+    expect(isAllowedSehuatangUrl("https://www.sehuatang.org/thread-1-1-1.html\x7f")).toBe(false);
+    expect(isAllowedScrapeUrl("https://www.sehuatang.org/thread-1-1-1.html")).toBe(true);
+    expect(SEHUATANG_ALLOWED_HOST).toBe("sehuatang.org");
+  });
+});
+
+describe("selectFetchCommand", () => {
+  it("routes sehuatang.org / *.sehuatang.org to fetch_sehuatang and javdb.com to fetch_javdb", () => {
+    expect(selectFetchCommand("https://sehuatang.org/thread-456-1-1.html")).toBe("fetch_sehuatang");
+    expect(selectFetchCommand("https://www.sehuatang.org/forum.php?mod=viewthread&tid=123")).toBe(
+      "fetch_sehuatang",
+    );
+    expect(selectFetchCommand("https://javdb.com/v/A")).toBe("fetch_javdb");
+    expect(selectFetchCommand("https://www.javdb.com/v/B")).toBe("fetch_javdb");
   });
 });
 

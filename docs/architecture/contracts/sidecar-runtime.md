@@ -14,6 +14,7 @@ Reference for the live Python JSON-lines daemon in [`sidecar/sidecar.py`](../../
 |---|---|---|
 | `javdb_scraper.create_session` | `cmd_fetch_javdb` | Creates the curl/browser-impersonating HTTP session. |
 | `javdb_scraper.fetch_magnets` | `cmd_fetch_javdb` | Scrapes a JavDB page and returns code/title/magnet rows. Supports loopback-only `JAVDB_TEST_JAVDB_BASE` transport override (`javdb_scraper.py:534-594`) while preserving the original `url` in its returned dict (`javdb_scraper.py:607, 622`). |
+| `sehuatang_scraper` (`create_sehuatang_session`, `validate_sehuatang_url`, `fetch_sehuatang_magnets`) | `cmd_fetch_sehuatang`, `run_daemon` | Scrapes a Sehuatang thread page using an isolated session pool (`sehuatang_pool`) and `sehuatang_cookies`. Supports loopback-only `JAVDB_TEST_SEHUATANG_BASE` transport override (`sehuatang_scraper.py:527-544`). |
 | `realdebrid.RealDebrid` | `_rd_client` (lazy import) | Performs all RD HTTP requests. Supports loopback-only `JAVDB_TEST_RD_API_BASE` override (`realdebrid.py:553-595`, must include `/rest/1.0` suffix). |
 | `realdebrid.RealDebridError` | `_rd_client`, `cmd_rd_user`, `cmd_rd_send_magnet`, `cmd_rd_check_pending` (lazy imports) | Stable error bucketing. |
 | `p115` (`P115Client`, `P115Error`, validation/redaction helpers) | `cmd_handshake`, `cmd_p115_*`, `_normalize_runtime_settings` | 115 QR login (pure exchange), cookie 4-key validation (≤2048B), linear `ed2k://` parsing/dedupe (`MAX_ED2K_FILE_SIZE = 2^53 - 1`), offline submission (`ac=space` + `ac=add_task_urls`), task list polling, and log redaction. Uses pinned `requests` (zero new deps). |
@@ -46,6 +47,8 @@ Reference for the live Python JSON-lines daemon in [`sidecar/sidecar.py`](../../
 - `fetch_seq`: monotonic per-session fetch counter, so two fetches of the same JAV
   code stay distinguishable in the log
 - `start_time` for `ping`
+  - `sehuatang_cookies`: `dict[str, str]` (parsed from `cmd_handshake` / `cmd_sehuatang_set_cookies`, physically isolated from `javdb` cookies).
+  - `sehuatang_pool`: `Optional[JavDBSessionPool]` (dedicated session pool for `sehuatang_scraper.create_sehuatang_session()`, torn down by `_close_sehuatang_pool(state)` on `sehuatang_cookies` change in `cmd_handshake`, `cmd_sehuatang_set_cookies`, `cmd_shutdown`, and `run_daemon` `finally`).
 - `rd_pool` / `rd_session`: `state.rd_pool` (`RealDebridSessionPool(max_size=16)`, generation-based eviction, `HTTPAdapter(pool_connections=16, pool_maxsize=16)`) lazily created under `state.lock` for concurrent RD calls (`cmd_rd_user` when no `token_override`, `cmd_rd_send_magnet`, `cmd_rd_check_pending`), alongside legacy `state.rd_session` fallback for test states that pre-populate `state.rd_session`. Torn down by `_close_rd_session` ([sidecar.py:1489](../../../sidecar/sidecar.py#L1489)): clears `Authorization`, closes `state.rd_session` and sets `state.rd_session = None`, and calls `state.rd_pool.close_all()` (leaving `state.rd_pool` intact with incremented generation) whenever the credential stops being current: `cmd_rd_set_token` on a clear (`null` / `""`) or token change, `cmd_handshake` when the resulting token differs from `state.rd_token`, `cmd_shutdown`, and `run_daemon` `finally`.
 
 The sidecar persists no protocol state. The one thing it does write is the
@@ -100,12 +103,14 @@ Produced by `_err`:
 | `handshake` | `cmd_handshake` | no | no |
 | `ping` | `cmd_ping` | no | no |
 | `fetch_javdb` | `cmd_fetch_javdb` | yes | JavDB |
+| `fetch_sehuatang` | `cmd_fetch_sehuatang` | yes | Sehuatang |
 | `resolve_magnet` | `cmd_resolve_magnet` | no | no |
 | `resolve_magnets` | `cmd_resolve_magnets` | no | no |
 | `forget_magnets` | `cmd_forget_magnets` | no | no |
 | `register_magnets` | `cmd_register_magnets` | no | no |
 | `update_settings` | `cmd_update_settings` | no | no |
 | `set_cookies` | `cmd_set_cookies` | **yes** | no |
+| `sehuatang_set_cookies` | `cmd_sehuatang_set_cookies` | **yes** | no |
 | `cancel` | `cmd_cancel` | no | no-op |
 | `shutdown` | `cmd_shutdown` (loop exit in `run_daemon`) | no | no |
 | `rd_user` | `cmd_rd_user` | yes + token (stored or `token` override) | RD `/user` |
@@ -401,10 +406,12 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
   response carries `warnings: [{code: "rd_token_format_invalid", message}]` — the message
   never echoes the value.
 - `p115_cookies` is validated via `p115.parse_and_validate_p115_cookies`: `null` / `""` → `{}`; valid string → 4-key dict (`UID`/`CID`/`SEID`/`KID`); malformed values are dropped (`{}`) with a `p115_cookies_invalid` warning.
-- Returns: success envelope (plus `warnings` only when `rd_token` or `p115_cookies` was dropped).
-- Side effects: mutates `state.cookies`, `state.rd_token`, `state.p115_cookies`, `state.settings`, `state.paths`, `state.handshake_done`.
+- `sehuatang_cookies` is validated via `_parse_sehuatang_cookies`: `null` / `""` → `{}`; valid `"k=v; ..."` string → `dict[str, str]`; malformed values are dropped (`{}`) with a `sehuatang_cookies_invalid` warning.
+- Returns: success envelope (plus `warnings` only when `rd_token`, `p115_cookies`, or `sehuatang_cookies` was dropped).
+- Side effects: mutates `state.cookies`, `state.sehuatang_cookies`, `state.rd_token`, `state.p115_cookies`, `state.settings`, `state.paths`, `state.handshake_done`.
   `paths.log_dir` is stored but not re-applied to logging (Rust passes it as `JAVDB_LOG_DIR` at spawn).
   When `state.cookies` changes, closes `state.javdb_pool` (`_close_javdb_pool`).
+  When `state.sehuatang_cookies` changes, closes `state.sehuatang_pool` (`_close_sehuatang_pool`).
   When the resulting token differs from `state.rd_token`, closes the pooled `state.rd_session`
   first (`_close_rd_session`), so a re-handshake never reuses the old credential's pool; the
   same token keeps the pool. Likewise, when `p115_cookies` changes, closes `state.p115_session` (`_close_p115_session`).
@@ -784,8 +791,8 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 - Params: text input/output streams; optional injected state for tests.
 - Returns: `None` after the loop exits cleanly — either on stdin EOF or after acknowledging `shutdown`. The CLI entry maps this to exit code 0; there is no other terminal state.
 - Concurrency & causal ordering:
-  - Allocates a shared `state.javdb_pool = JavDBSessionPool(max_size=_MAX_SIDECAR_WORKERS)` (`_MAX_SIDECAR_WORKERS = 24`) when `state.javdb_pool is None`, reused by `cmd_fetch_javdb` (and invalidated on `set_cookies`, cookie change in `handshake`, `shutdown`, or EOF; HTTP 403 / exceptions also evict that individual session).
-  - Commands in `_CONCURRENT_COMMANDS` (`{"fetch_javdb", "rd_send_magnet", "rd_check_pending"}`) are dispatched across two isolated `ThreadPoolExecutor`s: `javdb_executor` (`max_workers = _MAX_JAVDB_WORKERS = 24`) for `fetch_javdb`, and `rd_executor` (`max_workers = _MAX_RD_WORKERS = 12`) for `rd_send_magnet` and `rd_check_pending`, preventing RD `cache_wait` waits from head-of-line blocking JavDB scrapes. JSONL replies are emitted under `emit_lock`. `state.lock` (`threading.RLock`) guards shared state snapshots/mutations inside concurrent handlers (never held across network I/O).
+  - Allocates a shared `state.javdb_pool = JavDBSessionPool(max_size=_MAX_SIDECAR_WORKERS)` (`_MAX_SIDECAR_WORKERS = 24`) when `state.javdb_pool is None`, reused by `cmd_fetch_javdb` (and invalidated on `set_cookies`, cookie change in `handshake`, `shutdown`, or EOF; HTTP 403 / exceptions also evict that individual session), plus a physically isolated `state.sehuatang_pool = JavDBSessionPool(max_size=_MAX_SIDECAR_WORKERS)` for `cmd_fetch_sehuatang`.
+  - Commands in `_CONCURRENT_COMMANDS` (`{"fetch_javdb", "fetch_sehuatang", "rd_send_magnet", "rd_check_pending"}`) are dispatched across two isolated `ThreadPoolExecutor`s: `javdb_executor` (`max_workers = _MAX_JAVDB_WORKERS = 24`) for `fetch_javdb` and `fetch_sehuatang` (each using its own physically isolated `javdb_pool` / `sehuatang_pool`), and `rd_executor` (`max_workers = _MAX_RD_WORKERS = 12`) for `rd_send_magnet` and `rd_check_pending`, preventing RD `cache_wait` waits from head-of-line blocking scrapes. JSONL replies are emitted under `emit_lock`. `state.lock` (`threading.RLock`) guards shared state snapshots/mutations inside concurrent handlers (never held across network I/O).
   - All other commands (state-mutating / barrier commands such as `handshake`, `rd_set_token`, `set_cookies`, `forget_magnets`, `register_magnets`, `update_settings`, `ping`, `cancel`, `shutdown`, and invalid JSON lines) call `_drain_in_flight()` to wait for **both** pools to drain before executing synchronously, strictly preserving causal ordering.
 - Side effects: reads stdin forever, writes stdout responses, mutates daemon state through handlers.
   On any exit from the loop (EOF, `shutdown`, or a propagating error) a `finally` drains in-flight workers, shuts down both executors, and runs `_close_rd_session(state)` + `_close_javdb_pool(state)` + `_close_p115_session(state)`. Rust normally ends the sidecar with `child.kill()` (`sidecar_manager.rs`), which skips this; it matters when stdin closes because the parent died without killing the child.

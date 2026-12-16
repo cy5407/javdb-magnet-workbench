@@ -38,7 +38,7 @@ pub async fn sidecar_ping(sidecar: State<'_, SidecarManager>) -> Result<Value, S
     sidecar.request("ping", Value::Null).await
 }
 
-fn parse_fetch_javdb_response(mut resp: Value) -> Result<Value, String> {
+fn parse_fetch_response(mut resp: Value) -> Result<Value, String> {
     if !resp.get("ok").and_then(|v| v.as_bool()).unwrap_or(false) {
         let msg = resp
             .get("error")
@@ -48,6 +48,14 @@ fn parse_fetch_javdb_response(mut resp: Value) -> Result<Value, String> {
         return Err(msg.to_string());
     }
     Ok(resp.get_mut("result").map(Value::take).unwrap_or(Value::Null))
+}
+
+fn parse_fetch_javdb_response(resp: Value) -> Result<Value, String> {
+    parse_fetch_response(resp)
+}
+
+fn parse_fetch_sehuatang_response(resp: Value) -> Result<Value, String> {
+    parse_fetch_response(resp)
 }
 
 #[tauri::command]
@@ -60,6 +68,18 @@ pub async fn fetch_javdb(
         .request("fetch_javdb", json!({ "url": url, "batch_id": batch_id }))
         .await?;
     parse_fetch_javdb_response(resp)
+}
+
+#[tauri::command]
+pub async fn fetch_sehuatang(
+    sidecar: State<'_, SidecarManager>,
+    url: String,
+    batch_id: String,
+) -> Result<Value, String> {
+    let resp = sidecar
+        .request("fetch_sehuatang", json!({ "url": url, "batch_id": batch_id }))
+        .await?;
+    parse_fetch_sehuatang_response(resp)
 }
 
 pub(crate) fn extract_resolved_magnet(mut resp: Value) -> Result<String, String> {
@@ -1887,6 +1907,111 @@ pub async fn p115_clear_cookies(sidecar: State<'_, SidecarManager>) -> Result<()
         .await?;
     ensure_ok(&resp)?;
     Ok(())
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct SehuatangCookiesStatus {
+    pub present: bool,
+    pub storage: String,
+}
+
+fn sehuatang_cookies_status_from(stored: Option<String>) -> SehuatangCookiesStatus {
+    let present = matches!(stored, Some(ref s) if !s.is_empty());
+    SehuatangCookiesStatus {
+        present,
+        storage: if present { "keyring" } else { "none" }.to_string(),
+    }
+}
+
+/// Query whether Sehuatang cookies are stored in the OS keyring. Never
+/// returns the cookie value to the frontend.
+#[tauri::command]
+pub async fn get_sehuatang_cookies_status() -> Result<SehuatangCookiesStatus, String> {
+    let stored = crate::sehuatang_cookie_store::get_sehuatang_cookies()?;
+    Ok(sehuatang_cookies_status_from(stored))
+}
+
+async fn save_sehuatang_cookies_with<F, P, Fut>(
+    raw_cookies: String,
+    store_cookies: F,
+    push_to_sidecar: P,
+) -> Result<SehuatangCookiesStatus, String>
+where
+    F: FnOnce(&str) -> Result<(), String>,
+    P: FnOnce(String) -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    let normalized =
+        crate::sehuatang_cookie_store::normalize_and_validate_sehuatang_cookies(&raw_cookies)?;
+    drop(raw_cookies);
+
+    // Must persist to OS keyring first before pushing to sidecar memory.
+    store_cookies(&normalized)?;
+
+    let resp = push_to_sidecar(normalized).await?;
+    ensure_ok(&resp)?;
+    Ok(SehuatangCookiesStatus {
+        present: true,
+        storage: "keyring".to_string(),
+    })
+}
+
+/// Save Sehuatang cookies to the OS keyring and push them to the running
+/// sidecar's in-memory session.
+#[tauri::command]
+pub async fn save_sehuatang_cookies(
+    sidecar: State<'_, SidecarManager>,
+    cookies: String,
+) -> Result<SehuatangCookiesStatus, String> {
+    save_sehuatang_cookies_with(
+        cookies,
+        crate::sehuatang_cookie_store::set_sehuatang_cookies,
+        |normalized| async move {
+            sidecar
+                .request("sehuatang_set_cookies", json!({ "cookies": normalized }))
+                .await
+        },
+    )
+    .await
+}
+
+pub(crate) const SEHUATANG_CLEARED_SIDECAR_STALE: &str = "sehuatang_cookies_cleared_sidecar_stale";
+
+async fn clear_sehuatang_cookies_with<D, P, Fut>(
+    delete_cookies: D,
+    push_to_sidecar: P,
+) -> Result<SehuatangCookiesStatus, String>
+where
+    D: FnOnce() -> Result<(), String>,
+    P: FnOnce() -> Fut,
+    Fut: std::future::Future<Output = Result<Value, String>>,
+{
+    delete_cookies()?;
+    let push_res = match push_to_sidecar().await {
+        Ok(resp) => ensure_ok(&resp),
+        Err(e) => Err(e),
+    };
+    if let Err(e) = push_res {
+        return Err(format!("{SEHUATANG_CLEARED_SIDECAR_STALE}: {e}"));
+    }
+    Ok(SehuatangCookiesStatus {
+        present: false,
+        storage: "none".to_string(),
+    })
+}
+
+/// Clear Sehuatang cookies from the OS keyring and tear down the running
+/// sidecar's in-memory Sehuatang session.
+#[tauri::command]
+pub async fn clear_sehuatang_cookies(
+    sidecar: State<'_, SidecarManager>,
+) -> Result<SehuatangCookiesStatus, String> {
+    clear_sehuatang_cookies_with(crate::sehuatang_cookie_store::delete_sehuatang_cookies, || async {
+        sidecar
+            .request("sehuatang_set_cookies", json!({ "cookies": Value::Null }))
+            .await
+    })
+    .await
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -4061,5 +4186,203 @@ mod tests_p115 {
         );
 
         let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[test]
+    fn sehuatang_cookies_status_from_maps_some_and_none() {
+        assert_eq!(
+            sehuatang_cookies_status_from(None),
+            SehuatangCookiesStatus {
+                present: false,
+                storage: "none".to_string(),
+            }
+        );
+        assert_eq!(
+            sehuatang_cookies_status_from(Some(String::new())),
+            SehuatangCookiesStatus {
+                present: false,
+                storage: "none".to_string(),
+            }
+        );
+        assert_eq!(
+            sehuatang_cookies_status_from(Some("cPNj_2132_auth=abc".to_string())),
+            SehuatangCookiesStatus {
+                present: true,
+                storage: "keyring".to_string(),
+            }
+        );
+    }
+
+    #[tokio::test]
+    async fn save_sehuatang_cookies_with_validates_writes_keyring_before_sidecar_push() {
+        let store_called = Arc::new(AtomicBool::new(false));
+        let push_called = Arc::new(AtomicBool::new(false));
+        let sc = Arc::clone(&store_called);
+        let pc = Arc::clone(&push_called);
+
+        let invalid_err = save_sehuatang_cookies_with(
+            "invalid_cookie_without_equals".to_string(),
+            move |_| {
+                sc.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            move |_| {
+                let p = Arc::clone(&pc);
+                async move {
+                    p.store(true, Ordering::SeqCst);
+                    Ok(json!({ "ok": true }))
+                }
+            },
+        )
+        .await
+        .expect_err("validation failure must abort save");
+        assert_eq!(
+            invalid_err,
+            crate::sehuatang_cookie_store::SEHUATANG_COOKIES_INVALID_ERR
+        );
+        assert!(
+            !store_called.load(Ordering::SeqCst),
+            "keyring must NOT be touched when validation fails"
+        );
+        assert!(
+            !push_called.load(Ordering::SeqCst),
+            "sidecar must NOT be called when validation fails"
+        );
+
+        let push_after_keyring_err = Arc::new(AtomicBool::new(false));
+        let pak = Arc::clone(&push_after_keyring_err);
+        let keyring_err = save_sehuatang_cookies_with(
+            "Cookie: cPNj_2132_auth=abc; _safe=xyz".to_string(),
+            |_| Err("keyring set: denied".to_string()),
+            move |_| {
+                let p = Arc::clone(&pak);
+                async move {
+                    p.store(true, Ordering::SeqCst);
+                    Ok(json!({ "ok": true }))
+                }
+            },
+        )
+        .await
+        .expect_err("keyring failure must abort save");
+        assert!(keyring_err.contains("keyring set: denied"), "got: {keyring_err}");
+        assert!(
+            !push_after_keyring_err.load(Ordering::SeqCst),
+            "sidecar must NOT be called when keyring write fails"
+        );
+
+        let stored = Arc::new(std::sync::Mutex::new(String::new()));
+        let pushed = Arc::new(std::sync::Mutex::new(String::new()));
+        let stored_clone = Arc::clone(&stored);
+        let pushed_clone = Arc::clone(&pushed);
+        let status = save_sehuatang_cookies_with(
+            "  Cookie: cPNj_2132_auth=abc; _safe=xyz  ".to_string(),
+            move |norm| {
+                *stored_clone.lock().unwrap() = norm.to_string();
+                Ok(())
+            },
+            move |norm| {
+                let p = Arc::clone(&pushed_clone);
+                async move {
+                    *p.lock().unwrap() = norm;
+                    Ok(json!({ "ok": true, "set": true }))
+                }
+            },
+        )
+        .await
+        .expect("valid save must succeed");
+        assert_eq!(
+            status,
+            SehuatangCookiesStatus {
+                present: true,
+                storage: "keyring".to_string(),
+            }
+        );
+        assert_eq!(*stored.lock().unwrap(), "cPNj_2132_auth=abc; _safe=xyz");
+        assert_eq!(*pushed.lock().unwrap(), "cPNj_2132_auth=abc; _safe=xyz");
+    }
+
+    #[tokio::test]
+    async fn clear_sehuatang_cookies_with_reports_stale_when_sidecar_fails() {
+        let deleted = Arc::new(AtomicBool::new(false));
+        let dc = Arc::clone(&deleted);
+        let err = clear_sehuatang_cookies_with(
+            move || {
+                dc.store(true, Ordering::SeqCst);
+                Ok(())
+            },
+            || async { Err("sidecar dead".to_string()) },
+        )
+        .await
+        .expect_err("sidecar failure must surface stale prefix");
+        assert!(deleted.load(Ordering::SeqCst), "keyring delete must run first");
+        assert!(
+            err.starts_with("sehuatang_cookies_cleared_sidecar_stale:"),
+            "unexpected err: {err}"
+        );
+
+        let err_not_ok = clear_sehuatang_cookies_with(
+            || Ok(()),
+            || async {
+                Ok(json!({
+                    "ok": false,
+                    "error": { "code": "bad_request", "message": "not ready" }
+                }))
+            },
+        )
+        .await
+        .expect_err("sidecar error envelope must surface stale prefix");
+        assert!(
+            err_not_ok.starts_with("sehuatang_cookies_cleared_sidecar_stale:"),
+            "unexpected err: {err_not_ok}"
+        );
+
+        let status = clear_sehuatang_cookies_with(
+            || Ok(()),
+            || async { Ok(json!({ "ok": true, "set": false })) },
+        )
+        .await
+        .expect("clean clear must succeed");
+        assert_eq!(
+            status,
+            SehuatangCookiesStatus {
+                present: false,
+                storage: "none".to_string(),
+            }
+        );
+    }
+
+    #[test]
+    fn parse_fetch_sehuatang_response_unwraps_result_and_errors() {
+        let ok_resp = json!({
+            "ok": true,
+            "request_id": "r-1",
+            "result": {
+                "engine": "curl_cffi",
+                "url": "https://www.sehuatang.org/thread-1-1-1.html",
+                "code": "FC2-PPV-1234567",
+                "title": "Sample",
+                "magnet_count": 1,
+                "magnets": []
+            }
+        });
+        let unwrapped = parse_fetch_sehuatang_response(ok_resp).expect("ok must unwrap");
+        assert_eq!(unwrapped["code"], "FC2-PPV-1234567");
+        assert_eq!(unwrapped["magnet_count"], 1);
+
+        let err_resp = json!({
+            "ok": false,
+            "error": {
+                "code": "cloudflare_block",
+                "message": "Sehuatang returned 403 / verification gate"
+            }
+        });
+        let err = parse_fetch_sehuatang_response(err_resp).expect_err("err must propagate");
+        assert_eq!(err, "Sehuatang returned 403 / verification gate");
+
+        let bare_err = json!({ "ok": false });
+        assert_eq!(
+            parse_fetch_sehuatang_response(bare_err).unwrap_err(),
+            "unknown error"
+        );
     }
 }

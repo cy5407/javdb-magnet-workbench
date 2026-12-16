@@ -32,6 +32,7 @@ import type {
   PendingEntry,
   RdCheckOutcome,
   RdSendOutcome,
+  SehuatangCookiesStatus,
   Settings,
 } from "./lib/types";
 
@@ -118,6 +119,8 @@ const baseHandlers = (): Record<string, InvokeHandler> => ({
   copy_rd_links_bulk: (args) =>
     ({ copied: (args?.links as string[]).length }) satisfies CopyRdLinksBulkResult,
   clear_cookies: cookies,
+  get_sehuatang_cookies_status: () =>
+    ({ present: false, storage: "none" }) satisfies SehuatangCookiesStatus,
 });
 
 let handlers: Record<string, InvokeHandler>;
@@ -1782,5 +1785,141 @@ describe("Local Downloads View integration and Tauri event wiring", () => {
       tauriMocks.listen.mockImplementation(origListen);
       tauriMocks.invoke.mockImplementation(origInvoke);
     }
+  });
+});
+
+describe("Sehuatang URL routing and Settings cookies card", () => {
+  it("QuickPaste routes sehuatang URL into urlBatch and triggers fetch_sehuatang", async () => {
+    const shtUrl = "https://www.sehuatang.org/forum.php?mod=viewthread&tid=123";
+    handlers.fetch_sehuatang = ({ url }: { url?: string } = {}) => ({
+      engine: "curl_cffi",
+      url: url ?? shtUrl,
+      code: "FC2-PPV-1234567",
+      title: "FC2-PPV-1234567 test",
+      magnet_count: 1,
+      magnets: [
+        {
+          handle_id: "h-sht-1",
+          name: "FC2-PPV-1234567",
+          size: "",
+          tags: [],
+          date: "2024-10-29",
+          magnet_redacted: "magnet:?xt=urn:btih:0123456789abcdef",
+        },
+      ],
+    });
+
+    await mountApp();
+
+    await fireEvent.click(screen.getByRole("button", { name: "+ 快速貼上" }));
+    const modal = screen.getByRole("dialog");
+    const textarea = modal.querySelector("textarea") as HTMLTextAreaElement;
+    await fireEvent.input(textarea, { target: { value: shtUrl } });
+    await fireEvent.click(within(modal).getByRole("button", { name: "加入並自動分流" }));
+
+    await waitFor(() => {
+      const urlInput = document.querySelector("textarea.url-input") as HTMLTextAreaElement;
+      expect(urlInput.value).toContain(shtUrl);
+    });
+
+    await fireEvent.click(screen.getByRole("button", { name: "開始擷取" }));
+
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("fetch_sehuatang", {
+        url: shtUrl,
+        batchId: expect.any(String),
+      });
+    });
+  });
+
+  it("SettingsView displays Sehuatang cookies card, saves without echoing raw cookies, and requires two-step clear", async () => {
+    const sampleCookie = "_safe=abc123; cPNj_2132_saltkey=xyz";
+    let storedPresent = false;
+    handlers.get_sehuatang_cookies_status = () =>
+      ({ present: storedPresent, storage: storedPresent ? "keyring" : "none" }) satisfies SehuatangCookiesStatus;
+    handlers.save_sehuatang_cookies = () => {
+      storedPresent = true;
+      return { present: true, storage: "keyring" } satisfies SehuatangCookiesStatus;
+    };
+    handlers.clear_sehuatang_cookies = () => {
+      storedPresent = false;
+      return { present: false, storage: "none" } satisfies SehuatangCookiesStatus;
+    };
+
+    await mountApp();
+    await clickNav(SETTINGS_NAV);
+
+    const card = screen.getByRole("region", { name: "色花堂（sehuatang.org）Cookies" });
+    expect(isShown(card)).toBe(true);
+    expect(within(card).getByText("SEHUATANG_COOKIES.JavDBMagnet")).toBeTruthy();
+
+    // Open paste form and save
+    await fireEvent.click(within(card).getByRole("button", { name: "貼上新 cookies" }));
+    const pasteBox = within(card).getByPlaceholderText(/_safe=\.\.\./) as HTMLTextAreaElement;
+    await fireEvent.input(pasteBox, { target: { value: sampleCookie } });
+    await fireEvent.click(within(card).getByRole("button", { name: "儲存到認證管理員" }));
+
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("save_sehuatang_cookies", {
+        cookies: sampleCookie,
+      });
+    });
+    expect(card.textContent).not.toContain(sampleCookie);
+    expect(within(card).getByText(/✓ 色花堂 cookies 已加密儲存/)).toBeTruthy();
+
+    // Two-step clear: first click arms confirmation without calling clear_sehuatang_cookies
+    await fireEvent.click(within(card).getByRole("button", { name: "清除 cookies" }));
+    expect(
+      tauriMocks.invoke.mock.calls.some((c) => c[0] === "clear_sehuatang_cookies"),
+    ).toBe(false);
+    expect(within(card).getByText(/確定要清除色花堂 cookies？/)).toBeTruthy();
+
+    // Second click confirms and calls clear_sehuatang_cookies
+    await fireEvent.click(within(card).getByRole("button", { name: "確定清除" }));
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("clear_sehuatang_cookies");
+    });
+    expect(within(card).getByText(/尚未設定色花堂 cookies/)).toBeTruthy();
+  });
+
+  it("shows friendly Chinese messages for sehuatang cookie errors and stale sidecar", async () => {
+    handlers.get_sehuatang_cookies_status = () =>
+      ({ present: true, storage: "keyring" }) satisfies SehuatangCookiesStatus;
+
+    await mountApp();
+    await clickNav(SETTINGS_NAV);
+
+    const card = screen.getByRole("region", { name: "色花堂（sehuatang.org）Cookies" });
+
+    // 1. sehuatang_cookies_too_large
+    handlers.save_sehuatang_cookies = () => {
+      throw new Error("sehuatang_cookies_too_large");
+    };
+    await fireEvent.click(within(card).getByRole("button", { name: "貼上新 cookies" }));
+    const pasteBox = within(card).getByPlaceholderText(/_safe=\.\.\./) as HTMLTextAreaElement;
+    await fireEvent.input(pasteBox, { target: { value: "_safe=x" } });
+    await fireEvent.click(within(card).getByRole("button", { name: "儲存到認證管理員" }));
+    await waitFor(() => {
+      expect(within(card).getByText(/cookies 字串超過 64 KiB 上限/)).toBeTruthy();
+    });
+
+    // 2. sehuatang_cookies_invalid
+    handlers.save_sehuatang_cookies = () => {
+      throw new Error("sehuatang_cookies_invalid");
+    };
+    await fireEvent.click(within(card).getByRole("button", { name: "儲存到認證管理員" }));
+    await waitFor(() => {
+      expect(within(card).getByText(/cookies 格式無效/)).toBeTruthy();
+    });
+
+    // 3. sehuatang_cookies_cleared_sidecar_stale
+    handlers.clear_sehuatang_cookies = () => {
+      throw new Error("sehuatang_cookies_cleared_sidecar_stale: timeout");
+    };
+    await fireEvent.click(within(card).getByRole("button", { name: "清除 cookies" }));
+    await fireEvent.click(within(card).getByRole("button", { name: "確定清除" }));
+    await waitFor(() => {
+      expect(within(card).getByText(/但執行中的 sidecar 未能同步/)).toBeTruthy();
+    });
   });
 });

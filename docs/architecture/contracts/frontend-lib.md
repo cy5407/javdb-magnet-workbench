@@ -1837,3 +1837,13 @@ seams have no side effect other than the `invoke` call itself.
   - State & summary: `applyProgressEvent` ([downloadUtils.ts:158](app/src/lib/downloadUtils.ts:158)), `formatDownloadsBadge` ([downloadUtils.ts:181](app/src/lib/downloadUtils.ts:181)), `summarizeDownloads` ([downloadUtils.ts:194](app/src/lib/downloadUtils.ts:194)), `collectAllDownloadUrls` ([downloadUtils.ts:224](app/src/lib/downloadUtils.ts:224)), `validateDownloadConcurrency` ([downloadUtils.ts:238](app/src/lib/downloadUtils.ts:238)).
 - **`app/src/lib/settingsValidation.ts`**:
   - `validateSettingsDraft(draft)` ([settingsValidation.ts:136](app/src/lib/settingsValidation.ts:136)) validates `draft.download.max_concurrency` via `validateDownloadConcurrency` and sets `errs["download.max_concurrency"]` when invalid ([settingsValidation.ts:152-154](app/src/lib/settingsValidation.ts:152)).
+
+
+---
+
+## Sehuatang Support (`types.ts`, `scraper.ts`)
+
+- **`SehuatangCookiesStatus`** ([types.ts:124](app/src/lib/types.ts#L124)): `{ storage: "keyring" | "none"; cookies_path?: string; ... }` returned by `get_sehuatang_cookies_status`, `save_sehuatang_cookies`, and `clear_sehuatang_cookies`.
+- **`SEHUATANG_ALLOWED_HOST`** ([scraper.ts:207](app/src/lib/scraper.ts#L207)): `"sehuatang.org"`.
+- **`isAllowedSehuatangUrl(candidate: string): boolean`** ([scraper.ts:238](app/src/lib/scraper.ts#L238)): validates HTTPS URLs whose host is `sehuatang.org` or a subdomain via `isAllowedHttpsHostUrl`.
+- **`selectFetchCommand(url: string): "fetch_javdb" | "fetch_sehuatang"`** ([scraper.ts:246](app/src/lib/scraper.ts#L246)): routes `isAllowedSehuatangUrl(url)` to `"fetch_sehuatang"`, otherwise `"fetch_javdb"`. Used by `fetchOneUrl` ([scraper.ts:197](app/src/lib/scraper.ts#L197)).

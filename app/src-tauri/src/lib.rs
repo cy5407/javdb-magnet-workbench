@@ -10,6 +10,7 @@ mod path_manager;
 mod pending;
 mod legacy_import;
 mod secret_store;
+mod sehuatang_cookie_store;
 mod settings;
 mod sidecar_manager;
 
@@ -72,6 +73,7 @@ pub(crate) struct HandshakeInputs {
     pub(crate) cookies: String,
     pub(crate) rd_token: Option<String>,
     pub(crate) p115_cookies: Option<String>,
+    pub(crate) sehuatang_cookies: Option<String>,
     pub(crate) settings: Value,
 }
 
@@ -103,10 +105,22 @@ pub(crate) fn load_handshake_inputs(path_manager: &PathManager) -> HandshakeInpu
         }
     };
 
+    // Sehuatang cookies: credential store only; failure degrades to logged-out
+    // without blocking app startup.
+    let sehuatang_cookies = match sehuatang_cookie_store::get_sehuatang_cookies() {
+        Ok(Some(c)) if !c.is_empty() => Some(c),
+        Ok(_) => None,
+        Err(e) => {
+            eprintln!("[handshake] sehuatang cookie keyring read failed: {e}");
+            None
+        }
+    };
+
     HandshakeInputs {
         cookies,
         rd_token,
         p115_cookies,
+        sehuatang_cookies,
         settings: settings_value,
     }
 }
@@ -487,6 +501,7 @@ pub fn run() {
                     inputs.cookies,
                     inputs.rd_token,
                     inputs.p115_cookies,
+                    inputs.sehuatang_cookies,
                     inputs.settings,
                     paths,
                 ),
@@ -502,6 +517,7 @@ pub fn run() {
             settings::write_settings,
             commands::sidecar_ping,
             commands::fetch_javdb,
+            commands::fetch_sehuatang,
             commands::copy_magnet,
             commands::copy_magnets_bulk,
             commands::copy_rd_links_bulk,
@@ -553,6 +569,9 @@ pub fn run() {
             commands::p115_forget_ed2k,
             commands::p115_add_offline,
             commands::p115_task_list,
+            commands::get_sehuatang_cookies_status,
+            commands::save_sehuatang_cookies,
+            commands::clear_sehuatang_cookies,
         ])
         .build(tauri::generate_context!())
         .expect("error while building tauri application")

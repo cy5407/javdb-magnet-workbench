@@ -221,6 +221,7 @@ fn sidecar_env(paths: &Value) -> Vec<(&'static str, String)> {
             "JAVDB_TEST_P115_OFFLINE_BASE",
             "JAVDB_TEST_RD_API_BASE",
             "JAVDB_TEST_JAVDB_BASE",
+            "JAVDB_TEST_SEHUATANG_BASE",
         ] {
             if let Ok(val) = std::env::var(key) {
                 if !val.trim().is_empty() {
@@ -311,6 +312,7 @@ impl SidecarManager {
         cookies: String,
         rd_token: Option<String>,
         p115_cookies: Option<String>,
+        sehuatang_cookies: Option<String>,
         settings: Value,
         paths: Value,
     ) -> Result<Self, String> {
@@ -379,6 +381,7 @@ impl SidecarManager {
             "cookies": cookies,
             "rd_token": rd_token,
             "p115_cookies": p115_cookies,
+            "sehuatang_cookies": sehuatang_cookies,
             "settings": settings,
             "paths": paths,
         });
@@ -857,6 +860,14 @@ mod tests {
                 "cmd={cmd}"
             );
         }
+    }
+
+    #[test]
+    fn timeout_for_fetch_sehuatang_uses_default_60s() {
+        assert_eq!(
+            timeout_for("fetch_sehuatang", &json!({})).unwrap(),
+            DEFAULT_REQUEST_TIMEOUT_SECS
+        );
     }
 
     // sidecar_command's wiring tests live in tests/sidecar_command.rs: they

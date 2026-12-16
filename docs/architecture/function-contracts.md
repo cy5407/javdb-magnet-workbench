@@ -173,17 +173,25 @@ App.svelte::startScrape (click "開始擷取")       (app/src/App.svelte)
     │   on sustained success, shared 403/429/503 cooldown honoring server Retry-After up to 60s,
     │   epoch-coalesced concurrency halving, abort-aware sleep, 429/503 retry, no 403 retry,
     │   sustained 3x consecutive-403 Cloudflare circuit breaker)
-    └── concurrently per url:
-        ├── invoke('fetch_javdb', { url, batchId }) → commands::fetch_javdb (commands.rs:48)
-        │   └── SidecarManager::request          (sidecar_manager.rs:341)
-        │       ├── briefly lock mutex → write JSON line to stdin + register oneshot by request_id
-        │       └── await request_id-matched oneshot response without holding mutex
-        │       ↓ over the pipe to sidecar.exe
-        │       PyInstaller bundle entry:
-        │           sidecar/sidecar.py::run_daemon (isolated javdb_executor max_workers=24 + rd_executor max_workers=12)
-        │           └── cmd_fetch_javdb          (contracts/sidecar-runtime.md)
-        │               ├── state.javdb_pool (JavDBSessionPool max_size=24 keep-alive reuse; evict on 403/error)
-        │               ├── javdb_scraper::fetch_magnets (curl_cffi Chrome-124 + _decode_html_response + sectioned parse_javdb_html)
+    └── concurrently per url via selectFetchCommand(url) (scraper.ts:246):
+        ├── isAllowedSehuatangUrl(url) == false:
+        │   └── invoke('fetch_javdb', { url, batchId }) → commands::fetch_javdb (commands.rs:48)
+        │       └── SidecarManager::request          (sidecar_manager.rs:341)
+        │           ├── briefly lock mutex → write JSON line to stdin + register oneshot by request_id
+        │           └── await request_id-matched oneshot response without holding mutex
+        │           ↓ over the pipe to sidecar.exe
+        │           PyInstaller bundle entry:
+        │               sidecar/sidecar.py::run_daemon (isolated javdb_executor max_workers=24 + rd_executor max_workers=12)
+        │               └── cmd_fetch_javdb          (contracts/sidecar-runtime.md)
+        │                   ├── state.javdb_pool (JavDBSessionPool max_size=24 keep-alive reuse; evict on 403/error)
+        │                   ├── javdb_scraper::fetch_magnets (curl_cffi Chrome-124 + _decode_html_response + sectioned parse_javdb_html)
+        │                   └── intern full magnets under state.lock → handle_id + redacted magnet
+        ├── isAllowedSehuatangUrl(url) == true:
+        │   └── invoke('fetch_sehuatang', { url, batchId }) → commands::fetch_sehuatang (commands.rs:74)
+        │       └── SidecarManager::request → sidecar/sidecar.py::run_daemon (javdb_executor)
+        │           └── cmd_fetch_sehuatang          (contracts/sidecar-runtime.md)
+        │               ├── state.sehuatang_pool (isolated JavDBSessionPool, sehuatang_cookies)
+        │               ├── sehuatang_scraper::fetch_sehuatang_magnets (curl_cffi Chrome-124 + parse_sehuatang_html)
         │               └── intern full magnets under state.lock → handle_id + redacted magnet
         ├── onProgress({ index, done, total, group })
         └── App.svelte: 50ms batched flush (flushScrapeEvents) → per-group WeakMap cache (groupProcessedCacheMap) + O(1) selection sync

@@ -1332,3 +1332,14 @@ All global design tokens, buttons, `.table-wrap`, `.data-table`, `.bulk-bar`, `.
 - **`App.svelte`**:
   - On mount, registers `listen<DownloadProgressEvent>("download://progress", ...)` ([App.svelte:421](app/src/App.svelte:421)) and `listen<DownloadStateEvent>("download://state", ...)` ([App.svelte:430](app/src/App.svelte:430)) **before** invoking `download_list` ([App.svelte:446](app/src/App.svelte:446)) so no initial state events are missed; both unlisten callbacks are cleaned up on destroy.
   - When `download://state` arrives with `reason === "disk_full_circuit_break"` ([App.svelte:432](app/src/App.svelte:432)), triggers `pushToast("error", "磁碟空間不足，已自動暫停其餘排隊下載任務。")`.
+
+
+---
+
+## Sehuatang Cookies Settings Card (`App.svelte`, `SettingsView.svelte`)
+
+- **`App.svelte`**:
+  - Holds reactive state `sehuatangCookiesStatus`, `sehuatangCookiesError`, `sehuatangCookiesMessage`, `sehuatangCookiesPasteOpen`, `sehuatangCookiesPasteInput`, `sehuatangCookiesSaving`, `sehuatangCookiesClearArmed`, `sehuatangCookiesClearing` ([App.svelte:245-252](app/src/App.svelte#L245-L252)).
+  - Handlers ([App.svelte:1927-2015](app/src/App.svelte#L1927-L2015)) invoke `get_sehuatang_cookies_status`, `save_sehuatang_cookies`, and `clear_sehuatang_cookies`, mapping `sehuatang_cookies_empty`, `sehuatang_cookies_too_large`, `sehuatang_cookies_invalid`, and `sehuatang_cookies_cleared_sidecar_stale`.
+- **`SettingsView.svelte`**:
+  - Renders the `色花堂（sehuatang.org）Cookies` card ([SettingsView.svelte:570](app/src/components/SettingsView.svelte#L570)) displaying keyring status (`SEHUATANG_COOKIES.JavDBMagnet`), paste-to-save form, refresh button, and two-step clear confirmation.
