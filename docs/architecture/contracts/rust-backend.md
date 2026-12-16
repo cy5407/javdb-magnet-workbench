@@ -18,6 +18,7 @@ Last refreshed against HEAD `d67c907` (release 0.4.0) on 2026-12-06.
 - Top-level module layout (declared in [lib.rs:1-8](app/src-tauri/src/lib.rs:1)):
   - `commands` — `#[tauri::command]` exports (the JS-callable API surface).
   - `cookie_store` — JavDB cookie blob via the OS credential manager (`keyring` crate).
+  - `sehuatang_cookie_store` — Sehuatang cookie blob via the OS credential manager (`keyring` crate, `ACCOUNT = "SEHUATANG_COOKIES"`, `64 KiB` cap).
   - `p115_store` — 115 cookie 4-key blob (`UID`/`CID`/`SEID`/`KID`, ≤2048B) via the OS credential manager (`keyring` crate, `ACCOUNT = "P115_COOKIES"`).
   - `path_manager` — resolves `%APPDATA%\JavDBMagnet` and `%LOCALAPPDATA%\JavDBMagnet\logs`.
   - `pending` — `pending_torrents.json` CRUD with atomic write.
@@ -151,7 +152,7 @@ Plus the `tauri-plugin-store` Store (file-backed, opened on demand via `app.stor
 
 1. `PathManager::new(app.handle())` → resolves data + log paths from env vars (Windows) or `app_data_dir()` (other OS).
 2. `path_manager.ensure_dirs()` → `create_dir_all` for both.
-3. `load_handshake_inputs(&path_manager)` → returns `HandshakeInputs { cookies, rd_token, p115_cookies, settings }` (`lib.rs:52-93`). Cookies come from `load_cookies` (migrates a real `cookies.txt` into the keyring and deletes the file, else reads the keyring); reads `settings.json`; reads `rd_token` from the keyring or migrates it from legacy plaintext; reads `p115_cookies` from `p115_store::get_p115_cookies()` (degrading to `None` on keyring error); finally blanks `rd.api_token` in the settings value handed to the sidecar.
+3. `load_handshake_inputs(&path_manager)` → returns `HandshakeInputs { cookies, sehuatang_cookies, rd_token, p115_cookies, settings }` (`lib.rs`). Cookies come from `load_cookies` (migrates a real `cookies.txt` into the keyring and deletes the file, else reads the keyring); reads `sehuatang_cookies` from `sehuatang_cookie_store::get_sehuatang_cookies()`; reads `settings.json`; reads `rd_token` from the keyring or migrates it from legacy plaintext; reads `p115_cookies` from `p115_store::get_p115_cookies()` (degrading to `None` on keyring error); finally blanks `rd.api_token` in the settings value handed to the sidecar.
 4. Build `paths: Value` JSON with `data_dir` + `log_dir`.
 5. `let pending_store = pending::PendingStore::new(path_manager.data_dir.clone()); app.manage(path_manager); app.manage(pending_store);` — install `PathManager` and thread-safe `PendingStore` into state.
 6. `tauri::async_runtime::block_on(SidecarManager::spawn_and_handshake(...))` — **synchronous-from-setup-thread** call that spawns the sidecar, performs `hello` + `handshake` (including `p115_cookies`) over stdin/stdout. Failure here makes the window not open.
@@ -241,7 +242,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 **Contract**:
 - Params: `path_manager` — borrowed; only `path_manager.data_dir` is used (immutable view).
-- Returns: `HandshakeInputs { cookies, rd_token, p115_cookies, settings }`:
+- Returns: `HandshakeInputs { cookies, sehuatang_cookies, rd_token, p115_cookies, settings }`:
   - `cookies`: from `load_cookies` — the extracted cookie pairs of a freshly migrated `cookies.txt`, else the keyring value, else empty string.
   - `rd_token`: `Some(token)` if a non-empty token was found in the OS credential store, else the result of `migrate_legacy_token` over `settings.rd.api_token`. `None` if neither source had a usable value (including a keyring read error with nothing to migrate).
   - `p115_cookies`: `Some(cookies)` if non-empty in `p115_store::get_p115_cookies()`, else `None` (degrading silently with `eprintln!` on keyring failure so startup is never blocked).
@@ -2541,3 +2542,17 @@ All 14 commands in `commands.rs` ([commands.rs:779-928](app/src-tauri/src/comman
 ---
 
 *End of Rust backend contract reference.*
+
+
+---
+
+## 3.12 Sehuatang Support (`sehuatang_cookie_store.rs`, `commands.rs`, `sidecar_manager.rs`, `e2e_bridge.rs`)
+
+- **`sehuatang_cookie_store.rs`**: Keyring-backed storage for Sehuatang cookies (`ACCOUNT = "SEHUATANG_COOKIES"`, [sehuatang_cookie_store.rs:11](app/src-tauri/src/sehuatang_cookie_store.rs:11)), `SEHUATANG_COOKIES_MAX_BYTES = 64 * 1024` (64 KiB, [sehuatang_cookie_store.rs:17](app/src-tauri/src/sehuatang_cookie_store.rs:17)). Exposes `normalize_and_validate_sehuatang_cookies`, `set_sehuatang_cookies`, `get_sehuatang_cookies`, and `delete_sehuatang_cookies`.
+- **Tauri commands (`commands.rs`)**:
+  - `fetch_sehuatang` ([commands.rs:74](app/src-tauri/src/commands.rs:74)): async command forwarding `url` and `batch_id` to sidecar `fetch_sehuatang`.
+  - `get_sehuatang_cookies_status` ([commands.rs:1929](app/src-tauri/src/commands.rs:1929)): returns `SehuatangCookiesStatus` (`{ configured: bool }`).
+  - `save_sehuatang_cookies` ([commands.rs:1962](app/src-tauri/src/commands.rs:1962)): validates/normalizes via `sehuatang_cookie_store::normalize_and_validate_sehuatang_cookies`, writes keyring, and pushes `sehuatang_set_cookies` to sidecar.
+  - `clear_sehuatang_cookies` ([commands.rs:2006](app/src-tauri/src/commands.rs:2006)): deletes keyring entry and sends `sehuatang_set_cookies` (`cookies: null`) to sidecar.
+- **`sidecar_manager.rs`**: `HandshakeInputs.sehuatang_cookies` (`Option<String>`, [sidecar_manager.rs:315](app/src-tauri/src/sidecar_manager.rs:315)) is included in the `handshake` JSONL payload (`"sehuatang_cookies": sehuatang_cookies`, [sidecar_manager.rs:384](app/src-tauri/src/sidecar_manager.rs:384)).
+- **`e2e_bridge.rs`**: Exposes `get_sehuatang_cookies_status`, `save_sehuatang_cookies`, `clear_sehuatang_cookies` ([e2e_bridge.rs:626-637](app/src-tauri/src/e2e_bridge.rs:626)), calls `sehuatang_cookie_store::delete_sehuatang_cookies()` on reset ([e2e_bridge.rs:214](app/src-tauri/src/e2e_bridge.rs:214)), and forwards `inputs.sehuatang_cookies` ([e2e_bridge.rs:1011](app/src-tauri/src/e2e_bridge.rs:1011)).

@@ -90,6 +90,7 @@
     type RdUserInfo,
     type RegisterEd2kResult,
     type ScrapedGroup,
+    type SehuatangCookiesStatus,
     type Settings,
     type SortColumn,
     type SortDirection,
@@ -145,6 +146,7 @@
     if (activeNav === "settings" && next !== "settings") {
       if (p115QrAbort) cancelP115Qr();
       cookiesClearArmed = false;
+      sehuatangCookiesClearArmed = false;
     }
     activeNav = next;
   }
@@ -153,6 +155,7 @@
     if (settingsSection === "accounts" && sec !== "accounts") {
       if (p115QrAbort) cancelP115Qr();
       cookiesClearArmed = false;
+      sehuatangCookiesClearArmed = false;
     }
     settingsSection = sec;
   }
@@ -238,6 +241,15 @@
   let cookiesSaving = $state(false);
   let cookiesClearArmed = $state(false);
   let cookiesClearing = $state(false);
+
+  let sehuatangCookiesStatus = $state<SehuatangCookiesStatus | null>(null);
+  let sehuatangCookiesError = $state("");
+  let sehuatangCookiesMessage = $state<{ kind: "ok" | "info" | "error"; text: string } | null>(null);
+  let sehuatangCookiesPasteOpen = $state(false);
+  let sehuatangCookiesPasteInput = $state("");
+  let sehuatangCookiesSaving = $state(false);
+  let sehuatangCookiesClearArmed = $state(false);
+  let sehuatangCookiesClearing = $state(false);
 
   // ---- 115 Cloud Offline state ---------------------------------------
   let p115HasCookies = $state(false);
@@ -451,6 +463,7 @@
     }
 
     await refreshCookiesStatus();
+    await refreshSehuatangCookiesStatus();
   });
 
   // ---- Theme & Sidecar -----------------------------------------------
@@ -610,7 +623,7 @@
       quickPasteError =
         mixed.invalidEd2k.length > 0
           ? `偵測到 ${mixed.invalidEd2k.length} 筆格式無效的 ed2k:// 連結。`
-          : "未偵測到有效的 JavDB 網址、magnet: 或 ed2k:// 連結。";
+          : "未偵測到有效的 JavDB / 色花堂網址、magnet: 或 ed2k:// 連結。";
       return false;
     }
 
@@ -631,7 +644,7 @@
       }
 
       const parts: string[] = [];
-      if (urls.length > 0) parts.push(`${urls.length} 筆 JavDB 網址`);
+      if (urls.length > 0) parts.push(`${urls.length} 筆 JavDB / 色花堂網址`);
       if (magRes.added > 0) parts.push(`${magRes.added} 筆 Magnet（RD）`);
       if (ed2kRes.added > 0) parts.push(`${ed2kRes.added} 筆 ed2k（115）`);
       if (magRes.skippedExisting + ed2kRes.skippedExisting > 0) {
@@ -1910,6 +1923,97 @@
     }
   }
 
+  async function refreshSehuatangCookiesStatus() {
+    sehuatangCookiesError = "";
+    try {
+      sehuatangCookiesStatus = await invoke<SehuatangCookiesStatus>("get_sehuatang_cookies_status");
+    } catch (e) {
+      sehuatangCookiesError = `更新色花堂 cookies 狀態失敗：${e}`;
+      sehuatangCookiesStatus = null;
+    }
+  }
+
+  function toggleSehuatangCookiesPaste() {
+    sehuatangCookiesPasteOpen = !sehuatangCookiesPasteOpen;
+    sehuatangCookiesMessage = null;
+    sehuatangCookiesError = "";
+    sehuatangCookiesClearArmed = false;
+    if (!sehuatangCookiesPasteOpen) sehuatangCookiesPasteInput = "";
+  }
+
+  async function clearSehuatangCookies() {
+    sehuatangCookiesError = "";
+    sehuatangCookiesMessage = null;
+    sehuatangCookiesClearing = true;
+    try {
+      sehuatangCookiesStatus = await invoke<SehuatangCookiesStatus>("clear_sehuatang_cookies");
+      sehuatangCookiesClearArmed = false;
+      sehuatangCookiesPasteOpen = false;
+      sehuatangCookiesPasteInput = "";
+      sehuatangCookiesMessage = {
+        kind: "ok",
+        text: "色花堂 cookies 已清除：系統憑證管理員已刪除，執行中 sidecar 也已清空。",
+      };
+      flash.flash("sehuatang-cookies-clear");
+    } catch (e) {
+      const raw = errText(e);
+      if (raw.startsWith("sehuatang_cookies_cleared_sidecar_stale")) {
+        sehuatangCookiesClearArmed = false;
+        sehuatangCookiesPasteOpen = false;
+        sehuatangCookiesPasteInput = "";
+        try {
+          sehuatangCookiesStatus = await invoke<SehuatangCookiesStatus>("get_sehuatang_cookies_status");
+        } catch {
+          sehuatangCookiesStatus = null;
+        }
+        sehuatangCookiesMessage = {
+          kind: "info",
+          text: "已清除儲存的色花堂 cookies（Credential Manager），但執行中的 sidecar 未能同步，重新啟動 app 後才會完全生效。",
+        };
+      } else {
+        sehuatangCookiesMessage = { kind: "error", text: `清除失敗：${raw}` };
+      }
+    } finally {
+      sehuatangCookiesClearing = false;
+    }
+  }
+
+  async function saveSehuatangCookies() {
+    const value = sehuatangCookiesPasteInput.trim();
+    if (!value) {
+      sehuatangCookiesMessage = { kind: "error", text: "請貼上 cookie 字串再儲存。" };
+      return;
+    }
+    sehuatangCookiesSaving = true;
+    sehuatangCookiesError = "";
+    sehuatangCookiesMessage = null;
+    try {
+      sehuatangCookiesStatus = await invoke<SehuatangCookiesStatus>("save_sehuatang_cookies", {
+        cookies: value,
+      });
+      sehuatangCookiesPasteInput = "";
+      sehuatangCookiesPasteOpen = false;
+      sehuatangCookiesMessage = {
+        kind: "ok",
+        text: "色花堂 cookies 已加密儲存到憑證管理員，sidecar 已即時更新（免重啟）。",
+      };
+      flash.flash("sehuatang-cookies-save");
+    } catch (e) {
+      const code = errText(e);
+      const friendly =
+        code === "sehuatang_cookies_empty"
+          ? "cookies 為空"
+          : code === "sehuatang_cookies_too_large"
+            ? "cookies 字串超過 64 KiB 上限"
+            : code === "sehuatang_cookies_invalid"
+              ? "cookies 格式無效（請確認含 key=value 且不含換行或控制字元）"
+              : code;
+      sehuatangCookiesMessage = { kind: "error", text: `儲存失敗：${friendly}` };
+    } finally {
+      sehuatangCookiesSaving = false;
+    }
+  }
+
   async function openDataDir() {
     try {
       await invoke("open_data_dir");
@@ -2710,6 +2814,14 @@
             {cookiesSaving}
             {cookiesClearArmed}
             {cookiesClearing}
+            {sehuatangCookiesStatus}
+            {sehuatangCookiesError}
+            {sehuatangCookiesMessage}
+            {sehuatangCookiesPasteOpen}
+            {sehuatangCookiesPasteInput}
+            {sehuatangCookiesSaving}
+            {sehuatangCookiesClearArmed}
+            {sehuatangCookiesClearing}
             {p115HasCookies}
             {p115UidMasked}
             {p115QrApp}
@@ -2751,6 +2863,20 @@
             onCancelCookiesClear={() => (cookiesClearArmed = false)}
             onClearCookies={clearCookies}
             onCreateCookiesTemplate={createCookiesTemplate}
+            onRefreshSehuatangCookiesStatus={async () => {
+              await refreshSehuatangCookiesStatus();
+              if (!sehuatangCookiesError) flash.flash("sehuatang-cookies-refresh");
+            }}
+            onToggleSehuatangCookiesPaste={toggleSehuatangCookiesPaste}
+            onSehuatangCookiesPasteInputChange={(v) => (sehuatangCookiesPasteInput = v)}
+            onSaveSehuatangCookies={saveSehuatangCookies}
+            onArmSehuatangCookiesClear={() => {
+              sehuatangCookiesClearArmed = true;
+              sehuatangCookiesMessage = null;
+              sehuatangCookiesError = "";
+            }}
+            onCancelSehuatangCookiesClear={() => (sehuatangCookiesClearArmed = false)}
+            onClearSehuatangCookies={clearSehuatangCookies}
             onStartP115QrLogin={startP115QrLogin}
             onCancelP115Qr={cancelP115Qr}
             onP115CheckSession={p115CheckSession}

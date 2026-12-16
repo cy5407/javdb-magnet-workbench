@@ -13,6 +13,7 @@
     LegacyImportReport,
     P115QrApp,
     RdUserInfo,
+    SehuatangCookiesStatus,
     Settings,
     Theme,
   } from "../lib/types";
@@ -45,6 +46,14 @@
     cookiesSaving: boolean;
     cookiesClearArmed: boolean;
     cookiesClearing: boolean;
+    sehuatangCookiesStatus: SehuatangCookiesStatus | null;
+    sehuatangCookiesError: string;
+    sehuatangCookiesMessage: { kind: "ok" | "info" | "error"; text: string } | null;
+    sehuatangCookiesPasteOpen: boolean;
+    sehuatangCookiesPasteInput: string;
+    sehuatangCookiesSaving: boolean;
+    sehuatangCookiesClearArmed: boolean;
+    sehuatangCookiesClearing: boolean;
     p115HasCookies: boolean;
     p115UidMasked: string;
     p115QrApp: P115QrApp;
@@ -82,6 +91,13 @@
     onCancelCookiesClear: () => void;
     onClearCookies: () => void;
     onCreateCookiesTemplate: () => void;
+    onRefreshSehuatangCookiesStatus: () => void;
+    onToggleSehuatangCookiesPaste: () => void;
+    onSehuatangCookiesPasteInputChange: (v: string) => void;
+    onSaveSehuatangCookies: () => void;
+    onArmSehuatangCookiesClear: () => void;
+    onCancelSehuatangCookiesClear: () => void;
+    onClearSehuatangCookies: () => void;
     onStartP115QrLogin: () => void;
     onCancelP115Qr: () => void;
     onP115CheckSession: () => void;
@@ -121,6 +137,14 @@
     cookiesSaving,
     cookiesClearArmed,
     cookiesClearing,
+    sehuatangCookiesStatus,
+    sehuatangCookiesError,
+    sehuatangCookiesMessage,
+    sehuatangCookiesPasteOpen,
+    sehuatangCookiesPasteInput,
+    sehuatangCookiesSaving,
+    sehuatangCookiesClearArmed,
+    sehuatangCookiesClearing,
     p115HasCookies,
     p115UidMasked,
     p115QrApp,
@@ -158,6 +182,13 @@
     onCancelCookiesClear,
     onClearCookies,
     onCreateCookiesTemplate,
+    onRefreshSehuatangCookiesStatus,
+    onToggleSehuatangCookiesPaste,
+    onSehuatangCookiesPasteInputChange,
+    onSaveSehuatangCookies,
+    onArmSehuatangCookiesClear,
+    onCancelSehuatangCookiesClear,
+    onClearSehuatangCookies,
     onStartP115QrLogin,
     onCancelP115Qr,
     onP115CheckSession,
@@ -529,6 +560,124 @@
                     : "儲存到認證管理員"}
               </button>
               <button type="button" class="btn-secondary btn-sm" onclick={onToggleCookiesPaste} disabled={cookiesSaving}>
+                取消
+              </button>
+            </div>
+          </div>
+        {/if}
+      </section>
+
+      <section class="card" aria-label="色花堂（sehuatang.org）Cookies">
+        <h2>色花堂（sehuatang.org）Cookies</h2>
+        <p class="hint">
+          色花堂抓取若遇到年齡門檻或 Cloudflare 驗證，可貼上瀏覽器 cookies。此區只顯示儲存狀態，絕不讀取 cookies 內容；直接貼上即可免重啟即時生效。
+        </p>
+        {#if sehuatangCookiesStatus}
+          {#if sehuatangCookiesStatus.storage === "keyring"}
+            <div class="inline-msg" data-kind="ok">
+              <strong>✓ 色花堂 cookies 已加密儲存</strong>（系統憑證管理員 <code>SEHUATANG_COOKIES.JavDBMagnet</code>）
+            </div>
+          {:else}
+            <div class="inline-msg" data-kind="info">
+              <strong>○ 尚未設定色花堂 cookies</strong>（系統憑證管理員 <code>SEHUATANG_COOKIES.JavDBMagnet</code>；若遇驗證頁或年齡門檻，請貼上 <code>sehuatang.org</code> cookies）
+            </div>
+          {/if}
+        {/if}
+
+        {#if sehuatangCookiesError}
+          <p class="inline-msg" data-kind="error">{sehuatangCookiesError}</p>
+        {/if}
+        {#if sehuatangCookiesMessage}
+          <p class="inline-msg" data-kind={sehuatangCookiesMessage.kind}>{sehuatangCookiesMessage.text}</p>
+        {/if}
+        {#if sehuatangCookiesClearArmed}
+          <div class="inline-msg" data-kind="error">
+            <strong>確定要清除色花堂 cookies？</strong>
+            會刪除系統憑證管理員的 <code>SEHUATANG_COOKIES.JavDBMagnet</code>，並清空執行中 sidecar。
+          </div>
+        {/if}
+
+        <div class="row form-block">
+          <button
+            type="button"
+            class="btn-primary btn-sm"
+            onclick={onToggleSehuatangCookiesPaste}
+            disabled={sehuatangCookiesSaving}
+          >
+            {sehuatangCookiesPasteOpen ? "取消輸入" : "貼上新 cookies"}
+          </button>
+          <button
+            type="button"
+            class="btn-secondary btn-sm"
+            onclick={onRefreshSehuatangCookiesStatus}
+            class:flash-ok={flashKeys.has("sehuatang-cookies-refresh")}
+          >
+            {flashKeys.has("sehuatang-cookies-refresh") ? "已重整 ✓" : "重新整理狀態"}
+          </button>
+          {#if sehuatangCookiesClearArmed}
+            <button
+              type="button"
+              class="btn-danger btn-sm"
+              onclick={onClearSehuatangCookies}
+              disabled={sehuatangCookiesClearing}
+            >
+              {sehuatangCookiesClearing ? "清除中…" : "確定清除"}
+            </button>
+            <button
+              type="button"
+              class="btn-secondary btn-sm"
+              onclick={onCancelSehuatangCookiesClear}
+              disabled={sehuatangCookiesClearing}
+            >
+              取消清除
+            </button>
+          {:else}
+            <button
+              type="button"
+              class="btn-danger btn-sm"
+              onclick={onArmSehuatangCookiesClear}
+              disabled={sehuatangCookiesSaving || !sehuatangCookiesStatus || sehuatangCookiesStatus.storage === "none"}
+              class:flash-ok={flashKeys.has("sehuatang-cookies-clear")}
+            >
+              {flashKeys.has("sehuatang-cookies-clear") ? "已清除 ✓" : "清除 cookies"}
+            </button>
+          {/if}
+        </div>
+
+        {#if sehuatangCookiesPasteOpen}
+          <div class="stack form-block">
+            <p class="hint">
+              貼上瀏覽器 DevTools → Network → Request Headers → <code>Cookie:</code> 的值（不含 <code>Cookie: </code> 前綴），立即加密存入憑證管理員並推送給執行中 sidecar。
+            </p>
+            <textarea
+              class="code-input"
+              rows="3"
+              value={sehuatangCookiesPasteInput}
+              oninput={(e) => onSehuatangCookiesPasteInputChange((e.currentTarget as HTMLTextAreaElement).value)}
+              spellcheck="false"
+              placeholder="_safe=...; cPNj_2132_saltkey=...; cPNj_2132_auth=..."
+              disabled={sehuatangCookiesSaving}
+            ></textarea>
+            <div class="row">
+              <button
+                type="button"
+                class="btn-primary btn-sm"
+                onclick={onSaveSehuatangCookies}
+                disabled={sehuatangCookiesSaving || !sehuatangCookiesPasteInput.trim()}
+                class:flash-ok={flashKeys.has("sehuatang-cookies-save")}
+              >
+                {sehuatangCookiesSaving
+                  ? "儲存中…"
+                  : flashKeys.has("sehuatang-cookies-save")
+                    ? "已儲存 ✓"
+                    : "儲存到認證管理員"}
+              </button>
+              <button
+                type="button"
+                class="btn-secondary btn-sm"
+                onclick={onToggleSehuatangCookiesPaste}
+                disabled={sehuatangCookiesSaving}
+              >
                 取消
               </button>
             </div>

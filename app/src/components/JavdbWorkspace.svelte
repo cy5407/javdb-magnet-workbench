@@ -195,7 +195,7 @@
       </div>
     {:else if showUrlTextarea}
       <p class="hint">
-        貼上 JavDB 網址，每行一個。以 <code>#</code> 開頭或非 <code>https://javdb.com</code> 的行會被自動忽略；要貼 <code>magnet:</code> 或 <code>ed2k://</code> 請用右上角「+ 快速貼上」。
+        貼上 JavDB 或色花堂網址，每行一個。以 <code>#</code> 開頭或非 <code>https://javdb.com</code> / <code>https://sehuatang.org</code> 的行會被自動忽略；要貼 <code>magnet:</code> 或 <code>ed2k://</code> 請用右上角「+ 快速貼上」。
       </p>
       <textarea
         class="code-input url-input"
@@ -203,7 +203,7 @@
         oninput={(e) => onUrlBatchChange((e.currentTarget as HTMLTextAreaElement).value)}
         rows="4"
         spellcheck="false"
-        placeholder="https://javdb.com/v/...&#10;https://javdb.com/v/..."
+        placeholder="https://javdb.com/v/...&#10;https://www.sehuatang.org/forum.php?mod=viewthread&tid=..."
       ></textarea>
       <div class="row actions-row">
         <button type="button" class="btn-primary" onclick={onStartScrape} disabled={isScraping}>

@@ -121,6 +121,11 @@ export interface CookiesStatus {
   storage: "none" | "file" | "keyring";
 }
 
+export interface SehuatangCookiesStatus {
+  present: boolean;
+  storage: "none" | "keyring";
+}
+
 export interface LegacyImportReport {
   env_imported: boolean;
   rd_token_imported: boolean;

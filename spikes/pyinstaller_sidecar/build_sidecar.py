@@ -120,6 +120,7 @@ def build():
         # M9: sidecar 使用 javdb_scraper（純 HTTP+parse 模組），不再 import
         # javdb_magnet_gui，故 Tk/widgets 不會被 PyInstaller bundle 進 sidecar.exe。
         "--hidden-import", "javdb_scraper",
+        "--hidden-import", "sehuatang_scraper",
         "--hidden-import", "realdebrid",
         "--hidden-import", "p115",
         "--hidden-import", "app_logging",

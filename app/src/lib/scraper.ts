@@ -29,7 +29,7 @@ export const MAX_RETRY_AFTER_MS = 60_000;
 /** Consecutive HTTP 403 Cloudflare blocks before tripping the circuit breaker. */
 export const DEFAULT_CF_BLOCK_TRIP_THRESHOLD = 3;
 export const CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE =
-  "已中止剩餘請求：連續 403 Cloudflare 阻擋，請至設定更新 JavDB Cookies";
+  "已中止剩餘請求：連續 403 Cloudflare 阻擋，請至設定更新網站 Cookies";
 
 const RATE_LIMIT_PATTERNS = [
   /\b429\b/i,
@@ -194,7 +194,7 @@ function applyRetryAfterFloor(
 // Production wrapper around Tauri invoke; unit tests always inject a fake fetcher.
 /* c8 ignore next 2 */
 const defaultFetcher = (url: string, batchId: string): Promise<FetchResult> =>
-  invoke<FetchResult>("fetch_javdb", { url, batchId });
+  invoke<FetchResult>(selectFetchCommand(url), { url, batchId });
 
 // A sidecar lives exactly as long as this frontend session, so a monotonic
 // process-local id is sufficient. All URLs and retries in one scrapeBatch call
@@ -204,19 +204,47 @@ const defaultFetcher = (url: string, batchId: string): Promise<FetchResult> =>
 let nextScrapeBatchId = 0;
 
 const JAVDB_ALLOWED_HOST = "javdb.com";
+export const SEHUATANG_ALLOWED_HOST = "sehuatang.org";
 
-function isAllowedJavdbUrl(candidate: string): boolean {
+function hasControlCharsOrBackslash(s: string): boolean {
+  for (let i = 0; i < s.length; i++) {
+    const code = s.charCodeAt(i);
+    if (code < 0x20 || code === 0x7f || code === 0x5c) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function isAllowedHttpsHostUrl(candidate: string, allowedHost: string): boolean {
+  if (typeof candidate !== "string" || candidate.length === 0) return false;
+  if (hasControlCharsOrBackslash(candidate)) return false;
   if (!/^https:\/\//i.test(candidate)) return false;
   try {
     const parsed = new URL(candidate);
     if (parsed.protocol !== "https:") return false;
+    if (parsed.username !== "" || parsed.password !== "") return false;
     const host = parsed.hostname.toLowerCase();
-    return (
-      host === JAVDB_ALLOWED_HOST || host.endsWith("." + JAVDB_ALLOWED_HOST)
-    );
+    return host === allowedHost || host.endsWith("." + allowedHost);
   } catch {
     return false;
   }
+}
+
+export function isAllowedJavdbUrl(candidate: string): boolean {
+  return isAllowedHttpsHostUrl(candidate, JAVDB_ALLOWED_HOST);
+}
+
+export function isAllowedSehuatangUrl(candidate: string): boolean {
+  return isAllowedHttpsHostUrl(candidate, SEHUATANG_ALLOWED_HOST);
+}
+
+export function isAllowedScrapeUrl(candidate: string): boolean {
+  return isAllowedJavdbUrl(candidate) || isAllowedSehuatangUrl(candidate);
+}
+
+export function selectFetchCommand(url: string): "fetch_javdb" | "fetch_sehuatang" {
+  return isAllowedSehuatangUrl(url) ? "fetch_sehuatang" : "fetch_javdb";
 }
 
 function parseBatchWithFilter(
@@ -239,12 +267,13 @@ function parseBatchWithFilter(
 
 /**
  * Normalize whatever the user pasted into the textarea into a deduped,
- * trimmed list of HTTPS `javdb.com` (or `*.javdb.com`) URL strings.
- * Empty lines, comment lines (`#`), non-HTTPS lines, and non-JavDB domains
- * are dropped before reaching the concurrency queue or sidecar.
+ * trimmed list of HTTPS `javdb.com` (`*.javdb.com`) or `sehuatang.org`
+ * (`*.sehuatang.org`) URL strings.
+ * Empty lines, comment lines (`#`), non-HTTPS lines, and non-allowlisted
+ * domains are dropped before reaching the concurrency queue or sidecar.
  */
 export function parseUrlBatch(raw: string): string[] {
-  return parseBatchWithFilter(raw, isAllowedJavdbUrl);
+  return parseBatchWithFilter(raw, isAllowedScrapeUrl);
 }
 
 /**
