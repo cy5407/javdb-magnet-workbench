@@ -305,7 +305,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ### `class _RdRateLimiter`  *([realdebrid.py:103](../../../realdebrid.py#L103))*
 
-**Purpose**: Process-wide thread-safe Token Bucket (`rate = 3.5 req/s`, `burst = 8`) with global 429 cooldown (`notify_rate_limited(retry_after_secs)` advances `_last_refill = max(_last_refill, _cooldown_until)` so cooldown expiry does not immediately refill burst tokens). Bypassed when `JAVDB_TEST_RD_API_BASE` loopback override is active or when a test injects a custom session/limiter.
+**Purpose**: Process-wide thread-safe Token Bucket (`rate = 2.0 req/s`, `burst = 2.0`) with global 429 cooldown (`notify_rate_limited(retry_after_secs)` advances `_last_refill = max(_last_refill, _cooldown_until)` so cooldown expiry does not immediately refill burst tokens). Bypassed when `JAVDB_TEST_RD_API_BASE` loopback override is active or when a test injects a custom session/limiter.
 
 ---
 
@@ -350,6 +350,8 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
   - `RealDebridError("HTTP {code}: unexpected redirect")` on 3xx.
   - `RealDebridError("HTTP 429: 請求頻率過高，請稍後再試")` after 3 retries on 429.
   - `RealDebridError(f"HTTP {code}: {msg}")` on other non-2xx, `msg` = body `error` string (≤80 chars) or `"API error"`.
+  - `RealDebridError(f"網路連線異常: {type(exc).__name__}")` on `requests.RequestException` (transient `ConnectionError` / `Timeout` retried up to 2 times with `_NETWORK_RETRY_BACKOFFS = (1.0, 2.5)` bounded by `deadline`).
+  - `RealDebridError("RD API 回傳無效 JSON")` when `resp.json()` raises `ValueError`.
 - Threading: depends on per-instance `requests.Session` — keep one RD instance per thread.
 
 **Calls**:

@@ -1368,7 +1368,7 @@ Module-level private wrappers:
     - `fetcher?` — test seam (default = `defaultFetcher`).
     - `concurrency?: number` — default `1` (strictly sequential, in order). `>= 2` runs a pool of
       `min(concurrency, items.length)` workers pulling the next index; rows still land at their
-      own index. `App.svelte` passes `DEFAULT_RD_SEND_CONCURRENCY = 8`.
+      own index. `App.svelte` passes `DEFAULT_RD_SEND_CONCURRENCY = 6`.
     - `rateLimitCooldownMs?: number`, `sleep?`, `now?` — when any worker receives
       `rd_rate_limited`, sibling workers wait for the shared cooldown (default
       `DEFAULT_RD_RATE_LIMIT_COOLDOWN_MS = 2000`) before starting the next item; default
@@ -1421,7 +1421,7 @@ the latest outcome — caller is responsible for rebuilding any in-memory list v
     - `signal?: AbortSignal` — checked at top of each iteration / before each worker dispatch.
     - `fetcher?` — default = `defaultCheckFetcher`.
     - `concurrency?: number` — default `1` (sequential). When `> 1`, runs a bounded worker pool
-      of `min(concurrency, entries.length)` workers (`App.svelte` passes `DEFAULT_RD_RETRY_CONCURRENCY = 8`).
+      of `min(concurrency, entries.length)` workers (`App.svelte` passes `DEFAULT_RD_RETRY_CONCURRENCY = 6`).
 - Returns: `Promise<void>` — resolves after every entry has been polled (or the signal aborts).
 - Side effects: invokes `rd_check_pending` once per entry (Rust updates / removes the
   `pending_torrents.json` entry as a side effect).

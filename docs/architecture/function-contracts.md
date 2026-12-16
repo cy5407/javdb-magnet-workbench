@@ -206,14 +206,14 @@ App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:1021)
 │   low > 0 → confirmation panel first (全部送出 / 只送高機率 / 取消 → confirmSend);
 │   low == 0 → straight through. Either way the send itself is runSendBatch.
 └── runSendBatch                                 (app/src/App.svelte)
-    └── lib/rdSender.ts::sendBatch               (app/src/lib/rdSender.ts, concurrency=8, rd_rate_limited cooldown)
+    └── lib/rdSender.ts::sendBatch               (app/src/lib/rdSender.ts, concurrency=6, rd_rate_limited cooldown)
         └── concurrently per item:
             ├── invoke('rd_send_magnet', { handleId, options: { strategy, min_size_mb, cache_wait, code, size_label } })
             │   → commands::rd_send_magnet       (commands.rs:536)
             │     └── SidecarManager::request("rd_send_magnet", ...)
             │         ↓ sidecar.exe (rd_executor max_workers=12)
             │         sidecar.py::cmd_rd_send_magnet (state.lock snapshot + RealDebridSessionPool)
-            │         └── realdebrid.RealDebrid.process_magnet (_RdRateLimiter 3.5 req/s + 0.4/0.8/1.5/2.5s polls)
+            │         └── realdebrid.RealDebrid.process_magnet (_RdRateLimiter 2.0 req/s, burst=2 + 0.4/0.8/1.5/2.5s polls)
             │             ├── add_magnet (POST /torrents/addMagnet)
             │             ├── poll torrent_info until cache_wait deadline
             │             ├── on waiting_files_selection → _select_files_during_wait
@@ -231,7 +231,7 @@ App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:1021)
 
 ```
 App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte)
-└── lib/rdSender.ts::retryPending                (app/src/lib/rdSender.ts, concurrency=8)
+└── lib/rdSender.ts::retryPending                (app/src/lib/rdSender.ts, concurrency=6)
     └── concurrently per pending entry:
         ├── invoke('rd_check_pending', { torrentId, strategy }) → commands::rd_check_pending (commands.rs:611)
         │   ├── SidecarManager::request("rd_check_pending", ...)

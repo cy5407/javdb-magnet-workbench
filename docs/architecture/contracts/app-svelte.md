@@ -791,7 +791,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 - Sets `isRdSending`; initialises `rdSendProgress` slots (one per item, status `"pending"`), `rdSendDone`, `rdSendAbort`; clears `rdMessage`.
 - Per-item callback replaces `rdSendProgress[index-1]`; when the item's status is not `"sending"`, tracks settled `handle_id`s in a local `settledIds = new Set<string>()` to update `rdSendDone.done` in O(1) instead of rescanning `rdSendProgress`.
 - `finally`: clears `isRdSending`/`isCancelingSend`/`rdSendAbort`, refreshes `pendingEntries` from disk via `reloadPendingSilently()` (Rust `rd_send_magnet` may have added entries for `in_pending` items).
-- Passes `concurrency: DEFAULT_RD_SEND_CONCURRENCY` (`8`) and `defaults: { strategy: settings.rd.file_pick, min_size_mb: settings.rd.min_size_mb, cache_wait: settings.rd.cache_wait_seconds }` when `settings` is loaded; falls back to `{}` if `settings` is null.
+- Passes `concurrency: DEFAULT_RD_SEND_CONCURRENCY` (`6`) and `defaults: { strategy: settings.rd.file_pick, min_size_mb: settings.rd.min_size_mb, cache_wait: settings.rd.cache_wait_seconds }` when `settings` is loaded; falls back to `{}` if `settings` is null.
 
 **Calls**:
 - `sendBatch(items, callback, { signal, concurrency: DEFAULT_RD_SEND_CONCURRENCY, defaults })` ([lib/rdSender.ts](../../../app/src/lib/rdSender.ts)) — runs bounded concurrent `rd_send_magnet` invokes.
@@ -872,7 +872,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 - After loop: summary is `已取消：完成 ${doneCount}/${total}` if aborted, else `重試完成：…` fragments; appends the `copy_rd_links_bulk` result if links were collected; appends the first error code via `rdErrorMessage`. `pendingMessage.kind` is `error` if any error, else `ok` if any completed, else `info`.
 
 **Calls**:
-- `retryPending(entries, callback, { signal: retryAbort.signal, concurrency: DEFAULT_RD_RETRY_CONCURRENCY })` ([lib/rdSender.ts](../../../app/src/lib/rdSender.ts)) — runs bounded concurrent (`8`) `rd_check_pending` invokes.
+- `retryPending(entries, callback, { signal: retryAbort.signal, concurrency: DEFAULT_RD_RETRY_CONCURRENCY })` ([lib/rdSender.ts](../../../app/src/lib/rdSender.ts)) — runs bounded concurrent (`6`) `rd_check_pending` invokes.
 - `reloadPendingSilently` → `invoke('pending_list')` (in `finally`).
 - `invoke('copy_rd_links_bulk', { links })` if completedLinks not empty.
 - `rdErrorMessage(code)` ([lib/rdSender.ts:359](../../../app/src/lib/rdSender.ts#L359)).

@@ -44,8 +44,8 @@ export interface RdSendBatchEvent {
   item: RdSendProgress;
 }
 
-export const DEFAULT_RD_SEND_CONCURRENCY = 8;
-export const DEFAULT_RD_RETRY_CONCURRENCY = 8;
+export const DEFAULT_RD_SEND_CONCURRENCY = 6;
+export const DEFAULT_RD_RETRY_CONCURRENCY = 6;
 export const DEFAULT_RD_RATE_LIMIT_COOLDOWN_MS = 2000;
 
 export interface RdSendBatchOptions {

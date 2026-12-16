@@ -103,7 +103,7 @@ class RealDebridSessionPool:
 class _RdRateLimiter:
     """Thread-safe Token Bucket + global HTTP 429 cooldown for Real-Debrid."""
 
-    def __init__(self, rate_per_sec: float = 3.5, burst: int = 8):
+    def __init__(self, rate_per_sec: float = 2.0, burst: float = 2.0):
         self._rate = max(0.1, float(rate_per_sec))
         self._burst = max(1.0, float(burst))
         self._tokens = self._burst
@@ -172,23 +172,60 @@ class RealDebrid:
         """取得使用者帳號資訊"""
         return self._request("GET", "/user")
 
+    _NETWORK_RETRY_BACKOFFS = (1.0, 2.5)
+
     def _request(self, method: str, path: str, _retry_count: int = 0, deadline: Optional[float] = None, **kwargs):
         dl = deadline if deadline is not None else self.deadline
-        if dl is not None:
-            remaining = dl - time.monotonic()
-            if remaining <= 0:
-                raise RealDebridError("HTTP 429: 請求超過時間預算")
-            http_timeout = min(30.0, max(0.001, remaining))
-        else:
-            http_timeout = 30.0
-
-        if self._rate_limiter is not None:
-            self._rate_limiter.acquire(deadline=dl)
-
         url = f"{_resolve_rd_api_base()}{path}"
         logger.debug(f"→ {method} {path} {self._redact_log_kwargs(kwargs)}")
 
-        resp = self.session.request(method, url, timeout=http_timeout, allow_redirects=False, **kwargs)
+        resp = None
+        last_net_exc: Optional[requests.RequestException] = None
+        for net_attempt in range(len(self._NETWORK_RETRY_BACKOFFS) + 1):
+            if dl is not None and dl - time.monotonic() <= 0:
+                if last_net_exc is not None:
+                    raise RealDebridError(f"網路連線異常: {type(last_net_exc).__name__}") from last_net_exc
+                raise RealDebridError("HTTP 429: 請求超過時間預算")
+
+            if self._rate_limiter is not None:
+                self._rate_limiter.acquire(deadline=dl)
+
+            if dl is not None:
+                remaining = dl - time.monotonic()
+                if remaining <= 0:
+                    if last_net_exc is not None:
+                        raise RealDebridError(f"網路連線異常: {type(last_net_exc).__name__}") from last_net_exc
+                    raise RealDebridError("HTTP 429: 請求超過時間預算")
+                http_timeout = min(30.0, max(0.001, remaining))
+            else:
+                http_timeout = 30.0
+
+            try:
+                resp = self.session.request(method, url, timeout=http_timeout, allow_redirects=False, **kwargs)
+                break
+            except requests.RequestException as exc:
+                last_net_exc = exc
+                is_transient = isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                if not is_transient or net_attempt >= len(self._NETWORK_RETRY_BACKOFFS):
+                    logger.error("RD 網路連線異常 (%s)", type(exc).__name__)
+                    raise RealDebridError(f"網路連線異常: {type(exc).__name__}") from exc
+                wait_s = self._NETWORK_RETRY_BACKOFFS[net_attempt]
+                if dl is not None:
+                    remaining = dl - time.monotonic()
+                    if remaining <= 0 or wait_s >= remaining:
+                        logger.error("RD 網路連線異常 (%s)，剩餘時間不足以重試", type(exc).__name__)
+                        raise RealDebridError(f"網路連線異常: {type(exc).__name__}") from exc
+                logger.warning(
+                    "RD 網路連線異常 (%s)，等待 %.1fs 後重試（第 %d/%d 次）",
+                    type(exc).__name__,
+                    wait_s,
+                    net_attempt + 1,
+                    len(self._NETWORK_RETRY_BACKOFFS),
+                )
+                if wait_s > 0:
+                    time.sleep(wait_s)
+
+        assert resp is not None
         logger.debug(f"← HTTP {resp.status_code} ({len(resp.content)} bytes)")
 
         if resp.status_code == 429:
@@ -200,7 +237,10 @@ class RealDebrid:
 
         if resp.status_code == 204 or not resp.content:
             return None
-        result = resp.json()
+        try:
+            result = resp.json()
+        except ValueError as exc:
+            raise RealDebridError("RD API 回傳無效 JSON") from exc
         self._log_torrent_info_summary(result)
         return result
 
