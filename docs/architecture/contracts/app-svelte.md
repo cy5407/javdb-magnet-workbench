@@ -901,6 +901,8 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 **Calls**: `invoke('pending_remove', { torrentId })` → `PendingEntry[]`.
 
+**Triggered by**: Per-row 「移除」 button [2901](../../../app/src/App.svelte#L2901).
+
 ---
 
 #### `retrySinglePending(entry: PendingEntry): Promise<void>` & `clearErrorPending(): Promise<void>`  *(App.svelte)*
@@ -910,8 +912,6 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 - `clearErrorPending()`: removes all `pendingEntries` where `last_rd_status === "error"` via sequential `invoke('pending_remove', { torrentId })` calls.
 
 **Triggered by**: `RdTasksView` pending queue `重查` and `清除錯誤項（{pendingErrorCount}）` buttons.
-
-**Triggered by**: Per-row 「移除」 button [2901](../../../app/src/App.svelte#L2901).
 
 ---
 

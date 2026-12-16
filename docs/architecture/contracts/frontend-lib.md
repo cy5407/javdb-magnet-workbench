@@ -1,14 +1,10 @@
 # Frontend Library Contracts (`app/src/lib/*` + `app/src/main.ts`)
 
-Reference for refactoring on `codex/function-contracts-analysis`. Every exported and non-exported function in
-the Svelte+TypeScript frontend library modules is documented with its contract and call trace.
+Contract and call-trace reference for every exported and non-exported function in the Svelte + TypeScript frontend library modules.
 
-Last refreshed against HEAD `d67c907` (release 0.4.0) on 2026-12-06 (line numbers and `App.svelte` call sites
-re-verified against that tree).
+Last refreshed against release 0.5.0 (including `downloadTypes.ts` / `downloadUtils.ts` and `App.svelte` call sites).
 
-The companion `App.svelte` (which consumes everything here) is documented separately by another
-agent — wherever this file references App.svelte, treat it as "search later for the exact call
-sites in `app/src/App.svelte`".
+For `App.svelte` consumers, search `app/src/App.svelte` for the exact call sites; see [`app-svelte.md`](app-svelte.md) for the UI shell contracts.
 
 ---
 

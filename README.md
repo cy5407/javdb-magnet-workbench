@@ -10,14 +10,15 @@ Windows 桌面工具：貼上 JavDB 影片頁網址，批次抓出磁力連結�
 
 ## 怎麼用
 
-程式有四個分頁，照順序走：
+程式側邊欄分為五個主要頁面：
 
-| 分頁 | 做什麼 |
+| 頁面 | 做什麼 |
 |---|---|
-| 1. 擷取 Magnet | 貼多個 JavDB 影片頁網址一次抓磁力；手上已經有磁力就用「直接貼上」，不經過 JavDB |
-| 2. 挑選 Magnet | 每部影片一組，可依關鍵字、高清、大小篩選排序；「每組只留」可每組只保留一筆，「只勾選 RD 優先候選」會一鍵勾好推薦的那筆 |
-| 3. RD 下載連結 | 送到 RD，拿回直連；可全部一次複製或單筆複製。RD 還沒處理完的會進「待處理」，之後再按重試 |
-| 4. 設定 | RD Token、JavDB Cookies、選檔規則、資料位置、匯入舊版資料 |
+| 擷取與挑選 | 貼多個 JavDB 影片頁網址一次抓磁力（或直接貼上磁力／ed2k 連結），可依關鍵字、高清、大小篩選排序；「每組只留」可每組只保留一筆，「只勾選 RD 優先候選」會一鍵勾好推薦項目 |
+| 115 離線 | 將磁力或 `ed2k://` 連結送至 115 網盤離線下載，支援 QR Code 登入與批次送出 |
+| RD 任務 | 送到 Real-Debrid 拿回直連；可全部一次複製、單筆複製或加入本機下載。RD 還沒處理完的會進「待處理」，之後可再重試 |
+| 本機下載 | 管理從 RD 拿回的直連下載佇列、並行數與下載進度 |
+| 設定 | RD Token、JavDB Cookies、115 帳號、選檔與下載規則、資料位置、匯入舊版資料 |
 
 **為什麼有「RD 優先候選」**：別人送過的磁力 RD 會立刻給連結，沒人送過的就要等 RD 下載。
 RD 已經不提供「查詢是否已快取」的功能，所以程式用規則**推測**哪一筆比較可能秒回：
@@ -34,7 +35,7 @@ RD 已經不提供「查詢是否已快取」的功能，所以程式用規則**
 Real-Debrid 帳號（只抓磁力不送 RD 就不需要）、約 45 MB 磁碟空間。
 
 1. 到 [GitHub Releases](https://github.com/cy5407/javdb-magnet-workbench/releases) 下載
-   `JavDBMagnet_<版本>_portable.zip`，解壓到任意資料夾（目前最新發佈為 **v0.4.0**）。
+   `JavDBMagnet_<版本>_portable.zip`，解壓到任意資料夾（目前最新發佈為 **v0.5.0**），或依[開發者文件](docs/development.md)自行建置。
 2. 雙擊資料夾裡的 `javdbmagnet.exe`。旁邊的 `sidecar.exe` 不能刪或搬走。
 
 程式沒有數位簽章，第一次執行可能跳 SmartScreen 警告。可以先用 release 附的
@@ -48,7 +49,7 @@ Get-FileHash -Algorithm SHA256 .\JavDBMagnet_*_portable.zip
 
 ## 第一次設定
 
-都在「4. 設定」分頁，兩樣東西設好就能用。
+都在「設定」頁面，兩樣東西設好就能用。
 
 **1. Real-Debrid Token**
 
@@ -70,7 +71,7 @@ Get-FileHash -Algorithm SHA256 .\JavDBMagnet_*_portable.zip
 
 Cloudflare 的 cookie 幾小時就會過期，被擋的時候重貼一次最快。
 
-**試跑**：在「1. 擷取 Magnet」貼一個 JavDB 影片頁網址，按「開始擷取」，有出現磁力數量就是設定成功。
+**試跑**：在「擷取與挑選」貼一個 JavDB 影片頁網址，按「開始擷取」，有出現磁力數量就是設定成功。
 
 Token 和 cookies 都加密存在 Windows 認證管理員，不會寫進任何純文字檔。
 
@@ -78,7 +79,7 @@ Token 和 cookies 都加密存在 Windows 認證管理員，不會寫進任何�
 
 ## 設定項目
 
-「4. 設定」→「應用程式設定」，按「儲存設定」立即生效，不必重開。
+「設定」→「應用程式設定」，按「儲存設定」立即生效，不必重開。
 
 | 欄位 | 預設 | 說明 |
 |---|---|---|
@@ -88,7 +89,7 @@ Token 和 cookies 都加密存在 Windows 認證管理員，不會寫進任何�
 | 主題（`theme`） | `light` | `light` / `dark` |
 | 縮放（`scale`） | `auto` | `auto` 或 0.5–3.0；4K 螢幕建議 1.5–2.0 |
 
-**從舊版 Python 程式搬過來**：「4. 設定」→「匯入舊版資料」，選舊版資料夾，先「預覽」再匯入。
+**從舊版 Python 程式搬過來**：「設定」→「匯入舊版資料」，選舊版資料夾，先「預覽」再匯入。
 Token、設定、cookies、待處理清單都會搬過來，舊檔案不會被刪除。
 
 ---
@@ -103,7 +104,7 @@ Token、設定、cookies、待處理清單都會搬過來，舊檔案不會被�
 | RD Token | Windows 認證管理員：`RD_API_TOKEN.JavDBMagnet` |
 | JavDB Cookies | Windows 認證管理員：`JAVDB_COOKIES.JavDBMagnet` |
 
-「4. 設定」的「儲存位置」會顯示實際路徑，展開「JavDB Cookies」後有「打開資料目錄」與「打開 logs 目錄」按鈕可以直接打開。
+「設定」的「儲存位置」會顯示實際路徑，展開「JavDB Cookies」後有「打開資料目錄」與「打開 logs 目錄」按鈕可以直接打開。
 
 **不要分享或同步到雲端**：`cookies.txt`（登入憑證）、`pending_torrents.json`（送過的種子）、
 `logs\rd_outcomes.jsonl`（含番號與檔名，等於觀看紀錄）。
@@ -134,7 +135,7 @@ cmdkey /delete:JAVDB_COOKIES.JavDBMagnet
 
 本專案採用 [PolyForm Noncommercial 1.0.0](LICENSE)：
 
-- **可以免費使用**：個人使用、學習、研究、興趣專案，以及學校、公益團體等非營利組織(學校跟什麼公益團體的還是先不要好了)。
+- **可以免費使用**：個人使用、學習、研究、興趣專案，以及學校、公益團體等非營利組織。
 - **需要另外取得授權**：任何商業用途，例如公司內部使用、整合進付費產品或服務。
   請在 [GitHub](https://github.com/cy5407) 聯絡作者洽談。
 

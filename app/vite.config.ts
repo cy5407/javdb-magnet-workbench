@@ -18,7 +18,11 @@ function readAppVersion(): string {
 
 function readGitShortSha(): string {
   try {
-    const sha = execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
+    const sha = execSync("git rev-parse --short HEAD", {
+      cwd: fileURLToPath(new URL(".", import.meta.url)),
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "ignore"],
+    }).trim();
     return sha || "dev";
   } catch {
     return "dev";

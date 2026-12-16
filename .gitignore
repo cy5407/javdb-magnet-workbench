@@ -7,9 +7,14 @@ cookies.txt
 
 # 程式產生的使用者資料
 pending_torrents.json
+download_queue.json
+settings.json
+rd_outcomes.jsonl*
+debug.log*
 logs/
 magnet.txt
 output/tool-scan/
+/output/
 
 # Python
 __pycache__/
@@ -27,6 +32,10 @@ dist/
 release/
 *.spec
 *.7z
+*.pdb
+*.tmp
+/javdbmagnet.exe
+/sidecar.exe
 
 # Cargo isolated target dir used by the release script and standalone
 # cargo check runs when the default target/ is locked by a running
@@ -46,6 +55,8 @@ Thumbs.db
 .agent-hooks/
 .agents/
 .claude/
+.gemini/
+.codex/
 
 # Archify 本機編譯引擎
 .archify-engine/

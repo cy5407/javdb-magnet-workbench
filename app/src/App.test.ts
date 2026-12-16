@@ -836,7 +836,7 @@ describe("Busy Mutual Exclusion, Theme Rollback, and Settings Write Exclusion", 
 
     await fireEvent.click(screen.getByRole("button", { name: /主題：light（點擊切換）/ }));
     await clickSettingsSection("維護與匯入");
-    const legacyInput = screen.getByPlaceholderText(/程式語言/) as HTMLInputElement;
+    const legacyInput = screen.getByPlaceholderText(/old-javdb-magnet/) as HTMLInputElement;
     expect(legacyInput.disabled).toBe(true);
 
     const newSettings: Settings = {
@@ -1618,11 +1618,11 @@ describe("115 Offline View, QuickPaste mixed routing, QR login, and manual cooki
     await mountApp();
     const statusBar = screen.getByRole("contentinfo", { name: "系統狀態列" });
     const versionBadge = within(statusBar).getByText(
-      /^v\d+\.\d+\.\d+ · [0-9a-f]{4,} · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+      /^v\d+\.\d+\.\d+ · (?:[0-9a-f]{4,}|dev) · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
     );
     expect(versionBadge).not.toBeNull();
     expect(versionBadge.getAttribute("title")).toMatch(
-      /^版本 v\d+\.\d+\.\d+ · commit [0-9a-f]{4,} · 編譯於 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+      /^版本 v\d+\.\d+\.\d+ · commit (?:[0-9a-f]{4,}|dev) · 編譯於 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
     );
   });
 });

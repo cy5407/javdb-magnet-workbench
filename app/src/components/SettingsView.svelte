@@ -736,7 +736,7 @@
             class="grow"
             value={legacyPath}
             oninput={(e) => onLegacyPathChange((e.currentTarget as HTMLInputElement).value)}
-            placeholder="例如：C:\Users\you\Desktop\程式語言\爬蟲"
+            placeholder="例如：C:\path\to\old-javdb-magnet"
             spellcheck="false"
             disabled={settingsWriteBusy}
           />

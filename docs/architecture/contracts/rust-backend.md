@@ -40,7 +40,7 @@ Last refreshed against HEAD `d67c907` (release 0.4.0) on 2026-12-06.
 
 ### Tauri command surface (JS-callable API)
 
-Registered via `tauri::generate_handler!` at [lib.rs:457-500](app/src-tauri/src/lib.rs:457) — 42 commands (31 existing + 11 `p115_*`). In source order:
+Registered via `tauri::generate_handler!` at [lib.rs:499-556](app/src-tauri/src/lib.rs:499) — 56 commands (42 existing + 14 `download_*`). In source order:
 
 | Command | Module | Async | File:Line | Frontend caller |
 |---|---|---|---|---|
@@ -362,7 +362,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 **Contract**:
 - Params: none.
 - Returns: never returns normally; `.expect(...)` panics on Tauri runtime error.
-- Side effects: spawns the WebView, registers four plugins (store, shell, clipboard-manager, dialog), spawns the sidecar process via `block_on`, manages two pieces of state, registers 42 commands.
+- Side effects: spawns the WebView, registers four plugins (store, shell, clipboard-manager, dialog), spawns the sidecar process via `block_on`, manages state (`PathManager`, `PendingStore`, `DownloadManager`, `SidecarManager`), registers 56 commands.
 - Errors: the setup closure returns `Result<(), Box<dyn Error>>`. Errors there cause `Builder::run` to fail and the `.expect` to panic ([lib.rs:504](app/src-tauri/src/lib.rs:504)).
 - Async: no (uses `block_on` to drive sidecar handshake during synchronous setup).
 - Authorization: this IS the bootstrap.
@@ -2292,7 +2292,7 @@ lib::run                                              (lib.rs:396)
 │   ├── self.request("hello", ...)                    (sidecar_manager.rs:341)
 │   └── self.request("handshake", ...)
 ├── tauri::AppHandle::manage(SidecarManager)
-└── tauri::generate_handler![ ... 42 commands ... ]
+└── tauri::generate_handler![ ... 56 commands ... ]
 ```
 
 ### 5.2 `commands::fetch_javdb`

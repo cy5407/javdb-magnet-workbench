@@ -326,7 +326,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 - Raises: `RealDebridError` if token empty.
 - Threading: `requests.Session` is **not** safe to share across threads (per upstream docs). Each thread should own its `RealDebrid`; `_collect_links` is the one internal exception (parallel unrestricts).
 
-**Called by**: GUI dialogs (`RDDialog.worker` (in retired GUI), `RetryDialog.check_worker` (in retired GUI), `SettingsDialog.test_connection` (in retired GUI)) and `sidecar/sidecar.py::_rd_client` (which passes `deadline` and then swaps in the shared `state.rd_session` itself rather than using `session=`).
+**Called by**: GUI dialogs (`RDDialog.worker` (in retired GUI), `RetryDialog.check_worker` (in retired GUI), `SettingsDialog.test_connection` (in retired GUI)) and `sidecar/sidecar.py::_rd_client` (which passes `deadline`, `rate_limiter`, and `session=` — from `state.rd_pool` or legacy `state.rd_session` — with a `TypeError` fallback for minimal test fakes).
 
 ---
 
@@ -355,7 +355,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 - Threading: depends on per-instance `requests.Session` — keep one RD instance per thread.
 
 **Calls**:
-- internal: `_redact_log_kwargs()`, `_retry_after_rate_limit()` (429), `_raise_for_status()`, `_log_torrent_info_summary()`.
+- internal: `_redact_log_kwargs()`, `_rate_limiter.acquire()` / `_rate_limiter.notify_rate_limited()` (when `_rate_limiter` is set), `_retry_after_rate_limit()` (429), `_raise_for_status()`, `_log_torrent_info_summary()`.
 - external: `requests.Session.request`, `time.monotonic`, `resp.json`.
 
 **Called by**: every public method on `RealDebrid` (`user`, `add_magnet`, `torrent_info`, `select_files`, `delete_torrent`, `unrestrict_link`), `_retry_after_rate_limit` (re-entry), and `SettingsDialog.test_connection` (in retired GUI) (calls `_request("GET", "/user")` directly).
@@ -746,8 +746,8 @@ cmd_fetch_javdb(state, req)
 
 ```
 cmd_rd_send_magnet(state, req)
-  ├─ _rd_client(state, min_size_mb, deadline) → RealDebrid(token, min_size_mb, deadline=…)
-  │                                              + shared state.rd_session
+  ├─ pool.acquire() → _rd_client(state, ..., session=pooled_session)
+  │                    → RealDebrid(token, min_size_mb, deadline=…, rate_limiter=…, session=pooled_session)
   ├─ rd.process_magnet(magnet, strategy, cache_wait, observer=trail.append)
   │    ├─ rd.add_magnet()                  → POST /torrents/addMagnet
   │    ├─ loop (until time.time() + cache_wait):
@@ -762,9 +762,9 @@ cmd_rd_send_magnet(state, req)
   │    │    if status == downloaded:
   │    │      rd._collect_links(info)
   │    │        └─ rd.unrestrict_link(...) → POST /unrestrict/link
-  │    │    time.sleep(0.8 → 1.5 → 3)
+  │    │    time.sleep(0.4 → 0.8 → 1.5 → 2.5)
   │    └─ timeout → pending dict
-  ├─ rd.close()                            [finally]
+  ├─ rd.close() / pool.release(..., broken=…)  [finally]
   ├─ rd_outcome_log.log_send(...)          [every exit path]
   └─ envelope: {ok, status:"completed", torrent_id, name, links}
              | {ok, status:"pending", torrent_id, name, rd_status, progress, files_selected, strategy}
@@ -819,7 +819,7 @@ The retired GUI's "settings → save" flow (`SettingsDialog.save` → `write_env
 | `realdebrid.py` | Sidecar's `rd_*` commands call `RealDebrid.user` / `process_magnet` / `check_torrent` (which use `pick_files` internally). 401/403 mapping inherited; 429 retry is now capped (`MAX_RETRY_AFTER_SECONDS`, 3 retries) and every request is bounded by the sidecar's `time.monotonic()` deadline. |
 | `javdb_scraper.py` | `cmd_fetch_javdb` uses `JavDBSessionPool` / `create_session` + `fetch_magnets`; `_record_group_meta` uses `parse_size_gb`; `tests/test_core_logic.py` exercises `parse_size_gb` + `parse_file_count`. M9 Phase 5-A; replaced the import from `javdb_magnet_gui`. |
 
-PyInstaller hidden-imports for the live sidecar build are exactly: `curl_cffi`, `curl_cffi.requests`, `javdb_scraper`, `realdebrid`, `app_logging`, `rd_outcome_log` (plus `--collect-all curl_cffi`, and `--exclude-module chardet`). No `javdb_magnet_gui`, no `tkinter`.
+PyInstaller hidden-imports for the live sidecar build are exactly: `curl_cffi`, `curl_cffi.requests`, `javdb_scraper`, `realdebrid`, `p115`, `app_logging`, `rd_outcome_log` (plus `--collect-all curl_cffi`, and `--exclude-module chardet`). No `javdb_magnet_gui`, no `tkinter`.
 
 ### Replaced by other layers (no longer Python-side)
 

@@ -116,8 +116,8 @@ Write-Output "== 4. Red tests: each planted secret must fail the scan =="
 $probes = @(
     @{ n = 'plain 40-hex magnet';   f = 'README.md';                      s = 'magnet:?xt=urn:bt' + 'ih:ff11ee22dd33cc44bb55aa6699887766554433ff' },
     @{ n = 'upper-case MAGNET';     f = 'README.md';                      s = 'MAGNET:?XT=URN:BT' + 'IH:1234567890ABCDEF1234567890ABCDEF12345678' },
-    @{ n = 'percent-encoded magnet';f = 'CLAUDE.md';                      s = 'magnet:?xt=urn%3Abt' + 'ih%3Aff11ee22dd33cc44bb55aa6699887766554433ee' },
-    @{ n = 'base32 v1 infohash';    f = 'CLAUDE.md';                      s = 'urn:bt' + 'ih:MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U' },
+    @{ n = 'percent-encoded magnet';f = 'README.md';                      s = 'magnet:?xt=urn%3Abt' + 'ih%3Aff11ee22dd33cc44bb55aa6699887766554433ee' },
+    @{ n = 'base32 v1 infohash';    f = 'README.md';                      s = 'urn:bt' + 'ih:MFRGGZDFMZTWQ2LKNNWG23TPOBYXE43U' },
     @{ n = 'btmh v2 infohash';      f = 'app_logging.py';                 s = '# urn:bt' + 'mh:1220abcdef0123456789abcdef0123456789abcdef0123456789abcdef01234567' },
     @{ n = '40-hex plus 2 (greedy)';f = 'rd_outcome_log.py';              s = '# urn:bt' + 'ih:0123456789abcdef0123456789abcdef01234567FF' },
     @{ n = 'RD token, spaces+quotes';f = 'pyproject.toml';                s = '# RD_API' + '_TOKEN = "Zm9vYmFyYmF6cXV4MTIzNDU2Nzg5MA"' },

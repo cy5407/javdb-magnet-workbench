@@ -2,7 +2,7 @@
 
 ## 為什麼這條 recipe 存在
 
-M5 安全合約之一：**完整 magnet 文字（含 BTIH hash）絕不得進 log 檔**。歷史上有過一個 B1 bug：`realdebrid.py::_request` 在 DEBUG 等級記錄 `data["magnet"][:80]`，正好涵蓋完整 40 字 hash。修復 commit 是 `30a6eb9`，現在 `_request` 的 debug 行經 `RealDebrid._redact_log_kwargs` 產生，magnet key 一律記 `<redacted>`（Authorization / Cookie 等 header 亦同）。
+本專案的安全規範要求：**完整 magnet 文字（含 BTIH hash）絕不得進 log 檔**。過去曾有問題導致 `realdebrid.py::_request` 在 DEBUG 等級記錄 `data["magnet"][:80]`（涵蓋完整 40 字 hash）；該問題已於 commit `30a6eb9` 修復，現在 `_request` 的 debug 行經 `RealDebrid._redact_log_kwargs` 產生，magnet key 一律記 `<redacted>`（Authorization / Cookie 等 header 亦同）。
 
 這條 recipe 教你怎麼自己驗證修復仍然生效，以及未來 refactor 出包時最快發現的方法。
 
@@ -26,7 +26,7 @@ defense in depth。
 
 - 每次更新版本後，跑過一次「送 RD」流程
 - 看到別人擔心 magnet 洩漏到 log 想自證沒事
-- M6a / RC smoke 流程的固定步驟
+- 發佈前驗證（smoke test）的固定步驟
 - 開啟 issue 想附 log 之前 —— **必跑**，確認附上去的內容沒帶完整 magnet 或完整 hash
 
 > ⚠ **這四條 pattern 掃不到的東西**：兩份日誌都刻意保留 BTIH 前 8 碼當關聯鍵
@@ -61,7 +61,7 @@ Select-String -Path "$env:LOCALAPPDATA\JavDBMagnet\logs\*" `
 
 無命中且你確定有跑過送 RD → 表示 `<redacted>` 那行沒被執行，可能：
 
-- 你的 sidecar.exe 是舊版（B1 修復前 build），重新 build 一次
+- 你的 sidecar.exe 是舊版，請更新至最新版本或重新 build 一次
 - sidecar 找不到可寫的 log 目錄而降級 console-only，`debug.log` 根本沒寫（`debug.log` 的 file handler 固定為 DEBUG 等級，不會因 log level 設定而漏掉這行）
 
 ```powershell
@@ -111,9 +111,6 @@ Select-String -Path $log -Pattern $cookiePatterns
 
 ## 自動化（可選）
 
-如果你想每天背景跑一次自我檢查：
-
-1. Claude Code 內：「Routines」開一個 Daily 工作（早上 8:00 之類），instructions 貼上上面那段「一鍵跑 4 條」指令 + 「若 [1][3][4] 任一有輸出立即回報，否則一句 ✓ 帶過」
-2. 純 Windows：用工作排程器（taskschd.msc）+ PowerShell script + Toast 通知
+如果你想每天背景跑一次自我檢查，可以在 Windows 使用工作排程器（`taskschd.msc`）定期執行上述「一鍵跑 4 條」PowerShell 腳本，並在 `[1]`、`[3]`、`[4]` 任一項目有輸出時發出通知。
 
 固定定期檢查可以最早抓到後續不小心引入的 leak 迴歸。

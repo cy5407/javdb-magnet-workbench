@@ -70,25 +70,6 @@ cf_clearance=xyz")
 cf_clearance=xyz").is_ok())
 cf_clearance=xyz\nlocale=zh"
 remember_me_token='
-urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a
-magnet:?xt=urn:btih:0201592fDEADBEEF0201592fDEADBEEF02015920
-magnet:?xt=urn:btih:0201592fdeadbeef0201592fdeadbeef02015920
-magnet:?xt=urn:btih:DEADBEEFDEADBEEFDEADBEEFDEADBEEFDEADBEEF
-magnet:?xt=urn:btih:0201592f00000000000000000000000000000001
-magnet:?xt=urn:btih:0201592f00000000000000000000000000000002
-magnet:?xt=urn:btih:0000000000000000000000000000000000000001
-magnet:?xt=urn:btih:0000000000000000000000000000000000000002
-magnet:?xt=urn:btih:0000000000000000000000000000000000000003
-magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567
-magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa
-magnet:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
-magnet:?xt=urn:btih:cccccccccccccccccccccccccccccccccccccccc
-magnet:?xt=urn:btih:c12fe1c06bba254a9dc9f519b335aa7c1367a88a
-magnet:?xt=urn:btih:0123456789abcdef
-magnet:?xt=urn:btih:ABCDEF0123456789
-MAGNET:?xt=urn:btih:ABCDEF0123456789
-MAGNET:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01
-magnet:?xt=urn:btih:fedcba9876543210
 _jdb_session=abc
 _jdb_session=abc123
 _jdb_session=brand_new
@@ -104,12 +85,6 @@ cf_clearance=e2e_cf_clearance
 cf_clearance=regress_cf
 cf_clearance=xyz
 cf_clearance=xyz789
-_jdb_session=paste_session
-_jdb_session=e2e_jdb_session
-_jdb_session=regress_session
-_jdb_session=preexisting_session
-_jdb_session=label_test
-_jdb_session=resurrect_me
 # COOKIES_TEMPLATE in commands.rs — the app's own cookies.txt help text,
 # which is compiled into javdbmagnet.exe. Placeholders only (XXX / ...).
 # COOKIES_TEMPLATE as the binary scan sees it: the exe embeds this help
@@ -176,8 +151,6 @@ magnet:?xt=urn:btih:WRAP1
 magnet:?xt=urn:btih:UP1
 magnet:?xt=urn:btih:ANC1
 Bearer old
-cf_clearance=bench",
-_jdb_session=bench
 # [binary]
 # ONLY what the shipped exe legitimately embeds: the cookies.txt help text
 # from commands.rs::COOKIES_TEMPLATE, as the binary scan decodes it (ASCII,

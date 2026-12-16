@@ -162,8 +162,6 @@ cargo test --no-fail-fast --tests   # Rust lib 單元測試＋ tests\ 整合測�
 - `cargo` 要在 `app\src-tauri` 執行，`Cargo.toml` 在那裡。
 - `app\src-tauri\binaries\` 不進 git；沒先建 sidecar，Tauri 的 build script 會報
   `binaries/sidecar-x86_64-pc-windows-msvc.exe doesn't exist`。
-- 改到 `.agents/wiki/` 引用的程式碼時，跑 `python scripts\verify_wiki_citations.py` 檢查引用。
-- 各 gate 的目前 baseline 記在 [`CLAUDE.md`](../CLAUDE.md)。
 
 ### CI
 
@@ -240,8 +238,7 @@ pytest、vitest、svelte-check → `cargo test --no-fail-fast --tests` → 機�
 Windows 11 的 Smart App Control 可能擋掉 cargo 編出的 build script，排除方式見
 [`platform/windows-build.md`](platform/windows-build.md)。
 
-repo 根目錄的 `javdbmagnet.exe`／`sidecar.exe` 是上一次發佈建置的快照，對應版本記在
-[`platform/windows-build.md`](platform/windows-build.md)；程式碼之後有改動時不代表最新。
+欲取得最新可執行檔，請至 GitHub Releases 下載，或依本節步驟在本地以 `scripts\build-release.ps1` 建置。
 
 ---
 
@@ -262,7 +259,7 @@ repo 根目錄的 `javdbmagnet.exe`／`sidecar.exe` 是上一次發佈建置的�
 ├─ rd_outcome_log.py           成效日誌
 ├─ app_logging.py              日誌初始化與目錄解析
 ├─ spikes/pyinstaller_sidecar/ sidecar 打包腳本（build_sidecar.py）
-├─ scripts/                    build-release / verify-windows-build / test-release-scan / rd_log_report / gen_third_party_notices / verify_wiki_citations
+├─ scripts/                    build-release / verify-windows-build / test-release-scan / rd_log_report / gen_third_party_notices
 ├─ tests/                      Python 測試（pytest）
 ├─ legacy/                     已退役的 tkinter GUI，只供參考
 ├─ vendor/                     wayland-scanner 安全修補（Cargo [patch]）

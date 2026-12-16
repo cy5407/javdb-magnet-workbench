@@ -10,7 +10,7 @@ This document is the **entry point** to a per-layer reference set. Each layer fi
 
 1. Start with the **cross-layer call graph** below — it shows how a user click in the Svelte UI ends up executing a Python function inside `sidecar.exe`.
 2. Drill into the relevant **layer file** for full per-function contracts.
-3. The **punch list** at the bottom summarizes oddities/bugs every agent flagged — useful as a refactor checklist.
+3. The **punch list** at the bottom summarizes oddities/bugs identified during analysis — useful as a refactor checklist.
 
 ---
 
@@ -18,9 +18,9 @@ This document is the **entry point** to a per-layer reference set. Each layer fi
 
 | # | Layer | File | Functions documented |
 |---|---|---|---|
-| 1 | Rust Tauri backend | [`contracts/rust-backend.md`](contracts/rust-backend.md) | 42 `#[tauri::command]` exports (39 in `commands.rs`, 3 in `settings.rs`) + all internal helpers across 11 runtime `.rs` files (incl. `p115_store.rs`), debug-only `e2e_bridge.rs` (+ `examples/e2e_bridge.rs`), and build-script `build.rs` / `build_support.rs` |
-| 2 | Svelte/TS frontend lib | [`contracts/frontend-lib.md`](contracts/frontend-lib.md) | every export + internal helper across `magnetUtils.ts`, `rdPriority.ts`, `rdSender.ts`, `ed2k.ts`, `qrSvg.ts`, `p115Sender.ts`, `scraper.ts`, `settingsValidation.ts`, `errText.ts`, `flashAction.ts`, `types.ts`, `main.ts` |
-| 3 | `App.svelte` + Plan A UI shell | [`contracts/app-svelte.md`](contracts/app-svelte.md) | 4 primary nav views (`workspace`/`p115`/`rd`/`settings`) across `App.svelte` + 8 `app/src/components/*.svelte` modules, 50 `invoke()` call sites over 38 distinct direct commands (+ 4 indirect in `lib/*` = 42 total) |
+| 1 | Rust Tauri backend | [`contracts/rust-backend.md`](contracts/rust-backend.md) | 56 `#[tauri::command]` exports (53 in `commands.rs`, 3 in `settings.rs`) + all internal helpers across runtime `.rs` files (incl. `p115_store.rs`, `download_guard.rs`, `download_store.rs`, `download_manager.rs`), debug-only `e2e_bridge.rs` (+ `examples/e2e_bridge.rs`), and build-script `build.rs` / `build_support.rs` |
+| 2 | Svelte/TS frontend lib | [`contracts/frontend-lib.md`](contracts/frontend-lib.md) | every export + internal helper across `magnetUtils.ts`, `rdPriority.ts`, `rdSender.ts`, `ed2k.ts`, `qrSvg.ts`, `p115Sender.ts`, `scraper.ts`, `settingsValidation.ts`, `errText.ts`, `flashAction.ts`, `downloadTypes.ts`, `downloadUtils.ts`, `types.ts`, `main.ts` |
+| 3 | `App.svelte` + Plan A UI shell | [`contracts/app-svelte.md`](contracts/app-svelte.md) | 5 primary nav views (`workspace`/`p115`/`rd`/`downloads`/`settings`) across `App.svelte` + 9 `app/src/components/*.svelte` modules |
 | 4 | Sidecar runtime daemon | [`contracts/sidecar-runtime.md`](contracts/sidecar-runtime.md) | live `sidecar/sidecar.py` JSONL daemon (25 `DISPATCH` commands, 15 handshake-guarded), all helpers + command handlers + `p115.py` client |
 | 5 | Sidecar build pipeline | [`contracts/sidecar.md`](contracts/sidecar.md) | `build_sidecar.py` (PyInstaller packaging). The argv-style `driver_rust` spike harness was removed in M9 Phase 8-C. |
 | 6 | Python live + retired legacy | [`contracts/python-legacy.md`](contracts/python-legacy.md) | `app_logging.py`, `realdebrid.py`, `javdb_scraper.py` (live in sidecar) + retired-overview for `legacy/javdb_magnet_gui.py` |
@@ -58,7 +58,6 @@ Code that runs at build/packaging time, not at user runtime. Contracts matter be
 | Frontend config | `app/vite.config.ts`, `app/svelte.config.js`, `app/src/vite-env.d.ts` | Noted in [`frontend-lib.md`](contracts/frontend-lib.md); no business logic |
 | Release pipeline | `scripts/build-release.ps1` (+ `scripts/release-scan-allowlist.txt`, the only path excluded from its source-secret scan), `scripts/test-release-scan.ps1` (executable Red tests for that scan), `scripts/verify-windows-build.ps1` (Windows pre/post-build gate; does not package) | Self-documenting; sequenced in the README of [`contracts/sidecar.md`](contracts/sidecar.md) |
 | Outcome-log analysis | `scripts/rd_log_report.py` | Offline only — never imported by the app. This is where the *hypotheses* live: it carries its own copy of the prefix list and resolution regex so alternative rules can be scored against existing logs without a format change. Divergence from `rdPriority.ts` is the intended use, not a defect. |
-| Wiki citation check | `scripts/verify_wiki_citations.py` | Dev/CI tooling only — checks `.agents/wiki/patterns/*.md` citations against source; never imported by the app. |
 
 ### Bucket 3 — Retired Python (historical reference only)
 
@@ -108,7 +107,6 @@ Tests assert behavior; they do not define it. Treat them as guardrails for the c
 | `cookies.txt`, `pending_torrents.json`, `.env`, `magnet.txt`, `logs/` | Runtime user data, not source. |
 | `javdbmagnet.exe`, `sidecar.exe` (repo root) | Committed release binaries. |
 | `vendor/wayland-scanner-0.31.10/` | Patched third-party crate wired in via `[patch.crates-io]` in `app/src-tauri/Cargo.toml`; not project logic. |
-| `.agent-hooks/`, `.agents/`, `.claude/` | Local-only agent tooling (gitignored; hooks, skills, wiki), not product code. |
 
 ### Why split this way
 
@@ -118,7 +116,7 @@ Work was split by **execution boundary**: each bucket owns code with a homogeneo
 
 ## Architectural shape (one-paragraph)
 
-The app is a **3-tier Windows desktop application**: a Svelte 5 single-page UI (`App.svelte` + 8 `components/*.svelte` views + eleven `lib/*.ts` modules) talks to a Rust Tauri backend (11 runtime `.rs` modules + debug-only `e2e_bridge.rs`, 42 `#[tauri::command]` exports) via `invoke()`; the Rust backend spawns and owns a long-running **PyInstaller-bundled Python sidecar** process (`sidecar.exe`) that performs all JavDB scraping, Real-Debrid REST traffic, and 115 QR login / `ed2k://` offline submission. There is **no Tauri event emission** from Rust and **no `listen(...)` subscription** from the frontend — progress for batch operations is driven by **JS-side callbacks** (`onProgress`) that the lib helpers call after each per-item/per-chunk `invoke()` returns. Cancellation is via `AbortSignal` checked at iteration boundaries (in-flight `invoke`s always complete). The sidecar contract is **process-based stdio JSON** (one request line in, one response line out).
+The app is a **3-tier Windows desktop application**: a Svelte 5 single-page UI (`App.svelte` + 9 `components/*.svelte` views + `lib/*.ts` modules) talks to a Rust Tauri backend (56 `#[tauri::command]` exports + debug-only `e2e_bridge.rs`) via `invoke()`; the Rust backend spawns and owns a long-running **PyInstaller-bundled Python sidecar** process (`sidecar.exe`) that performs all JavDB scraping, Real-Debrid REST traffic, and 115 QR login / `ed2k://` offline submission. Tauri events (`download://state`, `download://progress`) are emitted by `DownloadManager` and subscribed in `App.svelte` via `listen(...)`; progress for batch scrape / RD / 115 operations is driven by **JS-side callbacks** (`onProgress`) that the lib helpers call after each per-item/per-chunk `invoke()` returns. Cancellation is via `AbortSignal` checked at iteration boundaries (in-flight `invoke`s always complete). The sidecar contract is **process-based stdio JSON** (one request line in, one response line out).
 
 ---
 
@@ -149,7 +147,7 @@ main.rs::main                                    (app/src-tauri/src/main.rs:4)
         │   │   ├── request("hello", { protocol_version: 1 })
         │   │   └── request("handshake", { cookies, rd_token, p115_cookies, settings, paths })
         │   └── app.manage(PathManager) / app.manage(PendingStore) / app.manage(SidecarManager)
-        └── .invoke_handler(generate_handler![...42 commands])
+        └── .invoke_handler(generate_handler![...56 commands])
         ↓ webview opens, App.svelte mounts
 App.svelte::onMount                              (app/src/App.svelte:339)
 ├── invoke('get_paths')              → settings::get_paths
@@ -264,9 +262,6 @@ User clicks Start / Start All in DownloadsView.svelte
             ├── 250ms ticker → emit("download://progress") → applyProgressEvent
             └── completion / error / disk_full_circuit_break → emit("download://state")
 ```
-  - reloadPendingSilently → invoke('pending_list'), then a summary message;
-    completed links → invoke('copy_rd_links_bulk', { links })
-```
 
 ### Flow 5 — Quick Paste (`magnet:` / `ed2k://` / JavDB URLs)
 
@@ -311,7 +306,7 @@ App.svelte::applyLegacyImportConfirmed (settings panel) (app/src/App.svelte:1608
       │       └── on save: push_imported_settings → sidecar update_settings
       │           (settings_push_body re-blanks rd.api_token; failure → report.warnings)
       ├── import_cookies_block → copy cookies.txt into data dir (restart warning)
-      └── import_pending_block → legacy_import::merge_legacy_pending → pending.rs::save
+      └── import_pending_block_with_store → legacy_import::merge_legacy_pending → PendingStore::modify_and_save
 ↑ back to App.svelte: env_imported → loadAndApplySettings; if the settings editor is open,
   settingsDraft = freshSettingsDraft(updated)
 ```
@@ -366,7 +361,7 @@ P115View / App.svelte::loadP115Tasks             (app/src/App.svelte:1892)
 
 ### Tauri command surface (Rust ↔ JS)
 
-42 `#[tauri::command]` exports (39 in `commands.rs`, 3 in `settings.rs`) registered in [`lib.rs::run`](contracts/rust-backend.md). The frontend uses all 42 names (4 from `lib/*`: `fetch_javdb`, `rd_send_magnet`, `rd_check_pending`, `p115_add_offline`; 38 from `App.svelte`). See [rust-backend.md](contracts/rust-backend.md) for the full table.
+56 `#[tauri::command]` exports (53 in `commands.rs`, 3 in `settings.rs`) registered in [`lib.rs::run`](contracts/rust-backend.md). See [rust-backend.md](contracts/rust-backend.md) for the full table.
 
 ### Sidecar command surface (Rust ↔ Python via stdio JSON)
 
@@ -385,7 +380,7 @@ The Rust side sends every command above except `cancel` and `shutdown`, which th
 
 ### Event surface (Tauri events)
 
-**Empty.** No Rust-side `emit()`, no JS-side `listen()`. Progress is JS-driver-based via callbacks.
+Rust emits `download://state` and `download://progress` from `DownloadManager`, subscribed via `listen(...)` in `App.svelte` for `DownloadsView`. Batch scrape, RD, and 115 operations do not use Tauri events; their progress is driven by JS-side `onProgress` callbacks.
 
 ---
 
@@ -446,7 +441,7 @@ Retired (M9 Phase 5-B; lives under legacy/ for historical reference):
 
 ## Punch list — findings flagged during analysis
 
-Each agent surfaced refactor-relevant oddities. Consolidated here.
+Refactor-relevant oddities consolidated by layer.
 
 ### Rust backend (`rust-backend.md` "Notable Findings")
 
@@ -474,7 +469,7 @@ Each agent surfaced refactor-relevant oddities. Consolidated here.
 ### Sidecar runtime (`sidecar-runtime.md`)
 
 - ~~**`cmd_forget_magnets` ignores `handle_ids`**~~ **RESOLVED M9 Phase 0-B**: updated `cmd_forget_magnets` in `sidecar.py` to support optional `handle_ids` subset deletion, reverse index cleanup, and element type validation. [`sidecar.py:720`](../../sidecar/sidecar.py#L720)
-- **`cmd_cancel` is an acknowledgement only** — it cannot interrupt in-flight JavDB or RD work because the daemon loop is synchronous. User-visible cancellation is batch-boundary cancellation in JS (`AbortSignal`), not Python-level cancellation; no Rust caller sends `cancel` at all. [`sidecar.py:866`](../../sidecar/sidecar.py#L866)
+- **`cmd_cancel` is an acknowledgement only** — it cannot interrupt in-flight JavDB or RD work because `run_daemon` (dual-pool concurrent daemon loop with `javdb_executor` and `rd_executor`) drains all in-flight `_CONCURRENT_COMMANDS` futures via `_drain_in_flight()` before dispatching barrier commands like `cancel`. User-visible cancellation is batch-boundary cancellation in JS (`AbortSignal`), not Python-level cancellation; no Rust caller sends `cancel` at all. [`sidecar.py:871`](../../sidecar/sidecar.py#L871)
 - **`main` accepts `--daemon` but always runs daemon mode** — harmless now, but the CLI shape implies a mode switch that no longer exists. [`sidecar.py:1848`](../../sidecar/sidecar.py#L1848)
 
 ### Sidecar build/driver (`sidecar.md`)
