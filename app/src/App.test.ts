@@ -1449,4 +1449,16 @@ describe("115 Offline View, QuickPaste mixed routing, QR login, and manual cooki
       expect(isShown(screen.getByText(/✓ 已登入（777\*\*\*88）/))).toBe(true);
     });
   });
+
+  it("renders app version, commit sha, and build time in StatusBar", async () => {
+    await mountApp();
+    const statusBar = screen.getByRole("contentinfo", { name: "系統狀態列" });
+    const versionBadge = within(statusBar).getByText(
+      /^v\d+\.\d+\.\d+ · [0-9a-f]{4,} · \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+    );
+    expect(versionBadge).not.toBeNull();
+    expect(versionBadge.getAttribute("title")).toMatch(
+      /^版本 v\d+\.\d+\.\d+ · commit [0-9a-f]{4,} · 編譯於 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
+    );
+  });
 });

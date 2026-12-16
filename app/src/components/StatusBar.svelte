@@ -26,6 +26,9 @@
   }: Props = $props();
 
   let cookiesOk = $derived(Boolean(cookiesStatus?.present));
+  const appVersion = typeof __APP_VERSION__ !== "undefined" ? __APP_VERSION__ : "dev";
+  const appGitSha = typeof __APP_GIT_SHA__ !== "undefined" ? __APP_GIT_SHA__ : "dev";
+  const appBuildTime = typeof __APP_BUILD_TIME__ !== "undefined" ? __APP_BUILD_TIME__ : "dev";
 </script>
 
 <footer class="statusbar" aria-label="系統狀態列">
@@ -68,15 +71,23 @@
     </button>
   </div>
 
-  <button
-    type="button"
-    class="status-item theme-toggle"
-    onclick={onToggleTheme}
-    disabled={settingsWriteBusy}
-    title="切換淺色／深色主題"
-  >
-    主題：{theme}
-  </button>
+  <div class="status-right">
+    <span
+      class="status-version"
+      title={`版本 v${appVersion} · commit ${appGitSha} · 編譯於 ${appBuildTime}`}
+    >
+      v{appVersion} · {appGitSha} · {appBuildTime}
+    </span>
+    <button
+      type="button"
+      class="status-item theme-toggle"
+      onclick={onToggleTheme}
+      disabled={settingsWriteBusy}
+      title="切換淺色／深色主題"
+    >
+      主題：{theme}
+    </button>
+  </div>
 </footer>
 
 <style>
@@ -102,6 +113,20 @@
     gap: 0.25rem;
     overflow-x: auto;
     min-width: 0;
+  }
+
+  .status-right {
+    display: flex;
+    align-items: center;
+    gap: 0.5rem;
+  }
+
+  .status-version {
+    font-size: 0.74rem;
+    color: var(--color-muted);
+    font-variant-numeric: tabular-nums;
+    opacity: 0.85;
+    user-select: text;
   }
 
   .status-item {

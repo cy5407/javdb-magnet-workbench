@@ -10,7 +10,7 @@ The file is organized as:
 
 **Modular UI components (`app/src/components/`)** (all local inline SVG, zero external assets / zero `data:` URIs, strict CSP compliant):
 - `Sidebar.svelte` (314 lines) — collapsible left navigation (`工作台`: 擷取與挑選 / 115 離線, `任務佇列`: RD 任務, bottom-pinned `設定`; auto-collapses to 56px Icon Rail at `< 860px`)
-- `StatusBar.svelte` (141 lines) — bottom status bar showing local credential/sidecar state (`JavDB Cookies`, `RD Token`, `115 Cookie`, `Sidecar 待命`) + theme toggle; zero startup network probes
+- `StatusBar.svelte` (166 lines) — bottom status bar showing local credential/sidecar state (`JavDB Cookies`, `RD Token`, `115 Cookie`, `Sidecar 待命`), right-hand build metadata (`v{appVersion} · {appGitSha} · {appBuildTime}` injected via `vite.config.ts` `define` constants `__APP_VERSION__` / `__APP_GIT_SHA__` / `__APP_BUILD_TIME__`) + theme toggle; zero startup network probes
 - `ToastHost.svelte` (88 lines) — unified toast notifications with clickable jump actions
 - `QuickPasteModal.svelte` (95 lines) — global `+ 快速貼上` modal accepting mixed `javdb.com` URLs, `magnet:`, and `ed2k://`
 - `JavdbWorkspace.svelte` (683 lines) — merged scrape + select workspace (collapsible batch input, sticky filter bar, `.table-wrap` group magnet table, floating Bulk Action Bar + low-likelihood Inline Popover)
@@ -1285,7 +1285,7 @@ All global design tokens, buttons, `.table-wrap`, `.data-table`, `.bulk-bar`, `.
   - `P115View.svelte`: cloud progress flex container sits inside an inner `<div class="progress-cell">` inside `<td>` (`P115View.svelte:399`) rather than setting `display: flex` on `<td>`; `.wp-group { min-width: 0; max-width: 100%; }` and `.wp-input { flex: 1 1 180px; min-width: 0; max-width: 100%; }` (`:437-446`); cloud tasks `{#each}` uses composite unique key `` `${task.info_hash}:${task.file_id}:${idx}` `` (`:390`) so empty or duplicate `info_hash` values never trigger Svelte 5 `each_key_duplicate`.
   - `RdTasksView.svelte`: `.link-row` sets `min-width: 0` (`:445`) and `.link-row input` sets `min-width: 0; width: 100%;` (`:448-451`) so browser default input width cannot push the RD progress table past `.table-wrap`.
   - `SettingsView.svelte`: `.settings-layout` uses `grid-template-columns: 168px minmax(0, 1fr)` (`:799`, collapsing to `minmax(0, 1fr)` at `@media (max-width: 820px)` `:888-891`), `.settings-content` sets `min-width: 0` (`:804-806`), and `.path-list` uses `5.5rem minmax(0, 1fr)` (`:871-876`).
-  - `StatusBar.svelte`: `.statusbar` uses `min-height: 30px; height: auto; flex-wrap: wrap; padding: 0.2rem 0.75rem;` (`:83-97`) so status items never clip vertically at `ui.scale >= 1.5`.
+  - `StatusBar.svelte`: `.statusbar` uses `min-height: 30px; height: auto; flex-wrap: wrap; padding: 0.2rem 0.75rem;` (`:94-108`) so status items, build metadata (`.status-version`, `tabular-nums`), and theme toggle never clip vertically at `ui.scale >= 1.5`.
   - `app/src/app.css`: `body` uses `font-size: 0.875rem` (`:80-82`, scaling proportionally with `--ui-scale` / root `fontSize`), `.card` sets `min-width: 0` (`:268`), `.workspace-scroll` sets `min-width: 0; overflow-x: hidden; overflow-y: auto;` (`:521-528`), and `.workspace-scroll > div` sets `min-width: 0` (`:530-532`).
 
 ### 6.2 115 & Quick-Paste State Contracts (`App.svelte`)
