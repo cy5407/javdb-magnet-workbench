@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import {
   P115_QR_APP_VALUES,
   validateCacheWaitSeconds,
+  validateDownloadConcurrency,
   validateFilePick,
   validateMinSizeMb,
   validateP115QrApp,
@@ -26,6 +27,11 @@ const draft = (over: Partial<Settings> = {}): Settings => ({
     qr_app: "tv",
     wp_path_id: "",
     ...(over.p115 ?? {}),
+  },
+  download: {
+    download_dir: "",
+    max_concurrency: 2,
+    ...(over.download ?? {}),
   },
 });
 
@@ -194,9 +200,14 @@ describe("validateSettingsDraft", () => {
         qr_app: "web",
         wp_path_id: "not-a-number",
       },
+      download: {
+        download_dir: "",
+        max_concurrency: 99,
+      },
     } as unknown as Partial<Settings>);
     const errs = validateSettingsDraft(bad);
     expect(Object.keys(errs).sort()).toEqual([
+      "download.max_concurrency",
       "p115.qr_app",
       "p115.wp_path_id",
       "rd.cache_wait_seconds",
@@ -205,6 +216,14 @@ describe("validateSettingsDraft", () => {
       "ui.scale",
       "ui.theme",
     ]);
+  });
+  it("validates download.max_concurrency bounds 1..=5", () => {
+    expect(validateDownloadConcurrency(1)).toBeNull();
+    expect(validateDownloadConcurrency(5)).toBeNull();
+    expect(validateDownloadConcurrency(0)).not.toBeNull();
+    expect(validateDownloadConcurrency(6)).not.toBeNull();
+    expect(validateDownloadConcurrency(2.5)).not.toBeNull();
+    expect(validateDownloadConcurrency(NaN)).not.toBeNull();
   });
   it("ignores api_token (frontend never validates it here)", () => {
     // api_token must remain empty on save; the editor never carries

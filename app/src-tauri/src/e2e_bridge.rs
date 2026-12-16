@@ -14,10 +14,15 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager, Wry};
 
+use crate::download_manager::DownloadManager;
+use crate::download_store::DownloadEnqueueInput;
 use crate::path_manager::PathManager;
 use crate::pending::PendingStore;
 use crate::sidecar_manager::SidecarManager;
-use crate::{commands, cookie_store, load_handshake_inputs, p115_store, secret_store, settings};
+use crate::{
+    commands, cookie_store, load_handshake_inputs, p115_store, secret_store, settings,
+    TauriEventSink,
+};
 
 const MAX_HTTP_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HTTP_BODY_BYTES: usize = 16 * 1024 * 1024;
@@ -324,6 +329,7 @@ async fn dispatch_invoke(
                 commands::rd_send_magnet(
                     app.state::<SidecarManager>(),
                     app.state::<PendingStore>(),
+                    app.state::<Arc<DownloadManager>>(),
                     handle_id,
                     options,
                 )
@@ -337,6 +343,7 @@ async fn dispatch_invoke(
                 commands::rd_check_pending(
                     app.state::<SidecarManager>(),
                     app.state::<PendingStore>(),
+                    app.state::<Arc<DownloadManager>>(),
                     torrent_id,
                     strategy,
                 )
@@ -354,6 +361,121 @@ async fn dispatch_invoke(
         }
         "pending_clear" => {
             to_json_value(commands::pending_clear(app.state::<PendingStore>()).await)
+        }
+        "download_list" => {
+            to_json_value(commands::download_list(app.state::<Arc<DownloadManager>>()).await)
+        }
+        "download_enqueue" => {
+            let items: Vec<DownloadEnqueueInput> = req_json(&args, "items")?;
+            to_json_value(
+                commands::download_enqueue(app.state::<Arc<DownloadManager>>(), items).await,
+            )
+        }
+        "download_start" => {
+            let task_id = req_str(&args, "task_id")?;
+            to_json_value(
+                commands::download_start(
+                    app.clone(),
+                    app.state::<PathManager>(),
+                    app.state::<Arc<DownloadManager>>(),
+                    task_id,
+                )
+                .await,
+            )
+        }
+        "download_start_all" => to_json_value(
+            commands::download_start_all(
+                app.clone(),
+                app.state::<PathManager>(),
+                app.state::<Arc<DownloadManager>>(),
+            )
+            .await,
+        ),
+        "download_pause" => {
+            let task_id = req_str(&args, "task_id")?;
+            to_json_value(
+                commands::download_pause(app.state::<Arc<DownloadManager>>(), task_id).await,
+            )
+        }
+        "download_pause_all" => to_json_value(
+            commands::download_pause_all(app.state::<Arc<DownloadManager>>()).await,
+        ),
+        "download_cancel" => {
+            let task_id = req_str(&args, "task_id")?;
+            let delete_part: Option<bool> = opt_json(&args, "delete_part")?;
+            to_json_value(
+                commands::download_cancel(
+                    app.state::<Arc<DownloadManager>>(),
+                    task_id,
+                    delete_part,
+                )
+                .await,
+            )
+        }
+        "download_retry" => {
+            let task_id = req_str(&args, "task_id")?;
+            to_json_value(
+                commands::download_retry(
+                    app.clone(),
+                    app.state::<PathManager>(),
+                    app.state::<Arc<DownloadManager>>(),
+                    task_id,
+                )
+                .await,
+            )
+        }
+        "download_retry_failed" => to_json_value(
+            commands::download_retry_failed(
+                app.clone(),
+                app.state::<PathManager>(),
+                app.state::<Arc<DownloadManager>>(),
+            )
+            .await,
+        ),
+        "download_remove" => {
+            let task_id = req_str(&args, "task_id")?;
+            let delete_part: Option<bool> = opt_json(&args, "delete_part")?;
+            to_json_value(
+                commands::download_remove(
+                    app.state::<Arc<DownloadManager>>(),
+                    task_id,
+                    delete_part,
+                )
+                .await,
+            )
+        }
+        "download_clear_completed" => to_json_value(
+            commands::download_clear_completed(app.state::<Arc<DownloadManager>>()).await,
+        ),
+        "download_pick_dir" => Ok(json!(null)),
+        "download_open_dir" => {
+            let path: Option<String> = opt_json(&args, "path")?;
+            let configured = if path.as_deref().map(str::trim).unwrap_or("").is_empty() {
+                settings::read_settings(app.clone(), app.state::<PathManager>())?
+                    .download
+                    .download_dir
+            } else {
+                String::new()
+            };
+            let dir = commands::resolve_existing_download_dir(path, &configured)?;
+            bridge
+                .opened
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record("download_dir", dir.display().to_string(), None);
+            Ok(Value::Null)
+        }
+        "download_set_concurrency" => {
+            let max_concurrency: u32 = req_json(&args, "max_concurrency")?;
+            to_json_value(
+                commands::download_set_concurrency(
+                    app.clone(),
+                    app.state::<PathManager>(),
+                    app.state::<Arc<DownloadManager>>(),
+                    max_concurrency,
+                )
+                .await,
+            )
         }
         "get_legacy_default_dir" => Ok(json!(commands::get_legacy_default_dir())),
         "preview_legacy_import" => {
@@ -833,10 +955,32 @@ pub fn run_cli() -> i32 {
         "log_dir": path_manager.log_dir.to_string_lossy(),
     });
 
+    let data_dir = path_manager.data_dir.clone();
     let app_handle = app.handle().clone();
     let pending_store = PendingStore::new(path_manager.data_dir.clone());
     app.manage(path_manager);
     app.manage(pending_store);
+
+    let initial_concurrency =
+        settings::read_settings(app_handle.clone(), app.state::<PathManager>())
+            .map(|s| s.download.max_concurrency)
+            .unwrap_or(settings::DEFAULT_DOWNLOAD_CONCURRENCY);
+
+    let download_manager = match DownloadManager::new(
+        &data_dir,
+        initial_concurrency,
+        Arc::new(TauriEventSink(app_handle.clone())),
+    ) {
+        Ok(dm) => dm,
+        Err(e) => {
+            eprintln!("[e2e_bridge] DownloadManager::new failed: {e}");
+            return 1;
+        }
+    };
+    tauri::async_runtime::block_on(async {
+        download_manager.spawn_progress_ticker();
+    });
+    app.manage(download_manager);
 
     let manager = match tauri::async_runtime::block_on(SidecarManager::spawn_and_handshake(
         &app_handle,
@@ -890,6 +1034,9 @@ pub fn run_cli() -> i32 {
     let _ = std::io::stdout().flush();
 
     bridge.wait_for_shutdown();
+    if let Some(dm) = app.try_state::<Arc<DownloadManager>>() {
+        tauri::async_runtime::block_on(dm.shutdown_all());
+    }
     drop(app);
     0
 }
@@ -906,6 +1053,9 @@ mod tests {
         assert_eq!(camel_to_snake("batchId"), "batch_id");
         assert_eq!(camel_to_snake("torrentId"), "torrent_id");
         assert_eq!(camel_to_snake("sourceDir"), "source_dir");
+        assert_eq!(camel_to_snake("taskId"), "task_id");
+        assert_eq!(camel_to_snake("deletePart"), "delete_part");
+        assert_eq!(camel_to_snake("maxConcurrency"), "max_concurrency");
         // snake_case & single words preserved
         assert_eq!(camel_to_snake("handle_id"), "handle_id");
         assert_eq!(camel_to_snake("url"), "url");

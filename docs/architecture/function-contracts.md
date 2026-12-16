@@ -223,6 +223,7 @@ App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:1021)
             │             └── downloaded → _collect_links → { status: "completed", links }
             │                 else → _build_pending_result → { status: "pending", ... }
             │         └── rd_outcome_log.log_send
+            │     └── if completed → best-effort DownloadManager::ingest_rd_links → download_queue.json + emit("download://state")
             │     └── if pending → spawn_blocking → PendingStore::add (unique .tmp + mutex cache)
             └── onProgress({ index, total, item })
 ```
@@ -240,11 +241,29 @@ App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte)
         │   │   └── realdebrid.RealDebrid.check_torrent
         │   │   → { status: "completed" | "pending" | "missing" }
         │   └── Rust persists via spawn_blocking:
-        │       completed/missing → PendingStore::remove;
+        │       completed → PendingStore::get_code → best-effort DownloadManager::ingest_rd_links → download_queue.json + emit("download://state") → PendingStore::remove;
+        │       missing → PendingStore::remove;
         │       pending → PendingStore::update_status
         └── onProgress({ index, total, torrent_id, entry, result })
 ↑ back to App.svelte:
   - per-event reconciliation via lib/rdSender.ts::applyRetryEventToProgressRows
+```
+
+### Flow 4b — Local Streaming Download (`DownloadsView`)
+
+```
+RD Completed (rd_send_magnet / rd_check_pending)
+└── DownloadManager::ingest_rd_links               (download_manager.rs)
+    └── DownloadStore::upsert_items                (download_store.rs → download_queue.json)
+        └── emit("download://state", { reason: "enqueued" })
+            ↓ App.svelte listen("download://state") → DownloadsView.svelte
+User clicks Start / Start All in DownloadsView.svelte
+└── invoke("download_start" | "download_start_all")
+    └── DownloadManager::start_task / start_all    (tokio::sync::Semaphore, 1..=5)
+        └── reqwest HTTP stream (Range / If-Range, .part file, rename_with_retry)
+            ├── 250ms ticker → emit("download://progress") → applyProgressEvent
+            └── completion / error / disk_full_circuit_break → emit("download://state")
+```
   - reloadPendingSilently → invoke('pending_list'), then a summary message;
     completed links → invoke('copy_rd_links_bulk', { links })
 ```

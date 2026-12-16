@@ -14,13 +14,17 @@
 //! consistency with magnets) go through `copy_rd_links_bulk`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 use tauri_plugin_clipboard_manager::ClipboardExt;
+use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_store::StoreExt;
 
+use crate::download_manager::DownloadManager;
+use crate::download_store::{DownloadEnqueueInput, DownloadItem};
 use crate::legacy_import::{self, LegacyImportPreview, LegacyImportReport};
 use crate::path_manager::PathManager;
 #[cfg(test)]
@@ -530,22 +534,96 @@ fn parse_rd_send_response(mut resp: Value, opts: RdSendOptions) -> Result<Parsed
     })
 }
 
+fn redact_log_urls(raw: &str) -> String {
+    raw.split_whitespace()
+        .map(|tok| {
+            let lower = tok.to_ascii_lowercase();
+            if lower.starts_with("http://") || lower.starts_with("https://") {
+                crate::download_guard::redact_download_url(tok)
+            } else {
+                tok.to_string()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+#[cfg(test)]
+async fn apply_rd_send_side_effects<F, Fut>(
+    parsed: ParsedRdSend,
+    data_dir: &Path,
+    code: &str,
+    ingest_fn: F,
+) -> Result<RdSendOutcome, String>
+where
+    F: FnOnce(String, String, Vec<RdLink>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<DownloadItem>, String>>,
+{
+    match parsed {
+        ParsedRdSend::Completed(outcome) => {
+            if let RdSendOutcome::Completed {
+                ref torrent_id,
+                ref links,
+                ..
+            } = outcome
+            {
+                if let Err(e) = ingest_fn(torrent_id.clone(), code.to_string(), links.clone()).await
+                {
+                    eprintln!(
+                        "[rd_send_magnet] best-effort download ingest failed for torrent {}: {}",
+                        torrent_id,
+                        redact_log_urls(&e)
+                    );
+                }
+            }
+            Ok(outcome)
+        }
+        ParsedRdSend::Pending { outcome, entry } => {
+            pending::add(data_dir, entry)?;
+            Ok(outcome)
+        }
+    }
+}
+
 /// Send one magnet (by handle_id) to RD. Returns either the unrestricted
 /// links (cache hit / quick cache) or a Pending outcome. In the pending
 /// case the entry is also persisted to pending_torrents.json so the
 /// frontend's "retry" loop can find it on next launch.
+/// In the completed case, unrestricted links are best-effort ingested into
+/// the Rust-side DownloadManager queue.
 #[tauri::command]
 pub async fn rd_send_magnet(
     sidecar: State<'_, SidecarManager>,
     pending_store: State<'_, PendingStore>,
+    download_manager: State<'_, Arc<DownloadManager>>,
     handle_id: String,
     options: Option<RdSendOptions>,
 ) -> Result<RdSendOutcome, String> {
     let opts = options.unwrap_or_default();
+    let code = opts.code.clone().unwrap_or_default();
     let payload = build_rd_send_payload(&handle_id, &opts);
     let resp = sidecar.request("rd_send_magnet", payload).await?;
     match parse_rd_send_response(resp, opts)? {
-        ParsedRdSend::Completed(outcome) => Ok(outcome),
+        ParsedRdSend::Completed(outcome) => {
+            if let RdSendOutcome::Completed {
+                ref torrent_id,
+                ref links,
+                ..
+            } = outcome
+            {
+                if let Err(e) = download_manager
+                    .ingest_rd_links(torrent_id, &code, links)
+                    .await
+                {
+                    eprintln!(
+                        "[rd_send_magnet] best-effort download ingest failed for torrent {}: {}",
+                        torrent_id,
+                        redact_log_urls(&e)
+                    );
+                }
+            }
+            Ok(outcome)
+        }
         ParsedRdSend::Pending { outcome, entry } => {
             let store = pending_store.inner().clone();
             tauri::async_runtime::spawn_blocking(move || store.add(entry))
@@ -606,13 +684,62 @@ fn parse_rd_check_response(mut resp: Value, torrent_id: String) -> Result<RdChec
     })
 }
 
+#[cfg(test)]
+async fn apply_rd_check_side_effects<F, Fut>(
+    outcome: &RdCheckOutcome,
+    data_dir: &Path,
+    ingest_fn: F,
+) -> Result<(), String>
+where
+    F: FnOnce(String, String, Vec<RdLink>) -> Fut,
+    Fut: std::future::Future<Output = Result<Vec<DownloadItem>, String>>,
+{
+    match outcome {
+        RdCheckOutcome::Completed {
+            torrent_id, links, ..
+        } => {
+            let code = pending::get_code(data_dir, torrent_id)
+                .unwrap_or_else(|e| {
+                    eprintln!(
+                        "[rd_check_pending] failed to read pending code for torrent {torrent_id}: {}",
+                        redact_log_urls(&e)
+                    );
+                    None
+                })
+                .unwrap_or_default();
+            if let Err(e) = ingest_fn(torrent_id.clone(), code, links.clone()).await {
+                eprintln!(
+                    "[rd_check_pending] best-effort download ingest failed for torrent {torrent_id}: {}",
+                    redact_log_urls(&e)
+                );
+            }
+            pending::remove(data_dir, torrent_id)?;
+        }
+        RdCheckOutcome::Missing { torrent_id } => {
+            pending::remove(data_dir, torrent_id)?;
+        }
+        RdCheckOutcome::Pending {
+            torrent_id,
+            rd_status,
+            progress,
+            ..
+        } => {
+            pending::update_status(data_dir, torrent_id, rd_status, *progress)?;
+        }
+    }
+    Ok(())
+}
+
 /// Re-poll a previously-pending torrent. Always updates pending_torrents.json:
-///   - on `completed` or `missing` → entry removed.
+///   - on `completed` → reads `code` via `pending::get_code`, best-effort ingests
+///     links into `DownloadManager`, then removes the pending entry.
+///   - on `missing` → entry removed.
 ///   - on `pending` → entry's last_progress / last_rd_status / last_checked_at refreshed.
 #[tauri::command]
 pub async fn rd_check_pending(
     sidecar: State<'_, SidecarManager>,
     pending_store: State<'_, PendingStore>,
+    download_manager: State<'_, Arc<DownloadManager>>,
     torrent_id: String,
     strategy: Option<String>,
 ) -> Result<RdCheckOutcome, String> {
@@ -624,8 +751,39 @@ pub async fn rd_check_pending(
     let outcome = parse_rd_check_response(resp, torrent_id)?;
     let store = pending_store.inner().clone();
     match &outcome {
-        RdCheckOutcome::Completed { torrent_id, .. }
-        | RdCheckOutcome::Missing { torrent_id } => {
+        RdCheckOutcome::Completed {
+            torrent_id, links, ..
+        } => {
+            let id_for_code = torrent_id.clone();
+            let store_for_code = store.clone();
+            let code = tauri::async_runtime::spawn_blocking(move || {
+                store_for_code.get_code(&id_for_code)
+            })
+            .await
+            .map_err(|e| format!("pending get_code task failed: {e}"))?
+            .unwrap_or_else(|e| {
+                eprintln!(
+                    "[rd_check_pending] failed to read pending code for torrent {torrent_id}: {}",
+                    redact_log_urls(&e)
+                );
+                None
+            })
+            .unwrap_or_default();
+            if let Err(e) = download_manager
+                .ingest_rd_links(torrent_id, &code, links)
+                .await
+            {
+                eprintln!(
+                    "[rd_check_pending] best-effort download ingest failed for torrent {torrent_id}: {}",
+                    redact_log_urls(&e)
+                );
+            }
+            let id = torrent_id.clone();
+            tauri::async_runtime::spawn_blocking(move || store.remove(&id))
+                .await
+                .map_err(|e| format!("pending remove task failed: {e}"))??;
+        }
+        RdCheckOutcome::Missing { torrent_id } => {
             let id = torrent_id.clone();
             tauri::async_runtime::spawn_blocking(move || store.remove(&id))
                 .await
@@ -675,6 +833,194 @@ pub async fn pending_clear(pending_store: State<'_, PendingStore>) -> Result<(),
     tauri::async_runtime::spawn_blocking(move || store.clear())
         .await
         .map_err(|e| format!("pending clear task failed: {e}"))?
+}
+
+// ===========================================================================
+// Local Real-Debrid Download Manager commands
+// ===========================================================================
+
+pub(crate) fn resolve_existing_download_dir(
+    path: Option<String>,
+    configured_dir: &str,
+) -> Result<PathBuf, String> {
+    let raw = match path {
+        Some(p) if !p.trim().is_empty() => p.trim().to_string(),
+        _ => configured_dir.trim().to_string(),
+    };
+    if raw.is_empty() {
+        return Err("no_download_dir: 尚未設定下載資料夾".to_string());
+    }
+    let dir = PathBuf::from(&raw);
+    if !dir.is_dir() {
+        return Err(format!(
+            "dir_not_writable: 下載資料夾不存在 ({})",
+            dir.display()
+        ));
+    }
+    Ok(dir)
+}
+
+#[tauri::command]
+pub async fn download_list(
+    download_manager: State<'_, Arc<DownloadManager>>,
+) -> Result<Vec<DownloadItem>, String> {
+    Ok(download_manager.list())
+}
+
+#[tauri::command]
+pub async fn download_enqueue(
+    download_manager: State<'_, Arc<DownloadManager>>,
+    items: Vec<DownloadEnqueueInput>,
+) -> Result<Vec<DownloadItem>, String> {
+    download_manager.enqueue(items).await
+}
+
+#[tauri::command]
+pub async fn download_start(
+    app: AppHandle,
+    path_manager: State<'_, PathManager>,
+    download_manager: State<'_, Arc<DownloadManager>>,
+    task_id: String,
+) -> Result<DownloadItem, String> {
+    let s = crate::settings::read_settings(app, path_manager)?;
+    download_manager
+        .start(&task_id, &s.download.download_dir)
+        .await
+}
+
+#[tauri::command]
+pub async fn download_start_all(
+    app: AppHandle,
+    path_manager: State<'_, PathManager>,
+    download_manager: State<'_, Arc<DownloadManager>>,
+) -> Result<Vec<DownloadItem>, String> {
+    let s = crate::settings::read_settings(app, path_manager)?;
+    download_manager.start_all(&s.download.download_dir).await
+}
+
+#[tauri::command]
+pub async fn download_pause(
+    download_manager: State<'_, Arc<DownloadManager>>,
+    task_id: String,
+) -> Result<DownloadItem, String> {
+    download_manager.pause(&task_id).await
+}
+
+#[tauri::command]
+pub async fn download_pause_all(
+    download_manager: State<'_, Arc<DownloadManager>>,
+) -> Result<Vec<DownloadItem>, String> {
+    download_manager.pause_all().await
+}
+
+#[tauri::command]
+pub async fn download_cancel(
+    download_manager: State<'_, Arc<DownloadManager>>,
+    task_id: String,
+    delete_part: Option<bool>,
+) -> Result<DownloadItem, String> {
+    download_manager.cancel(&task_id, delete_part).await
+}
+
+#[tauri::command]
+pub async fn download_retry(
+    app: AppHandle,
+    path_manager: State<'_, PathManager>,
+    download_manager: State<'_, Arc<DownloadManager>>,
+    task_id: String,
+) -> Result<DownloadItem, String> {
+    let s = crate::settings::read_settings(app, path_manager)?;
+    download_manager
+        .retry(&task_id, &s.download.download_dir)
+        .await
+}
+
+#[tauri::command]
+pub async fn download_retry_failed(
+    app: AppHandle,
+    path_manager: State<'_, PathManager>,
+    download_manager: State<'_, Arc<DownloadManager>>,
+) -> Result<Vec<DownloadItem>, String> {
+    let s = crate::settings::read_settings(app, path_manager)?;
+    download_manager
+        .retry_failed(&s.download.download_dir)
+        .await
+}
+
+#[tauri::command]
+pub async fn download_remove(
+    download_manager: State<'_, Arc<DownloadManager>>,
+    task_id: String,
+    delete_part: Option<bool>,
+) -> Result<Vec<DownloadItem>, String> {
+    download_manager.remove(&task_id, delete_part).await
+}
+
+#[tauri::command]
+pub async fn download_clear_completed(
+    download_manager: State<'_, Arc<DownloadManager>>,
+) -> Result<Vec<DownloadItem>, String> {
+    download_manager.clear_completed().await
+}
+
+#[tauri::command]
+pub async fn download_pick_dir(
+    app: AppHandle,
+    path_manager: State<'_, PathManager>,
+) -> Result<Option<String>, String> {
+    let dialog_app = app.clone();
+    let picked = tauri::async_runtime::spawn_blocking(move || {
+        dialog_app.dialog().file().blocking_pick_folder()
+    })
+    .await
+    .map_err(|e| format!("folder dialog join failed: {e}"))?;
+
+    let Some(file_path) = picked else {
+        return Ok(None);
+    };
+    let path_buf = file_path
+        .into_path()
+        .map_err(|e| format!("invalid folder path: {e}"))?;
+    let dir_str = path_buf.to_string_lossy().trim().to_string();
+    if dir_str.is_empty() {
+        return Ok(None);
+    }
+
+    let mut s = crate::settings::read_settings(app.clone(), app.state::<PathManager>())?;
+    s.download.download_dir = dir_str.clone();
+    crate::settings::write_settings(app, path_manager, s)?;
+    Ok(Some(dir_str))
+}
+
+#[tauri::command]
+pub async fn download_open_dir(
+    app: AppHandle,
+    path_manager: State<'_, PathManager>,
+    path: Option<String>,
+) -> Result<(), String> {
+    let configured = if path.as_deref().map(str::trim).unwrap_or("").is_empty() {
+        crate::settings::read_settings(app, path_manager)?
+            .download
+            .download_dir
+    } else {
+        String::new()
+    };
+    let dir = resolve_existing_download_dir(path, &configured)?;
+    open_in_explorer(&dir)
+}
+
+#[tauri::command]
+pub async fn download_set_concurrency(
+    app: AppHandle,
+    path_manager: State<'_, PathManager>,
+    download_manager: State<'_, Arc<DownloadManager>>,
+    max_concurrency: u32,
+) -> Result<u32, String> {
+    let clamped = download_manager.set_concurrency(max_concurrency);
+    let mut s = crate::settings::read_settings(app.clone(), app.state::<PathManager>())?;
+    s.download.max_concurrency = clamped;
+    crate::settings::write_settings(app, path_manager, s)?;
+    Ok(clamped)
 }
 
 // ===========================================================================
@@ -3578,5 +3924,142 @@ mod tests_p115 {
 
         assert_eq!(*stored.lock().unwrap(), expected);
         assert_eq!(*pushed.lock().unwrap(), expected);
+    }
+
+    #[test]
+    fn resolve_existing_download_dir_validates_and_falls_back() {
+        let missing = resolve_existing_download_dir(None, "");
+        assert!(missing.unwrap_err().starts_with("no_download_dir"));
+
+        let missing_empty_arg = resolve_existing_download_dir(Some("   ".to_string()), "");
+        assert!(missing_empty_arg.unwrap_err().starts_with("no_download_dir"));
+
+        let base = std::env::temp_dir().join(format!("javdb_dl_cmd_test_{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let not_exist = base.join("does_not_exist");
+        let err = resolve_existing_download_dir(None, &not_exist.to_string_lossy()).unwrap_err();
+        assert!(err.starts_with("dir_not_writable"));
+
+        let ok_cfg = resolve_existing_download_dir(None, &base.to_string_lossy()).unwrap();
+        assert_eq!(ok_cfg, base);
+
+        let ok_arg = resolve_existing_download_dir(
+            Some(base.to_string_lossy().to_string()),
+            &not_exist.to_string_lossy(),
+        )
+        .unwrap();
+        assert_eq!(ok_arg, base);
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn rd_send_magnet_ingest_failure_is_best_effort_and_returns_outcome() {
+        let base = std::env::temp_dir().join(format!(
+            "javdb_rd_send_best_effort_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        let parsed = ParsedRdSend::Completed(RdSendOutcome::Completed {
+            torrent_id: "T_OK".to_string(),
+            name: "Movie".to_string(),
+            links: vec![RdLink {
+                original: "https://real-debrid.com/d/ORIG".to_string(),
+                download: "https://s12.download.real-debrid.com/d/SECRET/movie.mp4".to_string(),
+                filename: "movie.mp4".to_string(),
+                filesize: 1024,
+                streamable: 1,
+                error: None,
+            }],
+        });
+
+        let outcome = apply_rd_send_side_effects(parsed, &base, "SNOS-192", |_tid, _code, _links| async {
+            Err("disk write failed https://s12.download.real-debrid.com/d/SECRET/movie.mp4".to_string())
+        })
+        .await
+        .expect("ingest failure must not fail rd_send_magnet");
+
+        match outcome {
+            RdSendOutcome::Completed {
+                torrent_id, links, ..
+            } => {
+                assert_eq!(torrent_id, "T_OK");
+                assert_eq!(links.len(), 1);
+            }
+            _ => panic!("expected Completed outcome"),
+        }
+
+        let _ = std::fs::remove_dir_all(&base);
+    }
+
+    #[tokio::test]
+    async fn rd_check_pending_ingests_with_code_before_removing_and_is_best_effort() {
+        let base = std::env::temp_dir().join(format!(
+            "javdb_rd_check_best_effort_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+
+        pending::add(
+            &base,
+            PendingEntry::new(
+                "T_PEND".to_string(),
+                "ABC-123".to_string(),
+                "Movie".to_string(),
+                "1.0GB".to_string(),
+                "smart".to_string(),
+            ),
+        )
+        .unwrap();
+
+        let outcome = RdCheckOutcome::Completed {
+            torrent_id: "T_PEND".to_string(),
+            name: "Movie".to_string(),
+            links: vec![RdLink {
+                original: "https://real-debrid.com/d/ORIG2".to_string(),
+                download: "https://s12.download.real-debrid.com/d/SEC2/movie.mp4".to_string(),
+                filename: "movie.mp4".to_string(),
+                filesize: 2048,
+                streamable: 1,
+                error: None,
+            }],
+        };
+
+        let captured = std::sync::Arc::new(std::sync::Mutex::new((String::new(), false)));
+        let captured_clone = std::sync::Arc::clone(&captured);
+        let base_for_closure = base.clone();
+
+        apply_rd_check_side_effects(&outcome, &base, |tid, code, _links| {
+            let cap = std::sync::Arc::clone(&captured_clone);
+            let dir = base_for_closure.clone();
+            async move {
+                let still_in_pending = pending::load(&dir)
+                    .unwrap()
+                    .iter()
+                    .any(|e| e.torrent_id == tid);
+                *cap.lock().unwrap() = (code, still_in_pending);
+                Err("download_queue_size_limit_exceeded".to_string())
+            }
+        })
+        .await
+        .expect("best-effort ingest failure must not fail rd_check_pending");
+
+        let (seen_code, was_present_during_ingest) = captured.lock().unwrap().clone();
+        assert_eq!(seen_code, "ABC-123");
+        assert!(
+            was_present_during_ingest,
+            "pending entry must still exist when ingest runs"
+        );
+        assert!(
+            pending::load(&base).unwrap().is_empty(),
+            "pending entry must be removed after ingest attempt"
+        );
+
+        let _ = std::fs::remove_dir_all(&base);
     }
 }

@@ -20,6 +20,11 @@ import {
 } from "@testing-library/svelte";
 import App from "./App.svelte";
 import type {
+  DownloadItem,
+  DownloadProgressEvent,
+  DownloadStateEvent,
+} from "./lib/downloadTypes";
+import type {
   CookiesStatus,
   CopyRdLinksBulkResult,
   MagnetRow,
@@ -30,8 +35,28 @@ import type {
   Settings,
 } from "./lib/types";
 
-const tauriMocks = vi.hoisted(() => ({ invoke: vi.fn(), open: vi.fn() }));
+const tauriMocks = vi.hoisted(() => {
+  const eventListeners = new Map<string, Array<(event: { payload: unknown }) => void>>();
+  return {
+    invoke: vi.fn(),
+    open: vi.fn(),
+    eventListeners,
+    listen: vi.fn(async (eventName: string, cb: (event: { payload: unknown }) => void) => {
+      const list = eventListeners.get(eventName) ?? [];
+      list.push(cb);
+      eventListeners.set(eventName, list);
+      return () => {
+        const cur = eventListeners.get(eventName) ?? [];
+        eventListeners.set(
+          eventName,
+          cur.filter((fn) => fn !== cb),
+        );
+      };
+    }),
+  };
+});
 vi.mock("@tauri-apps/api/core", () => ({ invoke: tauriMocks.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({ listen: tauriMocks.listen }));
 vi.mock("@tauri-apps/plugin-shell", () => ({ open: tauriMocks.open }));
 
 type InvokeHandler = (args?: Record<string, unknown>) => unknown;
@@ -55,7 +80,9 @@ const baseHandlers = (): Record<string, InvokeHandler> => ({
       ui: { theme: "light", scale: "auto" },
       rd: { api_token: "", file_pick: "smart", min_size_mb: 0, cache_wait_seconds: 5 },
       p115: { qr_app: "tv", wp_path_id: "" },
+      download: { download_dir: "", max_concurrency: 2 },
     }) satisfies Settings,
+  download_list: () => [] as DownloadItem[],
   rd_has_token: () => ({ present: true }),
   p115_has_cookies: () => ({ present: false }),
   pending_list: () => [] as PendingEntry[],
@@ -98,6 +125,8 @@ let handlers: Record<string, InvokeHandler>;
 beforeEach(() => {
   setup();
   handlers = baseHandlers();
+  tauriMocks.eventListeners.clear();
+  tauriMocks.listen.mockClear();
   tauriMocks.invoke.mockReset();
   tauriMocks.invoke.mockImplementation(async (cmd: string, args?: Record<string, unknown>) => {
     const handler = handlers[cmd];
@@ -106,6 +135,14 @@ beforeEach(() => {
   });
   tauriMocks.open.mockReset();
 });
+
+const emitTauriEvent = async <T,>(eventName: string, payload: T): Promise<void> => {
+  const listeners = tauriMocks.eventListeners.get(eventName) ?? [];
+  for (const cb of listeners) {
+    cb({ payload });
+  }
+  await act();
+};
 
 afterEach(async () => {
   await act();
@@ -130,6 +167,7 @@ const clickNav = async (label: RegExp): Promise<void> => {
 const WORKSPACE_NAV = /^擷取與挑選/;
 const P115_NAV = /^115 離線/;
 const RD_NAV = /^RD 任務/;
+const DOWNLOADS_NAV = /^本機下載/;
 const SETTINGS_NAV = /^設定$/;
 
 const clickSettingsSection = async (label: string): Promise<void> => {
@@ -215,15 +253,18 @@ describe("sidebar shell, status bar, and view ownership", () => {
     expect(tauriMocks.invoke).not.toHaveBeenCalledWith("p115_check_session");
   });
 
-  it("supports keyboard stepping across the 4 sidebar items and manual collapse toggle", async () => {
+  it("supports keyboard stepping across the 5 sidebar items and manual collapse toggle", async () => {
     await mountApp();
     const buttons = within(navBar()).getAllByRole("button");
-    expect(buttons).toHaveLength(4);
+    expect(buttons).toHaveLength(5);
     for (const b of buttons) expect(b.tagName).toBe("BUTTON");
     expect(buttons.filter((b) => b.getAttribute("aria-current") === "page")).toHaveLength(1);
 
     await fireEvent.keyDown(navBtn(WORKSPACE_NAV), { key: "ArrowDown" });
     expect(navBtn(P115_NAV).getAttribute("aria-current")).toBe("page");
+
+    await fireEvent.keyDown(navBtn(RD_NAV), { key: "ArrowDown" });
+    expect(navBtn(DOWNLOADS_NAV).getAttribute("aria-current")).toBe("page");
 
     await fireEvent.keyDown(navBtn(P115_NAV), { key: "End" });
     expect(navBtn(SETTINGS_NAV).getAttribute("aria-current")).toBe("page");
@@ -1583,5 +1624,163 @@ describe("115 Offline View, QuickPaste mixed routing, QR login, and manual cooki
     expect(versionBadge.getAttribute("title")).toMatch(
       /^版本 v\d+\.\d+\.\d+ · commit [0-9a-f]{4,} · 編譯於 \d{4}-\d{2}-\d{2} \d{2}:\d{2}$/,
     );
+  });
+});
+
+describe("Local Downloads View integration and Tauri event wiring", () => {
+  const sampleDownload = (over: Partial<DownloadItem> = {}): DownloadItem => ({
+    task_id: "dl_1",
+    dedupe_key: "https://real-debrid.com/d/abc",
+    torrent_id: "t-1",
+    code: "SNOS-192",
+    filename: "SNOS-192.mp4",
+    resolved_filename: "SNOS-192.mp4",
+    target_dir: String.raw`D:\Downloads`,
+    total_bytes: 100 * 1024 * 1024,
+    downloaded_bytes: 0,
+    speed_bps: 0,
+    eta_secs: null,
+    status: "ready",
+    original_url: "https://real-debrid.com/d/abc",
+    download_url: "https://download.real-debrid.com/d/abc/SNOS-192.mp4",
+    etag: null,
+    last_modified: null,
+    error_code: null,
+    error_message: null,
+    added_at: "2026-12-16T00:00:00Z",
+    completed_at: null,
+    ...over,
+  });
+
+  it("navigates to 本機下載 from sidebar and RdTasksView, renders download://state and download://progress, and updates badge", async () => {
+    const initialItem = sampleDownload({ task_id: "dl_1", status: "ready" });
+    handlers.download_list = () => [initialItem];
+
+    await mountApp();
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("download_list");
+    });
+
+    expect(within(navBtn(DOWNLOADS_NAV)).getByText("1")).not.toBeNull();
+
+    await clickNav(RD_NAV);
+    await fireEvent.click(screen.getByRole("button", { name: "前往本機下載（1）" }));
+    expect(navBtn(DOWNLOADS_NAV).getAttribute("aria-current")).toBe("page");
+    expect(isShown(heading("本機下載佇列"))).toBe(true);
+    expect(showsCell("SNOS-192")).toBe(true);
+
+    await emitTauriEvent<DownloadStateEvent>("download://state", {
+      items: [
+        sampleDownload({ task_id: "dl_1", status: "downloading" }),
+        sampleDownload({ task_id: "dl_2", code: "ABC-002", filename: "ABC-002.mp4", status: "paused" }),
+      ],
+      reason: "started",
+    });
+
+    expect(within(navBtn(DOWNLOADS_NAV)).getByText("1/2")).not.toBeNull();
+    expect(showsCell("ABC-002")).toBe(true);
+
+    await emitTauriEvent<DownloadProgressEvent>("download://progress", {
+      items: [
+        {
+          task_id: "dl_1",
+          downloaded_bytes: 50 * 1024 * 1024,
+          total_bytes: 100 * 1024 * 1024,
+          speed_bps: 10 * 1024 * 1024,
+          eta_secs: 5,
+        },
+      ],
+    });
+
+    const row = screen.getByRole("cell", { name: "SNOS-192" }).closest("tr")!;
+    expect(within(row).getByText(/10\.0 MB\/s/)).not.toBeNull();
+    expect(within(row).getByText(/00:05/)).not.toBeNull();
+  });
+
+  it("triggers Toast when download://state emits disk_full_circuit_break", async () => {
+    await mountApp();
+    await emitTauriEvent<DownloadStateEvent>("download://state", {
+      items: [
+        sampleDownload({
+          task_id: "dl_disk",
+          status: "failed",
+          error_code: "disk_full",
+          error_message: "磁碟可用空間不足",
+        }),
+      ],
+      reason: "disk_full_circuit_break",
+    });
+
+    expect(screen.getByText("磁碟空間不足，已自動暫停其餘排隊下載任務。")).not.toBeNull();
+  });
+
+  it("syncs download_pick_dir and download_set_concurrency into DownloadsView and settings", async () => {
+    handlers.download_pick_dir = () => String.raw`D:\JavDownloads`;
+    handlers.download_set_concurrency = (args) => Number(args?.maxConcurrency ?? 2);
+    handlers.write_settings = () => null;
+    handlers.update_sidecar_settings = () => null;
+
+    await mountApp();
+    await clickNav(DOWNLOADS_NAV);
+
+    await fireEvent.click(screen.getByRole("button", { name: "選擇資料夾…" }));
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("download_pick_dir");
+    });
+    expect(isShown(screen.getByText(String.raw`D:\JavDownloads`))).toBe(true);
+
+    const select = screen.getByLabelText("最大並行數") as HTMLSelectElement;
+    await fireEvent.change(select, { target: { value: "4" } });
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("download_set_concurrency", {
+        maxConcurrency: 4,
+      });
+    });
+
+    // Verify saving settings later does not clobber picked download_dir or max_concurrency
+    await clickNav(SETTINGS_NAV);
+    await clickSettingsSection("下載偏好");
+    await fireEvent.click(screen.getByRole("button", { name: "儲存設定" }));
+    await waitFor(() => {
+      expect(tauriMocks.invoke).toHaveBeenCalledWith("write_settings", {
+        settings: expect.objectContaining({
+          download: { download_dir: String.raw`D:\JavDownloads`, max_concurrency: 4 },
+        }),
+      });
+    });
+  });
+
+  it("registers download event listeners before invoking download_list on mount", async () => {
+    const callOrder: string[] = [];
+    const origListen = tauriMocks.listen.getMockImplementation()!;
+    const origInvoke = tauriMocks.invoke.getMockImplementation()!;
+    tauriMocks.listen.mockImplementation(async (eventName: string, cb: (event: { payload: unknown }) => void) => {
+      callOrder.push(`listen:${eventName}`);
+      return origListen(eventName, cb);
+    });
+    tauriMocks.invoke.mockImplementation((cmd: string, args?: Record<string, unknown>) => {
+      if (cmd === "download_list") {
+        callOrder.push("invoke:download_list");
+      }
+      return origInvoke(cmd, args);
+    });
+
+    try {
+      await mountApp();
+      await waitFor(() => {
+        expect(callOrder).toContain("invoke:download_list");
+      });
+
+      const pIdx = callOrder.indexOf("listen:download://progress");
+      const sIdx = callOrder.indexOf("listen:download://state");
+      const lIdx = callOrder.indexOf("invoke:download_list");
+      expect(pIdx).toBeGreaterThanOrEqual(0);
+      expect(sIdx).toBeGreaterThanOrEqual(0);
+      expect(pIdx).toBeLessThan(lIdx);
+      expect(sIdx).toBeLessThan(lIdx);
+    } finally {
+      tauriMocks.listen.mockImplementation(origListen);
+      tauriMocks.invoke.mockImplementation(origInvoke);
+    }
   });
 });

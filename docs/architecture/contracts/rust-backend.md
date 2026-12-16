@@ -25,6 +25,9 @@ Last refreshed against HEAD `d67c907` (release 0.4.0) on 2026-12-06.
   - `secret_store` — RD token via the OS credential manager (`keyring` crate).
   - `settings` — `tauri-plugin-store`-backed `settings.json` schema.
   - `sidecar_manager` — long-lived Python sidecar with line-delimited JSON RPC.
+  - `download_guard` — URL allowlist, redirect policy (max 3 hops), `redact_download_url`, Windows filename sanitization, `Content-Range` parser, `is_strong_etag`, `DiskSpaceProvider`, `rename_with_retry` ([download_guard.rs](app/src-tauri/src/download_guard.rs)).
+  - `download_store` — `download_queue.json` persistence (8 MiB cap + corrupt-file quarantine), `DownloadItem`/`DownloadStatus`/`DownloadProgressEvent`/`DownloadStateEvent`, `compute_dedupe_key`, `resolve_unique_filename` ([download_store.rs](app/src-tauri/src/download_store.rs)).
+  - `download_manager` — `DownloadManager` (async HTTP streaming with `tokio::sync::Semaphore`, `CancellationToken`, `JoinHandle` tracking, 250ms `download://progress` ticker, `download://state` snapshots, disk-full circuit break) ([download_manager.rs](app/src-tauri/src/download_manager.rs)).
   - `e2e_bridge` — `#[cfg(debug_assertions)]` only ([lib.rs:3-4](app/src-tauri/src/lib.rs:3)); headless HTTP-to-Tauri-IPC bridge for automated E2E tests (`examples/e2e_bridge.rs`).
   - `build_support` — `#[cfg(test)]` only, `#[path = "../build_support.rs"]` ([lib.rs:14-16](app/src-tauri/src/lib.rs:14)), so the build-script helper's tests run under `cargo test`.
 - `sidecar_manager::sidecar_command` is re-exported `#[doc(hidden)] pub use` at [lib.rs:28-29](app/src-tauri/src/lib.rs:28) solely so `tests/sidecar_command.rs` can reach it.
@@ -2492,6 +2495,48 @@ commands::clear_cookies                               (commands.rs:1262)
 - **`copy_rd_links_bulk` takes `AppHandle` but not `SidecarManager`** — it's the only `copy_*` command that doesn't go through the sidecar at all. The link strings are already on the frontend.
 - **`rd_has_token` is async but does no awaiting**. Required by Tauri's command macro when `State<'_, _>` is involved — but this one doesn't even take state. The async signature is gratuitous; sync `pub fn rd_has_token() -> Result<RdHasTokenResult, String>` would work.
 - **`tauri-plugin-dialog` is registered but unreachable from the WebView** — no `dialog:*` capability and no frontend import.
+
+---
+
+## 7. Download Manager (`download_guard`, `download_store`, `download_manager`)
+
+### Modules & Persistence
+
+- **`download_guard.rs`**:
+  - `validate_download_url(raw, allow_loopback)` ([download_guard.rs:24](app/src-tauri/src/download_guard.rs:24)) / `build_redirect_policy(allow_loopback)` ([download_guard.rs:71](app/src-tauri/src/download_guard.rs:71)) / `build_download_client(allow_loopback)` ([download_guard.rs:83](app/src-tauri/src/download_guard.rs:83)): enforces HTTPS allowlist (loopback HTTP only when `allow_loopback_from_env()` is true) and max 3 redirect hops.
+  - `redact_download_url(raw)` ([download_guard.rs:99](app/src-tauri/src/download_guard.rs:99)): strips query/credentials/token segments before logging.
+  - `sanitize_windows_filename(raw, fallback_id, target_dir)` ([download_guard.rs:181](app/src-tauri/src/download_guard.rs:181)), `parse_content_range(header)` ([download_guard.rs:245](app/src-tauri/src/download_guard.rs:245)), `is_strong_etag(etag)` ([download_guard.rs:273](app/src-tauri/src/download_guard.rs:273)), `is_disk_full_error(err)` ([download_guard.rs:281](app/src-tauri/src/download_guard.rs:281)), `DiskSpaceProvider` / `OsDiskSpaceProvider` ([download_guard.rs:299-303](app/src-tauri/src/download_guard.rs:299)), `rename_with_retry(src, dst)` ([download_guard.rs:386](app/src-tauri/src/download_guard.rs:386)).
+- **`download_store.rs`**:
+  - `DownloadStore` ([download_store.rs:363](app/src-tauri/src/download_store.rs:363)) persists `<data_dir>/download_queue.json` (`MAX_QUEUE_FILE_BYTES = 8 * 1024 * 1024` at [download_store.rs:13](app/src-tauri/src/download_store.rs:13); `MAX_COMPLETED_ITEMS = 500` at [download_store.rs:14](app/src-tauri/src/download_store.rs:14)).
+  - Corrupt or oversized `download_queue.json` is quarantined to `download_queue.corrupt-<ts>.json` via `quarantine_corrupt_queue_file` ([download_store.rs:201](app/src-tauri/src/download_store.rs:201)) and recovers empty.
+  - `compute_dedupe_key` ([download_store.rs:106](app/src-tauri/src/download_store.rs:106)) and `resolve_unique_filename` ([download_store.rs:133](app/src-tauri/src/download_store.rs:133)) prevent disk and in-flight filename collisions.
+- **`download_manager.rs`**:
+  - `DownloadManager` ([download_manager.rs:77](app/src-tauri/src/download_manager.rs:77)) with `DownloadEventSink` ([download_manager.rs:31](app/src-tauri/src/download_manager.rs:31)): `lib.rs` wires `TauriEventSink` ([lib.rs:35-39](app/src-tauri/src/lib.rs:35)) to emit `download://progress` (250ms throttled ticker spawned at [lib.rs:475](app/src-tauri/src/lib.rs:475)) and `download://state` (full snapshot on state transitions / circuit break).
+  - `RunEvent::Exit` ([lib.rs:558-559](app/src-tauri/src/lib.rs:558)) calls `shutdown_all` to cancel active tasks and preserve `.part` files.
+
+### Settings & PendingStore Additions
+
+- **`Settings.download`** ([settings.rs:119](app/src-tauri/src/settings.rs:119)): `DownloadSettings` ([settings.rs:86](app/src-tauri/src/settings.rs:86)) with `download_dir: String` and `max_concurrency: u32` (default `2`, clamped to `1..=5`).
+- **`PendingStore`**: `get_code(data_dir, torrent_id)` ([pending.rs:151](app/src-tauri/src/pending.rs:151)) and `remove_returning(data_dir, torrent_id)` ([pending.rs:162](app/src-tauri/src/pending.rs:162)) support `rd_check_pending` passing `code` to `DownloadManager::ingest_rd_links`.
+
+### `download_*` Tauri Commands (14) & `e2e_bridge.rs`
+
+All 14 commands in `commands.rs` ([commands.rs:779-928](app/src-tauri/src/commands.rs:779)) are registered in `lib.rs` and dispatched in `e2e_bridge.rs` ([e2e_bridge.rs:364-473](app/src-tauri/src/e2e_bridge.rs:364)):
+
+- `download_list` ([commands.rs:779](app/src-tauri/src/commands.rs:779))
+- `download_enqueue` ([commands.rs:786](app/src-tauri/src/commands.rs:786))
+- `download_start` ([commands.rs:794](app/src-tauri/src/commands.rs:794))
+- `download_start_all` ([commands.rs:807](app/src-tauri/src/commands.rs:807))
+- `download_pause` ([commands.rs:817](app/src-tauri/src/commands.rs:817))
+- `download_pause_all` ([commands.rs:825](app/src-tauri/src/commands.rs:825))
+- `download_cancel` ([commands.rs:832](app/src-tauri/src/commands.rs:832))
+- `download_retry` ([commands.rs:841](app/src-tauri/src/commands.rs:841))
+- `download_retry_failed` ([commands.rs:854](app/src-tauri/src/commands.rs:854))
+- `download_remove` ([commands.rs:866](app/src-tauri/src/commands.rs:866))
+- `download_clear_completed` ([commands.rs:875](app/src-tauri/src/commands.rs:875))
+- `download_pick_dir` ([commands.rs:882](app/src-tauri/src/commands.rs:882))
+- `download_open_dir` ([commands.rs:911](app/src-tauri/src/commands.rs:911))
+- `download_set_concurrency` ([commands.rs:928](app/src-tauri/src/commands.rs:928))
 
 ---
 
