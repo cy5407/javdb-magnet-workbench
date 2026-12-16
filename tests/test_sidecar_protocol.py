@@ -2517,5 +2517,200 @@ class SidecarEdgeCasesAndLifecycle(unittest.TestCase):
         self.assertEqual(pipe_state.magnets, {})
 
 
+class RdConcurrencyTests(unittest.TestCase):
+    def test_rd_send_magnet_runs_concurrently_without_blocking_each_other(self):
+        import io
+        import json
+        import time
+
+        state = sd.DaemonState()
+        reqs = [
+            {"request_id": 1, "cmd": "handshake", "protocol_version": 1, "rd_token": "A" * 20},
+            {
+                "request_id": 2,
+                "cmd": "register_magnets",
+                "magnets": [
+                    f"magnet:?xt=urn:btih:{i:040x}&dn=T-{i}" for i in range(4)
+                ],
+            },
+        ]
+        # Pre-populate handles via handshake + register_magnets in a quick pass,
+        # or run a single daemon after registering handles directly via dispatch.
+        h_resp = sd.dispatch(state, reqs[0])
+        self.assertTrue(h_resp["ok"])
+        reg_resp = sd.dispatch(state, reqs[1])
+        self.assertTrue(reg_resp["ok"])
+        handles = [item["handle_id"] for item in reg_resp["registered"]]
+
+        send_lines = [
+            json.dumps({"request_id": 10 + i, "cmd": "rd_send_magnet", "handle_id": h})
+            for i, h in enumerate(handles)
+        ] + [json.dumps({"request_id": 99, "cmd": "shutdown"})]
+
+        class FakeClient:
+            def process_magnet(self, magnet, strategy="smart", cache_wait=15, observer=None):
+                time.sleep(0.3)
+                return {
+                    "status": "completed",
+                    "torrent_id": f"tid-{magnet[-4:]}",
+                    "name": "ok",
+                    "links": ["https://rd.invalid/dl/1"],
+                }
+
+            def close(self):
+                pass
+
+        stdin = io.StringIO("\n".join(send_lines) + "\n")
+        stdout = io.StringIO()
+        t0 = time.monotonic()
+        with mock.patch.object(sd, "_rd_client", return_value=FakeClient()):
+            sd.run_daemon(stdin, stdout, state=state)
+        elapsed = time.monotonic() - t0
+
+        self.assertLess(elapsed, 0.75, f"expected concurrent rd_send_magnet (<0.75s), got {elapsed:.2f}s")
+        out_msgs = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        by_id = {m["request_id"]: m for m in out_msgs}
+        for i in range(4):
+            self.assertTrue(by_id[10 + i]["ok"])
+            self.assertEqual(by_id[10 + i]["status"], "completed")
+        self.assertTrue(by_id[99]["ok"])
+
+    def test_rd_set_token_drains_in_flight_rd_requests_before_clearing(self):
+        import io
+        import json
+        import threading
+        import time
+
+        state = sd.DaemonState()
+        sd.dispatch(state, {"request_id": 1, "cmd": "handshake", "protocol_version": 1, "rd_token": "B" * 20})
+        reg = sd.dispatch(state, {
+            "request_id": 2,
+            "cmd": "register_magnets",
+            "magnets": ["magnet:?xt=urn:btih:" + ("a" * 40)],
+        })
+        hid = reg["registered"][0]["handle_id"]
+
+        in_flight_started = threading.Event()
+        in_flight_finished = threading.Event()
+        token_at_finish = []
+
+        class SlowClient:
+            def process_magnet(self, magnet, strategy="smart", cache_wait=15, observer=None):
+                in_flight_started.set()
+                time.sleep(0.25)
+                token_at_finish.append(state.rd_token)
+                in_flight_finished.set()
+                return {
+                    "status": "completed",
+                    "torrent_id": "tid-1",
+                    "name": "ok",
+                    "links": ["https://rd.invalid/dl/1"],
+                }
+
+            def close(self):
+                pass
+
+        lines = [
+            json.dumps({"request_id": 10, "cmd": "rd_send_magnet", "handle_id": hid}),
+            json.dumps({"request_id": 11, "cmd": "rd_set_token", "token": ""}),
+            json.dumps({"request_id": 12, "cmd": "shutdown"}),
+        ]
+        stdin = io.StringIO("\n".join(lines) + "\n")
+        stdout = io.StringIO()
+        with mock.patch.object(sd, "_rd_client", return_value=SlowClient()):
+            sd.run_daemon(stdin, stdout, state=state)
+
+        self.assertTrue(in_flight_finished.is_set())
+        self.assertEqual(token_at_finish, ["B" * 20])
+        self.assertEqual(state.rd_token, "")
+        out_msgs = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        ids = [m["request_id"] for m in out_msgs]
+        self.assertEqual(ids, [10, 11, 12])
+
+    def test_rd_user_then_concurrent_rd_send_magnet_uses_pool_not_single_session(self):
+        import io
+        import json
+        import threading
+        import realdebrid
+
+        state = sd.DaemonState()
+        sd.dispatch(state, {"request_id": 1, "cmd": "handshake", "protocol_version": 1, "rd_token": "C" * 20})
+        reg = sd.dispatch(state, {
+            "request_id": 2,
+            "cmd": "register_magnets",
+            "magnets": [f"magnet:?xt=urn:btih:{i:040x}&dn=P-{i}" for i in range(4)],
+        })
+        handles = [item["handle_id"] for item in reg["registered"]]
+
+        created_sessions = []
+        session_lock = threading.Lock()
+        used_session_ids = set()
+
+        class FakeResponse:
+            def __init__(self, status_code, payload):
+                self.status_code = status_code
+                self.ok = 200 <= status_code < 300
+                self._payload = payload
+                self.content = json.dumps(payload).encode("utf-8") if payload is not None else b""
+                self.headers = {}
+
+            def json(self):
+                return self._payload
+
+        class FakeSession:
+            def __init__(self):
+                self.headers = {}
+
+            def request(self, method, url, **kwargs):
+                with session_lock:
+                    used_session_ids.add(id(self))
+                if url.endswith("/user"):
+                    return FakeResponse(200, {"username": "u", "type": "premium", "expiration": "2030-01-01", "points": 100})
+                if url.endswith("/torrents/addMagnet"):
+                    return FakeResponse(201, {"id": "tid-1"})
+                if "/torrents/info/" in url:
+                    return FakeResponse(200, {
+                        "id": "tid-1", "filename": "f", "status": "downloaded",
+                        "progress": 100, "files": [], "links": ["https://rd.invalid/f"],
+                    })
+                if url.endswith("/unrestrict/link"):
+                    return FakeResponse(200, {"download": "https://rd.invalid/dl/1", "filename": "f", "filesize": 100})
+                raise AssertionError(f"unexpected url: {url}")
+
+            def close(self):
+                pass
+
+        def make_session():
+            s = FakeSession()
+            with session_lock:
+                created_sessions.append(s)
+            return s
+
+        lines = (
+            [json.dumps({"request_id": 5, "cmd": "rd_user"})]
+            + [json.dumps({"request_id": 10 + i, "cmd": "rd_send_magnet", "handle_id": h}) for i, h in enumerate(handles)]
+            + [json.dumps({"request_id": 99, "cmd": "shutdown"})]
+        )
+        stdin = io.StringIO("\n".join(lines) + "\n")
+        stdout = io.StringIO()
+
+        orig_pool_cls = realdebrid.RealDebridSessionPool
+
+        def pool_factory(max_size=16):
+            return orig_pool_cls(max_size=max_size, factory=make_session)
+
+        with mock.patch.object(realdebrid, "RealDebridSessionPool", side_effect=pool_factory):
+            sd.run_daemon(stdin, stdout, state=state)
+
+        self.assertIsNone(state.rd_session)
+        self.assertIsNotNone(state.rd_pool)
+        self.assertGreaterEqual(len(created_sessions), 1)
+        out_msgs = [json.loads(line) for line in stdout.getvalue().splitlines() if line.strip()]
+        by_id = {m["request_id"]: m for m in out_msgs}
+        self.assertTrue(by_id[5]["ok"])
+        for i in range(4):
+            self.assertTrue(by_id[10 + i]["ok"], by_id[10 + i])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)

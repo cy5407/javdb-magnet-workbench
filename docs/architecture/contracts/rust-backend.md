@@ -86,11 +86,12 @@ Registered via `tauri::generate_handler!` at [lib.rs:457-500](app/src-tauri/src/
 
 ### Shared `tauri::State`
 
-Two values are `.manage()`d at setup time ([lib.rs:413](app/src-tauri/src/lib.rs:413), [lib.rs:428](app/src-tauri/src/lib.rs:428)):
+Three values are `.manage()`d at setup time ([lib.rs:440-457](app/src-tauri/src/lib.rs:440)):
 
 | Type | Owner | Lifetime |
 |---|---|---|
 | `PathManager` | [path_manager.rs:17](app/src-tauri/src/path_manager.rs:17) | for the app's lifetime |
+| `PendingStore` | [pending.rs](app/src-tauri/src/pending.rs) | for the app's lifetime (thread-safe `Mutex` + in-memory cache over `pending_torrents.json`) |
 | `SidecarManager` | [sidecar_manager.rs:64](app/src-tauri/src/sidecar_manager.rs:64) | for the app's lifetime (one daemon child) |
 
 Plus the `tauri-plugin-store` Store (file-backed, opened on demand via `app.store(...)`).
@@ -149,7 +150,7 @@ Plus the `tauri-plugin-store` Store (file-backed, opened on demand via `app.stor
 2. `path_manager.ensure_dirs()` → `create_dir_all` for both.
 3. `load_handshake_inputs(&path_manager)` → returns `HandshakeInputs { cookies, rd_token, p115_cookies, settings }` (`lib.rs:52-93`). Cookies come from `load_cookies` (migrates a real `cookies.txt` into the keyring and deletes the file, else reads the keyring); reads `settings.json`; reads `rd_token` from the keyring or migrates it from legacy plaintext; reads `p115_cookies` from `p115_store::get_p115_cookies()` (degrading to `None` on keyring error); finally blanks `rd.api_token` in the settings value handed to the sidecar.
 4. Build `paths: Value` JSON with `data_dir` + `log_dir`.
-5. `app.manage(path_manager)` — install PathManager into state.
+5. `let pending_store = pending::PendingStore::new(path_manager.data_dir.clone()); app.manage(path_manager); app.manage(pending_store);` — install `PathManager` and thread-safe `PendingStore` into state.
 6. `tauri::async_runtime::block_on(SidecarManager::spawn_and_handshake(...))` — **synchronous-from-setup-thread** call that spawns the sidecar, performs `hello` + `handshake` (including `p115_cookies`) over stdin/stdout. Failure here makes the window not open.
 7. `app.manage(manager)` — install SidecarManager into state.
 
@@ -836,31 +837,31 @@ DTO mirroring RD's unrestrict link response. `filesize` / `streamable` default t
 
 ---
 
-### `pub async fn rd_send_magnet(sidecar, path_manager, handle_id, options) -> Result<RdSendOutcome, String>`  *(commands.rs:536)*
+### `pub async fn rd_send_magnet(sidecar, pending_store, handle_id, options) -> Result<RdSendOutcome, String>`  *(commands.rs:536)*
 
-**Purpose**: Send a magnet (by handle_id) to RD. Returns either the unrestricted links (cache hit) or a Pending entry that's also persisted to disk.
+**Purpose**: Send a magnet (by handle_id) to RD. Returns either the unrestricted links (cache hit) or a Pending entry that's also persisted to disk via `PendingStore`.
 
 **Contract**:
 - Params:
-  - `sidecar`, `path_manager` — managed state.
+  - `sidecar`, `pending_store` — managed state (`State<'_, SidecarManager>`, `State<'_, PendingStore>`).
   - `handle_id` — sidecar handle.
   - `options` — optional `RdSendOptions`. Defaults to all-None. Only `strategy`, `min_size_mb`, `cache_wait` are forwarded (when `Some`).
 - Returns:
   - `Completed { torrent_id, name, links }` — RD returned unrestricted links immediately.
-  - `Pending { torrent_id, name, rd_status, progress }` — any other `status`; entry was persisted via `pending::add` with `strategy` taken from `resp.strategy` (default `"smart"`) and `code` / `size_label` from `options`.
+  - `Pending { torrent_id, name, rd_status, progress }` — any other `status`; entry was persisted via `PendingStore::add` inside `tauri::async_runtime::spawn_blocking` with `strategy` taken from `resp.strategy` (default `"smart"`) and `code` / `size_label` from `options`.
 - Side effects:
   - `SidecarManager::request` first validates `cache_wait` (`timeout_for`); out-of-range values are rejected **before** anything is sent to the sidecar.
   - Sidecar RPC (`rd_send_magnet`), which internally calls RD's API. Request budget is `cache_wait` (default 15) + 90 s.
-  - On Pending path: writes `<data_dir>/pending_torrents.json` atomically via `pending::add`.
-- Errors: `Err("rd_send_magnet: cache_wait=<n> below floor 5s" | "... above ceiling 300s")` from `timeout_for`; `Err(<code>)` via `ensure_ok`; `Err(<serde error>)` for links deserialization; `Err(<pending::add error>)` from disk write.
-- Async: yes.
-- Authorization: requires sidecar.
+  - On Pending path: updates the in-memory `PendingStore` cache and writes `<data_dir>/pending_torrents.json` atomically via `PendingStore::add` on a blocking thread (`spawn_blocking`).
+- Errors: `Err("rd_send_magnet: cache_wait=<n> below floor 5s" | "... above ceiling 300s")` from `timeout_for`; `Err(<code>)` via `ensure_ok`; `Err(<serde error>)` for links deserialization; `Err(<pending add / join error>)` from disk write.
+- Async: yes (uses `spawn_blocking` for `PendingStore::add` so Tokio async workers are not stalled).
+- Authorization: requires sidecar and pending_store.
 
 **Calls**:
 - `build_rd_send_payload(&handle_id, &opts)` → [commands.rs:466](app/src-tauri/src/commands.rs:466).
 - `sidecar.request("rd_send_magnet", payload)`.
 - `parse_rd_send_response(resp, opts)` → [commands.rs:480](app/src-tauri/src/commands.rs:480) (`ensure_ok`, `str_field`, `take_rd_links`, `PendingEntry::new` → [pending.rs:66](app/src-tauri/src/pending.rs:66)).
-- `pending::add(&path_manager.data_dir, entry)` → [pending.rs:133](app/src-tauri/src/pending.rs:133).
+- `tauri::async_runtime::spawn_blocking(move || store.add(entry))` → `PendingStore::add`.
 
 **Called by**: frontend (the "send" action, `lib/rdSender.ts`).
 
@@ -872,63 +873,63 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 
 ---
 
-### `pub async fn rd_check_pending(sidecar, path_manager, torrent_id, strategy) -> Result<RdCheckOutcome, String>`  *(commands.rs:608)*
+### `pub async fn rd_check_pending(sidecar, pending_store, torrent_id, strategy) -> Result<RdCheckOutcome, String>`  *(commands.rs:611)*
 
-**Purpose**: Re-poll a previously-pending torrent. **Always mutates** pending_torrents.json based on outcome:
-- `completed` → entry removed.
-- `missing` → entry removed.
-- anything else (treated as `pending`) → entry's `last_progress` / `last_rd_status` / `last_checked_at` refreshed.
+**Purpose**: Re-poll a previously-pending torrent. Mutates `PendingStore` (and `pending_torrents.json`) based on outcome:
+- `completed` → entry removed via `PendingStore::remove`.
+- `missing` → entry removed via `PendingStore::remove`.
+- anything else (treated as `pending`) → entry's `last_progress` / `last_rd_status` / `last_checked_at` refreshed via `PendingStore::update_status`.
 
 **Contract**:
 - Params:
+  - `sidecar`, `pending_store` — managed state.
   - `torrent_id`, optional `strategy` override.
 - Returns: one of the three variants.
-- Side effects: sidecar RPC + at least one disk read; one disk write if state changes. `parse_rd_check_response` runs (including `take_rd_links` on `completed`) **before** `pending::remove` runs, so malformed `links` JSON will not delete the persisted pending entry.
-- Errors: `Err(<code>)` via `ensure_ok`, serde errors from `take_rd_links`, or disk errors from pending I/O.
-- Async: yes.
-- Authorization: requires sidecar.
+- Side effects: sidecar RPC + serialized `PendingStore` mutation inside `spawn_blocking`. `parse_rd_check_response` runs (including `take_rd_links` on `completed`) **before** `PendingStore::remove` runs, so malformed `links` JSON will not delete the persisted pending entry.
+- Errors: `Err(<code>)` via `ensure_ok`, serde errors from `take_rd_links`, or disk/join errors from `PendingStore`.
+- Async: yes (`spawn_blocking` for `PendingStore`).
+- Authorization: requires sidecar and pending_store.
 
 **Calls**:
 - `sidecar.request("rd_check_pending", payload)`.
 - `parse_rd_check_response(resp, torrent_id)` → [commands.rs:573](app/src-tauri/src/commands.rs:573).
-- `pending::remove(&path_manager.data_dir, &torrent_id)` → [pending.rs:143](app/src-tauri/src/pending.rs:143).
-- `pending::update_status(&data_dir, &torrent_id, &rd_status, progress)` → [pending.rs:152](app/src-tauri/src/pending.rs:152).
+- `PendingStore::remove` / `PendingStore::update_status` inside `tauri::async_runtime::spawn_blocking`.
 
 **Called by**: frontend (the "retry" loop and manual poll, `lib/rdSender.ts`).
 
 ---
 
-### `pub async fn pending_list(path_manager: State<'_, PathManager>) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:638)*
+### `pub async fn pending_list(pending_store: State<'_, PendingStore>) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:650)*
 
-**Purpose**: Return the full pending list.
+**Purpose**: Return the full pending list from `PendingStore` (lazy-loaded on first access).
 
-**Contract**: Pure pass-through to `pending::load`.
-- Side effects: one disk read.
-- Errors: from `pending::load`.
-- Async: yes (Tauri sig requirement).
-- Authorization: requires path_manager only.
+**Contract**: Runs `store.list()` inside `tauri::async_runtime::spawn_blocking`.
+- Side effects: disk read only on cold cache (or after `reload()`).
+- Errors: from `PendingStore::list` or task join.
+- Async: yes (`spawn_blocking`).
+- Authorization: requires `pending_store`.
 
-**Calls**: `pending::load(&path_manager.data_dir)` → [pending.rs:92](app/src-tauri/src/pending.rs:92).
+**Calls**: `PendingStore::list` inside `spawn_blocking`.
 
 **Called by**: frontend (initial render + after retries).
 
 ---
 
-### `pub async fn pending_remove(path_manager, torrent_id) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:645)*
+### `pub async fn pending_remove(pending_store, torrent_id) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:660)*
 
-**Purpose**: Drop one entry; return the new list.
+**Purpose**: Drop one entry via `PendingStore::remove` inside `spawn_blocking`; return the new list.
 
-**Calls**: `pending::remove(&path_manager.data_dir, &torrent_id)` → [pending.rs:143](app/src-tauri/src/pending.rs:143).
+**Calls**: `PendingStore::remove` inside `spawn_blocking`.
 
 **Called by**: frontend (manual delete).
 
 ---
 
-### `pub async fn pending_clear(path_manager: State<'_, PathManager>) -> Result<(), String>`  *(commands.rs:653)*
+### `pub async fn pending_clear(pending_store: State<'_, PendingStore>) -> Result<(), String>`  *(commands.rs:671)*
 
-**Purpose**: Wipe pending_torrents.json (writes an empty array).
+**Purpose**: Wipe `pending_torrents.json` and `PendingStore` cache via `PendingStore::clear` inside `spawn_blocking`.
 
-**Calls**: `pending::clear(&path_manager.data_dir)` → [pending.rs:169](app/src-tauri/src/pending.rs:169).
+**Calls**: `PendingStore::clear` inside `spawn_blocking`.
 
 **Called by**: frontend.
 
@@ -970,7 +971,7 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 
 ---
 
-### `pub async fn apply_legacy_import(app, path_manager, sidecar, source_dir) -> Result<LegacyImportReport, String>`  *(commands.rs:685)*
+### `pub async fn apply_legacy_import(app, path_manager, pending_store, sidecar, source_dir) -> Result<LegacyImportReport, String>`  *(commands.rs:706)*
 
 **Purpose**: The actual M7a-lite import. Side-effect orchestrator over `.env`, `cookies.txt`, and `pending_torrents.json` from `source_dir`, delegating each block to a private helper.
 
@@ -983,7 +984,7 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
     - RD token → validated by `validate_legacy_rd_token`; a malformed value only adds a warning (keyring and sidecar untouched). Valid → `secret_store::set_rd_token` + sidecar `rd_set_token`.
     - Non-secret settings → merge into the tauri-plugin-store `settings.json` via `merge_and_clamp_settings_value` (fallback `Settings::default()`, `apply_settings_patch`, `blank_rd_api_token` belt-and-suspenders, then round-trip through `Settings` + `clamp_rd_settings` so out-of-range numerics land clamped, [commands.rs:879-901](app/src-tauri/src/commands.rs:879)). After a successful save, `push_imported_settings` sends the saved (clamped) settings to the running sidecar (`update_settings`, body from `settings_push_body`, which blanks `rd.api_token` again); a failed push becomes a `report.warnings` entry (`sidecar update_settings: …`) via `settings_push_warning`. Without this push the sidecar's in-memory settings would stay stale until the next restart.
   - For `cookies.txt` (`import_cookies_block`): file copy into `<data_dir>/cookies.txt` (refused if source and destination canonicalize to the same path). Always adds a warning instructing the user to restart for the new cookies to take effect, because the running sidecar already loaded its cookies at handshake time.
-  - For `pending_torrents.json` (`import_pending_block`): read source, sanitize via `legacy_import::merge_legacy_pending`, write merged list via `pending::save`.
+  - For `pending_torrents.json` (`import_pending_block_with_store` inside `spawn_blocking`): read source `<src>/pending_torrents.json`, then call `pending_store.modify_and_save(...)` so `legacy_import::merge_legacy_pending` and `pending::save` + in-memory cache update execute atomically under `PendingStore`'s `Mutex` (eliminating any race window with concurrent RD commands).
 - Errors:
   - `Err("source_dir is empty")`, `Err("source_dir is not a directory: <path>")`, `Err("source_dir must not be the app data directory")`.
   - Otherwise: returns `Ok(report)` even on partial failures; failures are appended to `report.warnings`.
@@ -1013,7 +1014,7 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 - `fn import_env_settings_patch(app, data_dir, src, patch, report) -> Option<Value>` *(commands.rs:905)* — `app.store(data_dir.join(crate::STORE_FILE))`, `merge_and_clamp_settings_value(store.get("settings"), patch)`, `store.set` + `store.save`. Sets `env_imported` and returns `Some(saved settings)` on success; returns `None` with warning `settings store: …` / `settings save: …` on failure.
 - `pub(crate) fn blank_rd_api_token(settings: &mut Value)` *(commands.rs:937)* — sets `rd.api_token = ""` if the field exists. Also used by `settings_push_body`, `update_sidecar_settings`, and `lib::load_handshake_inputs` ([lib.rs:64](app/src-tauri/src/lib.rs:64)).
 - `fn import_cookies_block(data_dir, src, report)` *(commands.rs:947)* — `create_dir_all`, same-path guard, `std::fs::copy`; sets `cookies_imported`.
-- `fn import_pending_block(data_dir, src, report)` *(commands.rs:986)* — `read_to_string`, `pending::load` ([commands.rs:995](app/src-tauri/src/commands.rs:995)), `legacy_import::merge_legacy_pending` ([commands.rs:1002](app/src-tauri/src/commands.rs:1002)), `pending::save` ([commands.rs:1009](app/src-tauri/src/commands.rs:1009)); sets `pending_imported` / `pending_skipped`.
+- `import_pending_block_with_store(store: &PendingStore, src, report)` — reads `<src>/pending_torrents.json`, then runs `store.modify_and_save(...)` to execute `legacy_import::merge_legacy_pending` + `pending::save` + cache update atomically under `PendingStore`'s `Mutex`. (`#[cfg(test)] fn import_pending_block(data_dir, src, report)` delegates to a fresh `PendingStore::new(data_dir.to_path_buf())`.)
 
 ---
 
@@ -1598,22 +1599,40 @@ Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and
 
 ---
 
-### `pub fn save(data_dir: &Path, entries: &[PendingEntry]) -> Result<(), String>`  *(pending.rs:114)*
+### `pub fn save(data_dir: &Path, entries: &[PendingEntry]) -> Result<(), String>`  *(pending.rs:116)*
 
-**Purpose**: Atomic write via sibling `pending_torrents.json.tmp` + rename.
+**Purpose**: Atomic write via unique sibling `pending_torrents.<pid>.<atomic_seq>.json.tmp` (`SAVE_SEQ: AtomicU64`) + `sync_data` + `rename`, preventing concurrent writers from colliding on a shared `.tmp` path.
 
 **Contract**:
 - Side effects:
   - `create_dir_all(data_dir)`.
-  - Write tmp file with serialized body, `sync_data` (best-effort, result ignored), then rename.
+  - Write unique tmp file with serialized body, `sync_data` (best-effort, result ignored), then `fs::rename` with Windows transient-lock retry (`PermissionDenied` / `AlreadyExists`, up to 4 attempts with 5/10/15ms backoff). Removes the `.tmp` file on any write or rename failure so no `.tmp` file is left behind.
 - Errors: `Err("mkdir ...: ...")`, `Err("create ...")`, `Err("write ...")`, `Err("serialize: ...")`, `Err("rename ... -> ...: ...")`.
 - Async: no.
 
-**Calls**: `fs::create_dir_all`, `serde_json::to_string_pretty`, `fs::File::create`, `Write::write_all`, `File::sync_data`, `fs::rename`.
+**Calls**: `fs::create_dir_all`, `serde_json::to_string_pretty`, `fs::File::create`, `Write::write_all`, `File::sync_data`, `fs::rename`, `fs::remove_file` (on error).
 
 **Called by**:
 - `commands::import_pending_block` ([commands.rs:1009](app/src-tauri/src/commands.rs:1009)).
-- `pending::add`, `pending::remove`, `pending::update_status`, `pending::clear`.
+- `PendingStore::{add, remove, update_status, clear}` and legacy free functions `pending::{add, remove, update_status, clear}`.
+
+---
+
+### `pub struct PendingStore` (`#[derive(Clone)]`)  *(pending.rs:218)*
+
+**Purpose**: Thread-safe, `Arc<PendingStoreInner>`-backed store with `data_dir: PathBuf` and `Mutex<Option<Vec<PendingEntry>>>` in-memory cache so concurrent RD commands serialize all read-modify-write operations without losing updates or blocking on redundant disk reads.
+
+**Methods**:
+- `new(data_dir: PathBuf) -> Self` — creates an unpopulated store (`cache = None`, lazy-loaded on first access).
+- `list(&self) -> Result<Vec<PendingEntry>, String>` — locks `cache`, loads from disk if `None`, returns cloned `Vec<PendingEntry>`.
+- `add(&self, entry: PendingEntry) -> Result<Vec<PendingEntry>, String>` — replaces any existing entry with the same `torrent_id`, persists via `save(...)` *before* updating the in-memory cache so cache stays consistent with disk on I/O failure.
+- `remove(&self, torrent_id: &str) -> Result<Vec<PendingEntry>, String>` — no-op (skips disk write) if `torrent_id` is absent; otherwise persists and updates cache.
+- `update_status(&self, torrent_id: &str, rd_status: &str, progress: f64) -> Result<Vec<PendingEntry>, String>` — updates `last_rd_status`, `last_progress`, `last_checked_at`, persists and updates cache; no-op if missing.
+- `clear(&self) -> Result<(), String>` — calls `save(..., &[])` and sets cache to `Some(Vec::new())`.
+- `reload(&self) -> Result<Vec<PendingEntry>, String>` — forces a fresh `load(&data_dir)` under the lock and replaces the cached `Vec<PendingEntry>`.
+- `modify_and_save<F, T>(&self, f: F) -> Result<T, String>` *(pending.rs:330)* — atomically inspects the cached/loaded list, computes `(Option<Vec<PendingEntry>>, T)` under the `Mutex`, persists any `Some(next)` via `save(...)`, and updates the in-memory cache in the same critical section (used by `apply_legacy_import` via `import_pending_block_with_store`).
+
+**Security invariants preserved**: `MAX_PENDING_FILE_BYTES = 4 MiB` enforced by `load`, and `PendingEntry` contains no `magnet` field (`entries_have_no_magnet_field`). Legacy free functions `pending::{add, remove, update_status, clear}` remain `pub` (`#[allow(dead_code)]`) for test and `legacy_import.rs` compatibility.
 
 ---
 
@@ -1693,6 +1712,9 @@ Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and
 - `load_whitespace_only_returns_empty_and_invalid_json_errors`.
 - `remove_existing_preserves_other_entries_and_update_missing_is_noop`.
 - `save_creates_missing_dir_and_leaves_no_tmp_file`.
+- `concurrent_store_adds_and_updates_never_lose_entries` — 16 threads concurrently run `add`, `update_status`, `list`, and `remove` on a shared `PendingStore`, verifying 0 errors, exact 16 entries on disk and in cache, and zero leftover `.tmp` files.
+- `store_reload_picks_up_external_changes` — verifies `PendingStore::reload()` refreshes the cached list after an external `save()`.
+- `modify_and_save_updates_cache_and_disk_atomically` — verifies `PendingStore::modify_and_save` updates both cache and disk on `Ok(Some(...))` and leaves both untouched on `Err`.
 
 ---
 
@@ -1956,7 +1978,7 @@ Private. `child.write(...)` is the stdin sender. `pending` maps each in-flight `
 - Returns: `Ok(SidecarManager)` once both `hello` (with `{"protocol_version": 1}`) and `handshake` (`{"cookies", "rd_token", "p115_cookies", "settings", "paths"}`) returned `ok: true`.
 - Side effects:
   - Spawns a child process via `tauri-plugin-shell`, passing `paths.log_dir` as `JAVDB_LOG_DIR` in the child environment. The command is built by `sidecar_command(app, &paths)` (resolve `sidecar` + `.envs(sidecar_env(&paths))`), re-exported `#[doc(hidden)]` from lib.rs solely so the integration test `tests/sidecar_command.rs` can inspect it through tauri's MockRuntime without spawning. On MSVC, build.rs embeds the Common Controls v6 manifest into test targets only (`cargo:rustc-link-arg-tests`) so that test exe can load; see docs/platform/windows-build.md §3. The value is forwarded as-is and `app_logging` `.strip()`s it, so leading/trailing whitespace is never part of the effective log path; a missing, non-string or whitespace-only `log_dir` sets nothing, leaving the sidecar's own fallback (`%LOCALAPPDATA%\JavDBMagnet\logs` → console-only). The handshake `paths.log_dir` field alone does not reach logging: the sidecar configures logging before reading the handshake.
-  - Spawns a tokio task that lives until the child terminates: frames `CommandEvent::Stdout` chunks into lines via `next_line_bounds`, parses JSON outside the mutex, and dispatches each parsed response under `reader_inner.lock()` via `dispatch_parsed_response`. `CommandEvent::Stderr` is **silently dropped**; `CommandEvent::Terminated` exits the loop and calls `mark_dead("sidecar closed before response")` if not already dead.
+  - Spawns a tokio task that lives until the child terminates: preallocates `Vec::with_capacity(64 * 1024)` for stdout framing (avoiding frequent reallocations on large `fetch_javdb` payloads), frames `CommandEvent::Stdout` chunks into lines via `next_line_bounds`, parses JSON outside the mutex, and dispatches each parsed response under `reader_inner.lock()` via `dispatch_parsed_response`. `CommandEvent::Stderr` is **silently dropped**; `CommandEvent::Terminated` exits the loop and calls `mark_dead("sidecar closed before response")` if not already dead.
   - Writes 2 JSON lines on stdin during construction.
 - Errors:
   - `Err("sidecar resolve failed: ...")` / `Err("sidecar spawn failed: ...")` from plugin-shell.
@@ -2138,7 +2160,8 @@ Secret storage for the 115 Cloud offline download cookies (`UID`, `CID`, `SEID`,
 
 Debug-only headless HTTP-to-Tauri-IPC bridge for automated Playwright E2E tests ([lib.rs:3-4](app/src-tauri/src/lib.rs:3), [e2e_bridge.rs](app/src-tauri/src/e2e_bridge.rs), [examples/e2e_bridge.rs](app/src-tauri/examples/e2e_bridge.rs)):
 
-- **Main-thread lifecycle (`run_cli` at `e2e_bridge.rs:788`)**: supports `--cleanup-keyring` CLI flag for standalone sandbox cleanup; otherwise clears `context.config_mut().app.windows` and builds a headless `tauri::Builder::default()...build(context)` on the **main thread**, manages real `PathManager` and `SidecarManager::spawn_and_handshake`, binds `TcpListener::bind("127.0.0.1:0")`, prints `E2E_BRIDGE_READY {"port":<u16>}`, and parks the main thread on `BridgeState::wait_for_shutdown()` until `/__e2e/shutdown`.
+- **Main-thread lifecycle (`run_cli` at `e2e_bridge.rs:788`)**: supports `--cleanup-keyring` CLI flag for standalone sandbox cleanup; otherwise clears `context.config_mut().app.windows` and builds a headless `tauri::Builder::default()...build(context)` on the **main thread**, manages real `PathManager`, `PendingStore`, and `SidecarManager::spawn_and_handshake`, binds `TcpListener::bind("127.0.0.1:0")`, prints `E2E_BRIDGE_READY {"port":<u16>}`, and parks the main thread on `BridgeState::wait_for_shutdown()` until `/__e2e/shutdown`.
+- **Command dispatch**: `rd_send_magnet`, `rd_check_pending`, `pending_list`, `pending_remove`, `pending_clear`, and `apply_legacy_import` forward `app.state::<PendingStore>()` to `commands::*`.
 - **CORS & HTTP/1.1**: responds `204 No Content` to `OPTIONS` preflight and sets `Access-Control-Allow-Origin: *`, `Access-Control-Allow-Methods: GET, POST, OPTIONS`, `Access-Control-Allow-Headers: Content-Type`.
 - **IPC routing & camelCase mapping (`camel_to_snake` `:108`, `normalize_ipc_args` `:128`, `dispatch_invoke` `:212`)**: converts top-level Tauri v2 camelCase argument keys (`handleId`, `handleIds`, `wpPathId`, `batchId`, `torrentId`, `sourceDir`) to snake_case while keeping nested struct fields untouched (and giving explicit snake_case precedence). Routes all 42 production commands + `plugin:shell|open`.
 - **Host isolation**: `copy_magnet`, `copy_magnets_bulk`, `copy_rd_links_bulk` run the real sidecar / Rust helpers (`extract_resolved_magnet`, `resolved_magnets_from_response`, `prepare_rd_links_clipboard`) into an in-memory `E2EClipboard` (`GET /__e2e/clipboard`, `POST /__e2e/clipboard/clear`). `open_data_dir`, `open_logs_dir`, and `plugin:shell|open` record calls in `E2EOpenedLog` (`GET /__e2e/opened`, `POST /__e2e/opened/clear`) without spawning Explorer or a browser.

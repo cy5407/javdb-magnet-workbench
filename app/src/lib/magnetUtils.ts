@@ -51,14 +51,28 @@ export function isManualGroup(group: Pick<ScrapedGroup, "url">): boolean {
   return group.url.startsWith("manual://");
 }
 
+interface MagnetRowMetrics {
+  sizeGb: number;
+  fileCount: number;
+  searchHaystack: string;
+}
+
+const magnetRowMetricsCache = new WeakMap<MagnetRow, MagnetRowMetrics>();
+
+function getMagnetRowMetrics(row: MagnetRow): MagnetRowMetrics {
+  let cached = magnetRowMetricsCache.get(row);
+  if (cached) return cached;
+
+  const sizeGb = parseSizeGb(row.size);
+  const fileCount = parseFileCount(row.size);
+  const searchHaystack = `${row.name}\0${row.size}\0${row.date}\0${row.tags.join("\0")}`.toLowerCase();
+  cached = { sizeGb, fileCount, searchHaystack };
+  magnetRowMetricsCache.set(row, cached);
+  return cached;
+}
+
 function matchesNormalizedKeyword(row: MagnetRow, needle: string): boolean {
-  if (row.name.toLowerCase().includes(needle)) return true;
-  if (row.size.toLowerCase().includes(needle)) return true;
-  if (row.date.toLowerCase().includes(needle)) return true;
-  for (const t of row.tags) {
-    if (t.toLowerCase().includes(needle)) return true;
-  }
-  return false;
+  return getMagnetRowMetrics(row).searchHaystack.includes(needle);
 }
 
 /** Case-insensitive haystack search across name / size / tags / date. */
@@ -101,7 +115,7 @@ export function filterRows(
     if (needle && !matchesNormalizedKeyword(row, needle)) return false;
     if (filter.hd_only && !isHd(row)) return false;
     if (minGb !== null || maxGb !== null) {
-      const sizeGb = parseSizeGb(row.size);
+      const sizeGb = getMagnetRowMetrics(row).sizeGb;
       if (minGb !== null && sizeGb < minGb) return false;
       if (maxGb !== null && sizeGb > maxGb) return false;
     }
@@ -152,7 +166,10 @@ function pickByScore<S>(
  * bigger file is usually the higher-bitrate rip rather than a sample.
  */
 export function pickRdReadyRow(rows: MagnetRow[]): RdCandidate | null {
-  return pickRdCandidate(rows, (a, b) => parseSizeGb(b.size) - parseSizeGb(a.size));
+  return pickRdCandidate(
+    rows,
+    (a, b) => getMagnetRowMetrics(b).sizeGb - getMagnetRowMetrics(a).sizeGb,
+  );
 }
 
 export function applyGroupPick(
@@ -163,16 +180,16 @@ export function applyGroupPick(
   if (pick === "all") return rows.slice();
 
   if (pick === "largest") {
-    return pickByScore(rows, (r) => parseSizeGb(r.size), (a, b) => a > b);
+    return pickByScore(rows, (r) => getMagnetRowMetrics(r).sizeGb, (a, b) => a > b);
   }
   if (pick === "smallest") {
-    return pickByScore(rows, (r) => parseSizeGb(r.size), (a, b) => a < b);
+    return pickByScore(rows, (r) => getMagnetRowMetrics(r).sizeGb, (a, b) => a < b);
   }
   if (pick === "fewest_files") {
     return pickByScore(
       rows,
-      (r) => ({ files: parseFileCount(r.size), sizeGb: parseSizeGb(r.size) }),
-      (a, b) => (a.files !== b.files ? a.files < b.files : a.sizeGb > b.sizeGb),
+      (r) => getMagnetRowMetrics(r),
+      (a, b) => (a.fileCount !== b.fileCount ? a.fileCount < b.fileCount : a.sizeGb > b.sizeGb),
     );
   }
   if (pick === "rd_ready") {
@@ -200,7 +217,7 @@ export function sortRows(
   const dir = direction === "asc" ? 1 : -1;
   if (column === "size") {
     return rows
-      .map((row) => ({ row, key: parseSizeGb(row.size) }))
+      .map((row) => ({ row, key: getMagnetRowMetrics(row).sizeGb }))
       .sort((a, b) => (a.key - b.key) * dir)
       .map((entry) => entry.row);
   }

@@ -642,9 +642,9 @@ class ProcessMagnet(unittest.TestCase):
         self.assertIn("沒有可選的檔案", str(cm.exception))
         dele.assert_called_once_with("T-5")
 
-    def test_poll_backoff_schedule_is_0_8_then_1_5_then_3_0(self):
-        # Four non-terminal polls then downloaded: the waits between polls must
-        # follow the 0.8 / 1.5 / 3.0 schedule and stay at 3.0 afterwards.
+    def test_poll_backoff_schedule_is_0_4_then_0_8_then_1_5_then_2_5(self):
+        # Five non-terminal polls then downloaded: the waits between polls must
+        # follow the 0.4 / 0.8 / 1.5 / 2.5 schedule and stay at 2.5 afterwards.
         info_dl = {"status": "downloading", "filename": "p", "progress": 10}
         info_done = {"status": "downloaded", "filename": "p",
                      "links": [], "progress": 100}
@@ -656,10 +656,10 @@ class ProcessMagnet(unittest.TestCase):
             clk.sleep(secs)
 
         with mock.patch("realdebrid.time.time", new=clk.time),              mock.patch("realdebrid.time.sleep", new=_sleep),              mock.patch.object(self.rd, "add_magnet", return_value="T-8"),              mock.patch.object(self.rd, "torrent_info",
-                               side_effect=[info_dl] * 4 + [info_done]):
+                               side_effect=[info_dl] * 5 + [info_done]):
             out = self.rd.process_magnet(self.SAMPLE_MAGNET, cache_wait=100)
         self.assertEqual(out["status"], "completed")
-        self.assertEqual(waits, [0.8, 1.5, 3.0, 3.0])
+        self.assertEqual(waits, [0.4, 0.8, 1.5, 2.5, 2.5])
 
     def test_timeout_returns_pending(self):
         # Loop enters once (status=downloading), sleeps once → clock jumps
@@ -776,6 +776,80 @@ class DeadlineAndRetryAfterBounds(unittest.TestCase):
         with mock.patch.object(self.rd.session, "close") as mock_close:
             self.rd.close()
             mock_close.assert_called_once()
+
+
+class RealDebridPoolAndRateLimiterTests(unittest.TestCase):
+    def test_rd_session_pool_generation_evicts_stale_sessions_on_token_change(self):
+        from realdebrid import RealDebridSessionPool
+
+        created = []
+
+        def factory():
+            s = mock.MagicMock()
+            s.headers = {"Authorization": "Bearer old"}
+            created.append(s)
+            return s
+
+        pool = RealDebridSessionPool(max_size=4, factory=factory)
+        s1, g1 = pool.acquire()
+        pool.release(s1, g1)
+
+        s2, g2 = pool.acquire()
+        self.assertIs(s2, s1)
+        self.assertEqual(len(created), 1)
+
+        # Token change closes all queued sessions and bumps generation
+        pool.close_all()
+        s2.close.assert_not_called()  # still in flight
+        pool.release(s2, g2)  # stale generation -> closed & Authorization cleared
+        s2.close.assert_called_once()
+        self.assertNotIn("Authorization", s2.headers)
+
+        s3, g3 = pool.acquire()
+        self.assertIsNot(s3, s2)
+        pool.release(s3, g3)
+        pool.close_all()
+        s3.close.assert_called_once()
+        self.assertNotIn("Authorization", s3.headers)
+
+    def test_rd_rate_limiter_429_propagates_global_cooldown(self):
+        import threading
+        from realdebrid import _RdRateLimiter
+
+        limiter = _RdRateLimiter(rate_per_sec=100.0, burst=10)
+        limiter.notify_rate_limited(0.25)
+
+        t0 = time.monotonic()
+        errors = []
+
+        def worker():
+            try:
+                limiter.acquire()
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        elapsed = time.monotonic() - t0
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(elapsed, 0.18)
+
+    def test_rd_rate_limiter_does_not_burst_after_cooldown(self):
+        from realdebrid import _RdRateLimiter
+
+        limiter = _RdRateLimiter(rate_per_sec=10.0, burst=8)
+        limiter.notify_rate_limited(0.15)
+        time.sleep(0.16)
+
+        t0 = time.monotonic()
+        for _ in range(3):
+            limiter.acquire()
+        elapsed = time.monotonic() - t0
+        # At 10 req/s with 0 tokens after cooldown, 3 acquires need ~0.3s (must not burst all 3 at 0ms).
+        self.assertGreaterEqual(elapsed, 0.18)
 
 
 if __name__ == "__main__":

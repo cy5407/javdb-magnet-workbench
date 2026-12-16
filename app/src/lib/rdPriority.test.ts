@@ -336,3 +336,44 @@ describe("summarizeRdLikelihood", () => {
     });
   });
 });
+
+describe("WeakMap cache consistency", () => {
+  it("returns identical results across repeated calls on the same row and isolates distinct row objects", () => {
+    const r1 = row({
+      handle_id: "h-cache-1",
+      name: "hhd800.com@ABC-123 1080p",
+      tags: ["高清"],
+      date: "2024-01-02",
+    });
+    const r2 = row({
+      handle_id: "h-cache-1",
+      name: "PLAIN-456",
+      tags: ["無碼"],
+      date: "2026-06-01",
+    });
+
+    expect(hasCachePrefix(r1)).toBe(true);
+    expect(isHdRow(r1)).toBe(true);
+    expect(rdDateKey(r1)).toBe("2024-01-02");
+    expect(classifyRow(r1)).toBe("prefix_hd");
+
+    // Repeated calls on r1 stay consistent
+    expect(hasCachePrefix(r1)).toBe(true);
+    expect(isHdRow(r1)).toBe(true);
+    expect(rdDateKey(r1)).toBe("2024-01-02");
+    expect(classifyRow(r1)).toBe("prefix_hd");
+
+    // Distinct object r2 (even with same handle_id) is never polluted by r1
+    expect(hasCachePrefix(r2)).toBe(false);
+    expect(isHdRow(r2)).toBe(false);
+    expect(rdDateKey(r2)).toBe("2026-06-01");
+    expect(classifyRow(r2)).toBe("plain");
+
+    // pickRdCandidate works consistently across repeated calls
+    const firstPick = pickRdCandidate([r2, r1], preferBigger);
+    const secondPick = pickRdCandidate([r2, r1], preferBigger);
+    expect(firstPick?.row).toBe(r1);
+    expect(firstPick?.tier).toBe("prefix_hd");
+    expect(secondPick).toEqual(firstPick);
+  });
+});

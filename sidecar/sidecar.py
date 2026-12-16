@@ -28,6 +28,7 @@ import concurrent.futures
 import errno
 import json
 import math
+import os
 import re
 import sys
 import threading
@@ -54,8 +55,10 @@ import rd_outcome_log  # noqa: E402
 
 PROTOCOL_VERSION = 1
 SIDECAR_VERSION = "0.1.0"
-_MAX_SIDECAR_WORKERS = 12
-_CONCURRENT_COMMANDS = frozenset({"fetch_javdb"})
+_MAX_SIDECAR_WORKERS = 24
+_MAX_JAVDB_WORKERS = 24
+_MAX_RD_WORKERS = 12
+_CONCURRENT_COMMANDS = frozenset({"fetch_javdb", "rd_send_magnet", "rd_check_pending"})
 MAX_FETCH_RETRY_AFTER_SECONDS = 60.0
 
 # Per-call input limits to prevent attacker-controlled HTML / IPC payloads
@@ -236,10 +239,12 @@ class DaemonState:
         self.fetch_seq = 0
         self.start_time = time.time()
         self.rd_session = None
+        self.rd_pool = None
         self.javdb_pool: Optional[JavDBSessionPool] = None
         # 115 cloud offline state (strictly isolated from RD/magnets)
         self.p115_cookies: dict[str, str] = {}
         self.p115_session = None
+        self.p115_sign_cache: dict[str, Any] = {}
         self.ed2k_links: dict[str, str] = {}
         self.ed2k_to_handle: dict[str, str] = {}
         self.lock = threading.RLock()
@@ -992,9 +997,30 @@ def _normalize_runtime_settings(settings) -> dict:
     return normalized
 
 
+_RD_RATE_LIMITER = None
+_RD_LIMITER_LOCK = threading.Lock()
+
+
+def _get_rd_rate_limiter():
+    """Return process-wide RD rate limiter, or None when using loopback test override."""
+    if os.environ.get("JAVDB_TEST_RD_API_BASE", "").strip():
+        return None
+    global _RD_RATE_LIMITER
+    if _RD_RATE_LIMITER is None:
+        with _RD_LIMITER_LOCK:
+            if _RD_RATE_LIMITER is None:
+                try:
+                    from realdebrid import _RdRateLimiter
+                    _RD_RATE_LIMITER = _RdRateLimiter()
+                except ImportError:
+                    return None
+    return _RD_RATE_LIMITER
+
+
 def _rd_client(state: DaemonState, token_override: str | None = None,
-               min_size_mb: int | None = None, deadline: float | None = None):
-    """Build a fresh RealDebrid client. Cheap (just a requests.Session).
+               min_size_mb: int | None = None, deadline: float | None = None,
+               session=None):
+    """Build a RealDebrid client reusing a pooled or shared session.
 
     `token_override` lets `rd_user` validate a candidate token without
     mutating state.rd_token until the user confirms.
@@ -1012,21 +1038,30 @@ def _rd_client(state: DaemonState, token_override: str | None = None,
         if min_size_mb is None:
             min_size_mb = 500
 
-    session = None
-    if token_override is None and state.rd_token:
+    if session is None and token_override is None and state.rd_token:
         if getattr(state, "rd_session", None) is None:
             import requests
             state.rd_session = requests.Session()
         session = state.rd_session
 
+    rate_limiter = _get_rd_rate_limiter()
+    kwargs: dict[str, Any] = {"min_size_mb": min_size_mb}
     if deadline is not None:
-        client = RealDebrid(token, min_size_mb=min_size_mb, deadline=deadline)
-    else:
-        client = RealDebrid(token, min_size_mb=min_size_mb)
-    if session is not None and hasattr(client, "session"):
-        client.session = session
-        client.session.headers["Authorization"] = f"Bearer {token}"
-        client._shared_session = True
+        kwargs["deadline"] = deadline
+    if rate_limiter is not None:
+        kwargs["rate_limiter"] = rate_limiter
+    if session is not None:
+        kwargs["session"] = session
+    try:
+        client = RealDebrid(token, **kwargs)
+    except TypeError:
+        kwargs.pop("rate_limiter", None)
+        kwargs.pop("session", None)
+        client = RealDebrid(token, **kwargs)
+        if session is not None and hasattr(client, "session"):
+            client.session = session
+            client.session.headers["Authorization"] = f"Bearer {token}"
+            client._shared_session = True
     return client
 
 
@@ -1068,27 +1103,69 @@ def cmd_rd_user(state: DaemonState, req: dict) -> dict:
     A malformed override is rejected with `rd_token_format_invalid` before
     any HTTP call: an invalid header value would otherwise surface as an
     opaque internal error instead of a format message."""
-    from realdebrid import RealDebridError
-    if not state.handshake_done:
-        return _err(req, "bad_request", "handshake required before rd_user")
+    from realdebrid import RealDebridError, RealDebridSessionPool
+
     token_override = req.get("token")
     if token_override is not None and not isinstance(token_override, str):
+        if not state.handshake_done:
+            return _err(req, "bad_request", "handshake required before rd_user")
         return _err(req, "bad_request", "token must be a string when provided")
     if token_override and not _is_valid_rd_token(token_override):
+        if not state.handshake_done:
+            return _err(req, "bad_request", "handshake required before rd_user")
         return _err(req, "rd_token_format_invalid", "rd_token_format_invalid")
-    if not token_override and not state.rd_token:
-        return _err(req, _RD_ERR_NO_TOKEN, _RD_NO_TOKEN_MSG)
+
+    with state.lock:
+        if not state.handshake_done:
+            return _err(req, "bad_request", "handshake required before rd_user")
+        if not token_override and not state.rd_token:
+            return _err(req, _RD_ERR_NO_TOKEN, _RD_NO_TOKEN_MSG)
+        effective_token = token_override if token_override else state.rd_token
+        rd_settings = _rd_settings(state)
+        min_size_mb = _coerce_int_setting(rd_settings.get("min_size_mb"), min_value=0)
+        if min_size_mb is None:
+            min_size_mb = 500
+        if not token_override and getattr(state, "rd_session", None) is None:
+            if getattr(state, "rd_pool", None) is None:
+                state.rd_pool = RealDebridSessionPool(max_size=16)
+            pool = state.rd_pool
+        else:
+            pool = None
+
+    pooled_session = None
+    pooled_gen = 0
+    broken = False
     try:
         deadline = time.monotonic() + 50.0
-        client = _rd_client(state, token_override=token_override or None, deadline=deadline)
+        if pool is not None:
+            pooled_session, pooled_gen = pool.acquire()
+        try:
+            client = _rd_client(
+                state,
+                token_override=effective_token,
+                min_size_mb=min_size_mb,
+                deadline=deadline,
+                session=pooled_session,
+            )
+        except TypeError:
+            client = _rd_client(
+                state,
+                token_override=token_override or None,
+                deadline=deadline,
+            )
         try:
             info = client.user()
         finally:
             client.close()
     except RealDebridError as e:
+        broken = True
         return _err(req, _classify_rd_error(str(e)), str(e))
     except Exception as e:
+        broken = True
         return _err(req, _RD_ERR_INTERNAL, f"{type(e).__name__}: <redacted>")
+    finally:
+        if pool is not None and pooled_session is not None:
+            pool.release(pooled_session, pooled_gen, broken=broken)
     return _ok(req, {
         "user": {
             "username": info.get("username", ""),
@@ -1165,42 +1242,46 @@ def cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict:
                          (caller persists torrent_id on its side)
       ok=false           on non-recoverable error (token, bad magnet, etc.)
     """
-    from realdebrid import RealDebridError
-    if not state.handshake_done:
-        return _err(req, "bad_request", "handshake required before rd_send_magnet")
-    if not state.rd_token:
-        return _err(req, _RD_ERR_NO_TOKEN, _RD_NO_TOKEN_MSG)
+    from realdebrid import RealDebridError, RealDebridSessionPool
 
     handle_id = req.get("handle_id")
     if not isinstance(handle_id, str):
+        if not state.handshake_done:
+            return _err(req, "bad_request", "handshake required before rd_send_magnet")
+        if not state.rd_token:
+            return _err(req, _RD_ERR_NO_TOKEN, _RD_NO_TOKEN_MSG)
         return _err(req, "bad_request", "handle_id must be a string")
-    magnet = state.magnets.get(handle_id)
-    if magnet is None:
-        return _err(req, "unknown_handle", "magnet handle not in current session")
 
-    strategy = _resolve_strategy(state, req.get("strategy"))
-    req_cw_raw = req.get("cache_wait")
-    # `type(...) is int` (not isinstance) so bools don't slip through, matching
-    # _coerce_int_setting.
-    req_has_cw = type(req_cw_raw) is int and req_cw_raw >= 1
-    resolved_cw = _resolve_int_setting(
-        state, "cache_wait_seconds", req.get("cache_wait"), 15, min_value=1,
-    )
-    # The Rust caller computes its timeout budget from the request payload:
-    # `cache_wait + 90` when present, `15 + 90` when omitted (sidecar_manager.rs
-    # timeout_for). Our deadline must stay inside whichever budget Rust used, so
-    # only clamp to 15 when the request actually omitted the field.
-    cache_wait = resolved_cw if req_has_cw else min(resolved_cw, 15)
-    min_size_mb = _resolve_int_setting(
-        state, "min_size_mb", req.get("min_size_mb"), 500, min_value=0,
-    )
+    with state.lock:
+        if not state.handshake_done:
+            return _err(req, "bad_request", "handshake required before rd_send_magnet")
+        if not state.rd_token:
+            return _err(req, _RD_ERR_NO_TOKEN, _RD_NO_TOKEN_MSG)
+        rd_token = state.rd_token
+        magnet = state.magnets.get(handle_id)
+        if magnet is None:
+            return _err(req, "unknown_handle", "magnet handle not in current session")
 
-    # Outcome-log bookkeeping. monotonic (not time.time) because elapsed is the
-    # field that separates "RD already had it" from "RD downloaded it while we
-    # waited" — a wall-clock jump would silently corrupt exactly that.
+        strategy = _resolve_strategy(state, req.get("strategy"))
+        req_cw_raw = req.get("cache_wait")
+        req_has_cw = type(req_cw_raw) is int and req_cw_raw >= 1
+        resolved_cw = _resolve_int_setting(
+            state, "cache_wait_seconds", req.get("cache_wait"), 15, min_value=1,
+        )
+        cache_wait = resolved_cw if req_has_cw else min(resolved_cw, 15)
+        min_size_mb = _resolve_int_setting(
+            state, "min_size_mb", req.get("min_size_mb"), 500, min_value=0,
+        )
+        meta = state.magnet_meta.get(handle_id)
+        if getattr(state, "rd_session", None) is None:
+            if getattr(state, "rd_pool", None) is None:
+                state.rd_pool = RealDebridSessionPool(max_size=16)
+            pool = state.rd_pool
+        else:
+            pool = None
+
     started = time.monotonic()
     trail: list[str] = []
-    meta = state.magnet_meta.get(handle_id)
     log_ctx = {
         "btih8": _btih8(magnet),
         "meta": meta,
@@ -1209,9 +1290,23 @@ def cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict:
         "min_size_mb": min_size_mb,
     }
 
+    pooled_session = None
+    pooled_gen = 0
+    broken = False
     try:
         deadline = time.monotonic() + cache_wait + 75.0
-        client = _rd_client(state, min_size_mb=min_size_mb, deadline=deadline)
+        if pool is not None:
+            pooled_session, pooled_gen = pool.acquire()
+        try:
+            client = _rd_client(
+                state,
+                token_override=rd_token,
+                min_size_mb=min_size_mb,
+                deadline=deadline,
+                session=pooled_session,
+            )
+        except TypeError:
+            client = _rd_client(state, min_size_mb=min_size_mb, deadline=deadline)
         try:
             result = client.process_magnet(
                 magnet, strategy=strategy, cache_wait=cache_wait,
@@ -1220,6 +1315,7 @@ def cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict:
         finally:
             client.close()
     except RealDebridError as e:
+        broken = True
         code = _classify_rd_error(str(e))
         # Failures are observations too: a magnet that RD refuses outright is a
         # different phenomenon from one that merely queues, and dropping the
@@ -1230,11 +1326,15 @@ def cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict:
         )
         return _err(req, code, str(e))
     except Exception as e:
+        broken = True
         rd_outcome_log.log_send(
             outcome="error", elapsed_ms=_elapsed_ms(started), status_trail=trail,
             rd_status=trail[-1] if trail else "", error_code=_RD_ERR_INTERNAL, **log_ctx,
         )
         return _err(req, _RD_ERR_INTERNAL, f"{type(e).__name__}: <redacted>")
+    finally:
+        if pool is not None and pooled_session is not None:
+            pool.release(pooled_session, pooled_gen, broken=broken)
 
     status = result.get("status")
     if status == "completed":
@@ -1277,25 +1377,53 @@ def cmd_rd_check_pending(state: DaemonState, req: dict) -> dict:
     """Re-check a previously-pending torrent_id. No magnet is required:
     caller-side pending records DO NOT store the magnet (per security model).
     """
-    from realdebrid import RealDebridError
-    if not state.handshake_done:
-        return _err(req, "bad_request", "handshake required before rd_check_pending")
-    if not state.rd_token:
-        return _err(req, _RD_ERR_NO_TOKEN, _RD_NO_TOKEN_MSG)
+    from realdebrid import RealDebridError, RealDebridSessionPool
+
     torrent_id = req.get("torrent_id")
-    if not isinstance(torrent_id, str) or not torrent_id:
-        return _err(req, "bad_request", "torrent_id must be a non-empty string")
-    strategy = _resolve_strategy(state, req.get("strategy"))
+    with state.lock:
+        if not state.handshake_done:
+            return _err(req, "bad_request", "handshake required before rd_check_pending")
+        if not state.rd_token:
+            return _err(req, _RD_ERR_NO_TOKEN, _RD_NO_TOKEN_MSG)
+        rd_token = state.rd_token
+        if not isinstance(torrent_id, str) or not torrent_id:
+            return _err(req, "bad_request", "torrent_id must be a non-empty string")
+        strategy = _resolve_strategy(state, req.get("strategy"))
+        rd_settings = _rd_settings(state)
+        min_size_mb = _coerce_int_setting(rd_settings.get("min_size_mb"), min_value=0)
+        if min_size_mb is None:
+            min_size_mb = 500
+        if getattr(state, "rd_session", None) is None:
+            if getattr(state, "rd_pool", None) is None:
+                state.rd_pool = RealDebridSessionPool(max_size=16)
+            pool = state.rd_pool
+        else:
+            pool = None
 
     started = time.monotonic()
+    pooled_session = None
+    pooled_gen = 0
+    broken = False
     try:
         deadline = time.monotonic() + 50.0
-        client = _rd_client(state, deadline=deadline)
+        if pool is not None:
+            pooled_session, pooled_gen = pool.acquire()
+        try:
+            client = _rd_client(
+                state,
+                token_override=rd_token,
+                min_size_mb=min_size_mb,
+                deadline=deadline,
+                session=pooled_session,
+            )
+        except TypeError:
+            client = _rd_client(state, deadline=deadline)
         try:
             result = client.check_torrent(torrent_id, strategy=strategy, magnet="")
         finally:
             client.close()
     except RealDebridError as e:
+        broken = True
         code = _classify_rd_error(str(e))
         rd_outcome_log.log_check(
             outcome="error", elapsed_ms=_elapsed_ms(started),
@@ -1303,11 +1431,15 @@ def cmd_rd_check_pending(state: DaemonState, req: dict) -> dict:
         )
         return _err(req, code, str(e))
     except Exception as e:
+        broken = True
         rd_outcome_log.log_check(
             outcome="error", elapsed_ms=_elapsed_ms(started),
             torrent_id=torrent_id, error_code=_RD_ERR_INTERNAL,
         )
         return _err(req, _RD_ERR_INTERNAL, f"{type(e).__name__}: <redacted>")
+    finally:
+        if pool is not None and pooled_session is not None:
+            pool.release(pooled_session, pooled_gen, broken=broken)
 
     status = result.get("status")
     if status == "completed":
@@ -1365,6 +1497,12 @@ def _close_rd_session(state: DaemonState) -> None:
         except Exception:
             pass
         state.rd_session = None
+    pool = getattr(state, "rd_pool", None)
+    if pool is not None:
+        try:
+            pool.close_all()
+        except Exception:
+            pass
 
 
 # ---------------------------------------------------------------------------
@@ -1394,6 +1532,9 @@ def _close_p115_session(state: DaemonState) -> None:
         except Exception:
             pass
         state.p115_session = None
+    sign_cache = getattr(state, "p115_sign_cache", None)
+    if isinstance(sign_cache, dict):
+        sign_cache.clear()
 
 
 def _p115_client(state: DaemonState, deadline: float | None = None) -> p115.P115Client:
@@ -1404,7 +1545,13 @@ def _p115_client(state: DaemonState, deadline: float | None = None) -> p115.P115
         import requests
         state.p115_session = requests.Session()
     session = state.p115_session
-    client = p115.P115Client(cookies=state.p115_cookies, deadline=deadline, session=session)
+    sign_cache = getattr(state, "p115_sign_cache", None)
+    client = p115.P115Client(
+        cookies=state.p115_cookies,
+        deadline=deadline,
+        session=session,
+        sign_cache=sign_cache,
+    )
     if hasattr(client, "session") and client.session is not None:
         client.session.headers["Cookie"] = p115.format_p115_cookie_header(state.p115_cookies)
         client._shared_session = True
@@ -1783,7 +1930,8 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
         concurrent.futures.wait(in_flight)
         in_flight.clear()
 
-    executor = concurrent.futures.ThreadPoolExecutor(max_workers=_MAX_SIDECAR_WORKERS)
+    javdb_executor = concurrent.futures.ThreadPoolExecutor(max_workers=_MAX_JAVDB_WORKERS)
+    rd_executor = concurrent.futures.ThreadPoolExecutor(max_workers=_MAX_RD_WORKERS)
     try:
         while not pipe_broken.is_set():
             line = stdin.readline()
@@ -1822,7 +1970,8 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
                 done = {f for f in in_flight if f.done()}
                 if done:
                     in_flight.difference_update(done)
-                in_flight.add(executor.submit(_run_worker, req))
+                target_exec = javdb_executor if cmd == "fetch_javdb" else rd_executor
+                in_flight.add(target_exec.submit(_run_worker, req))
                 continue
 
             _drain_in_flight()
@@ -1833,7 +1982,8 @@ def run_daemon(stdin: IO[str], stdout: IO[str],
                 return
     finally:
         _drain_in_flight()
-        executor.shutdown(wait=True)
+        javdb_executor.shutdown(wait=True)
+        rd_executor.shutdown(wait=True)
         _close_rd_session(state)
         _close_p115_session(state)
         _close_javdb_pool(state)

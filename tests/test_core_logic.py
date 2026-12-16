@@ -21,7 +21,12 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from javdb_scraper import parse_size_gb, parse_file_count  # noqa: E402
+from javdb_scraper import (  # noqa: E402
+    _JavDBHTMLParser,
+    parse_file_count,
+    parse_javdb_html,
+    parse_size_gb,
+)
 from realdebrid import RealDebrid  # noqa: E402
 
 
@@ -332,6 +337,150 @@ class TestCiDependencySync(unittest.TestCase):
         missing = [f"{name}:{n}: {line}" for name, n, line in installs
                    if "--only-binary :all:" not in line]
         self.assertEqual(missing, [])
+
+
+def _full_scan_reference(html_text: str) -> tuple[str, str, list[dict]]:
+    """Reference single-pass full-HTML parse without section-jumping."""
+    from javdb_scraper import _ParseDone
+
+    parser = _JavDBHTMLParser()
+    try:
+        parser.feed(html_text)
+        parser.close()
+        parser.finish()
+    except _ParseDone:
+        pass
+    title = parser.title if parser.title is not None else "未知"
+    code = parser.code or ""
+    return title, code, parser.magnets
+
+
+class ParseJavDBHtmlParityTests(unittest.TestCase):
+    def test_parse_javdb_html_skips_middle_noise_matches_full_parser(self):
+        noise = (
+            '<div class="tile-images">'
+            + "".join(f'<a href="/img/{i}"><img src="/t/{i}.jpg" alt="{"N" * 160}"></a>' for i in range(500))
+            + "</div>"
+            + '<!-- fake <div id="magnets-content"><div class="item"></div></div> -->'
+            + '<script>var s = "<div id=\\"magnets-content\\"></div>";</script>'
+            + "<style>#magnets-content { color: red; }</style>"
+        )
+        self.assertGreater(len(noise), 100_000)
+        html = (
+            "<html><body>"
+            '<h2 class="title is-4"><strong class="current-title">SNOS-192 &amp; Title</strong></h2>'
+            '<div class="panel-block"><span class="value"><a href="/v/x">SNOS-192</a></span></div>'
+            + noise
+            + '<div id="magnets-content">'
+            '<div class="item"><div class="magnet-name">'
+            '<a href="magnet:?xt=urn:btih:1111&dn=SNOS-192">'
+            '<span class="name">SNOS-192-4K</span>'
+            '<span class="meta">8.5GB, 2個文件</span>'
+            '<span class="tag">高清</span><span class="tag">字幕</span>'
+            "</a></div>"
+            '<div class="date"><span class="time">2026-05-09</span></div></div>'
+            "</div>"
+            '<div class="movie-list"><div class="item"><a href="/v/rec">REC</a></div></div>'
+            "</body></html>"
+        )
+        self.assertEqual(parse_javdb_html(html), _full_scan_reference(html))
+
+    def test_parse_javdb_html_malformed_and_truncated_parity(self):
+        cases = [
+            # Truncated mid-tag inside second magnet item
+            (
+                '<html><body><h2 class="title"><strong class="current-title">ABC-123 &lt;Test&gt;</strong></h2>'
+                '<div class="panel-block"><span class="value"><a href="/v/1">ABC-123</a></span></div>'
+                '<div id="magnets-content">'
+                '<div class="item"><div class="magnet-name"><a href="magnet:?xt=urn:btih:AAAA">'
+                '<span class="name">ABC-123-FHD</span><span class="meta">4.2GB, 1個文件</span>'
+                "</a></div></div>"
+                '<div class="item"><div class="magnet-name"><a href="magnet:?xt=urn:btih:BBBB">'
+                '<span class="name">TRUNCATED'
+            ),
+            # Unclosed tags + HTML entities
+            (
+                '<h2 class="title"><strong class="current-title">&#x4E2D;&#x6587; &amp; Title'
+                '</h2><div class="panel-block"><span class="value"><a href="/v/2">XYZ-999</a></div>'
+                '<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:CCCC"><span class="name">XYZ-999</span>'
+            ),
+            # Missing code (fallback to full parser)
+            (
+                '<h2 class="title"><strong class="current-title">NO-CODE</strong></h2>'
+                '<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:DDDD"><span class="name">D</span></a></div></div></div>'
+            ),
+            # #magnets-content appears before header (fallback to full parser)
+            (
+                '<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:EEEE"><span class="name">E</span></a></div></div></div>'
+                '<h2 class="title"><strong class="current-title">LATE-TITLE</strong></h2>'
+                '<div class="panel-block"><span class="value"><a href="/v/3">LATE-001</a></span></div>'
+            ),
+            # Mixed-case <Script> and <Style> with fake magnets-content
+            (
+                '<html><body><h2 class="title"><strong class="current-title">CASE-1</strong></h2>'
+                '<div class="panel-block"><span class="value"><a href="/v/1">CASE-001</a></span></div>'
+                '<Script>var x = \'<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:FAKE"><span class="name">FAKE</span></a></div></div></div>\';</Script>'
+                '<Style>/* <div id="magnets-content"></div> */</Style>'
+                '<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:REAL"><span class="name">REAL</span></a></div></div></div>'
+                '</body></html>'
+            ),
+            # Single-quoted class attributes inside magnet item
+            (
+                '<html><body><h2 class="title"><strong class="current-title">SQ-1</strong></h2>'
+                '<div class="panel-block"><span class="value"><a href="/v/1">SQ-001</a></span></div>'
+                '<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                "<a href='magnet:?xt=urn:btih:SQ11'>"
+                "<span class='name'>SQ-Name</span><span class='meta'>2GB, 1個文件</span>"
+                "<span class='tag'>高清</span></a></div>"
+                "<div class='date'><span class='time'>2026-05-09</span></div></div></div></body></html>"
+            ),
+            # Nested subtags inside .name and .tag
+            (
+                '<html><body><h2 class="title"><strong class="current-title">SUB-1</strong></h2>'
+                '<div class="panel-block"><span class="value"><a href="/v/1">SUB-001</a></span></div>'
+                '<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:SUB1">'
+                '<span class="name is-bold"><b>BoldTitle</b></span>'
+                '<span class="meta">3GB, 1個文件</span>'
+                '<span class="tag"><b>高清</b></span></a></div>'
+                '<div class="date"><span class="time">2026-05-09</span></div></div></div></body></html>'
+            ),
+            # Extra wrapper <div class="list-wrap"> inside #magnets-content
+            (
+                '<html><body><h2 class="title"><strong class="current-title">WRAP-1</strong></h2>'
+                '<div class="panel-block"><span class="value"><a href="/v/1">WRAP-001</a></span></div>'
+                '<div id="magnets-content"><div class="list-wrap"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:WRAP1"><span class="name">WRAP</span></a></div></div></div></div>'
+                '</body></html>'
+            ),
+            # Uppercase class="TAG" must not be treated as lowercase "tag"
+            (
+                '<html><body><h2 class="title"><strong class="current-title">UP-1</strong></h2>'
+                '<div class="panel-block"><span class="value"><a href="/v/1">UP-001</a></span></div>'
+                '<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:UP1"><span class="name">UP</span>'
+                '<span class="meta">1GB, 1個文件</span>'
+                '<span class="TAG">UPPER</span><span class="tag">高清</span></a></div>'
+                '<div class="date"><span class="time">2026-05-09</span></div></div></div></body></html>'
+            ),
+            # Preceding <a href="#magnets-content"> anchor before actual #magnets-content
+            (
+                '<html><body><h2 class="title"><strong class="current-title">ANC-1</strong></h2>'
+                '<div class="panel-block"><span class="value"><a href="/v/1">ANC-001</a></span></div>'
+                '<a href="#magnets-content">Jump</a>'
+                '<div id="magnets-content"><div class="item"><div class="magnet-name">'
+                '<a href="magnet:?xt=urn:btih:ANC1"><span class="name">ANC</span></a></div></div></div>'
+                '</body></html>'
+            ),
+        ]
+        for idx, html in enumerate(cases):
+            with self.subTest(case=idx):
+                self.assertEqual(parse_javdb_html(html), _full_scan_reference(html))
 
 
 if __name__ == "__main__":

@@ -28,14 +28,14 @@ Surface at a glance: `activeNav: NavId` (`"workspace" | "p115" | "rd" | "setting
 
 **Svelte / Tauri APIs**
 
-- `onDestroy`, `onMount` from `svelte` ([App.svelte:2](../../../app/src/App.svelte#L2))
+- `onDestroy`, `onMount`, `tick` from `svelte` ([App.svelte:2](../../../app/src/App.svelte#L2))
 - `invoke` from `@tauri-apps/api/core` ([App.svelte:3](../../../app/src/App.svelte#L3))
 - Note: `@tauri-apps/plugin-shell` `open` moved into `SettingsView.svelte` (for the external RD API token link).
 
 **Lib modules**
 
 - `./lib/flashAction` — `createFlashController` ([App.svelte:4](../../../app/src/App.svelte#L4))
-- `./lib/scraper` — `applyScrapeProgressForRun`, `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `parseUrlBatch`, `scrapeBatch`, type `ScrapeProgressEvent` ([App.svelte:5–13](../../../app/src/App.svelte#L5))
+- `./lib/scraper` — `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `parseUrlBatch`, `scrapeBatch`, type `ScrapeProgressEvent` ([App.svelte:5–12](../../../app/src/App.svelte#L5))
 - `./lib/errText` — `errText` ([App.svelte:14](../../../app/src/App.svelte#L14))
 - `./lib/magnetUtils` — `dedupeByHandleId`, `isManualGroup`, `pickRdReadyRow`, `processGroupRows` ([App.svelte:15–20](../../../app/src/App.svelte#L15))
 - `./lib/rdPriority` — `classifyRow`, `summarizeRdLikelihood`, types `RdCandidate`, `RdPickTier`, `RdRowClass` ([App.svelte:21–27](../../../app/src/App.svelte#L21))
@@ -43,7 +43,7 @@ Surface at a glance: `activeNav: NavId` (`"workspace" | "p115" | "rd" | "setting
 - `./lib/ed2k` — `parseMixedLinks` ([App.svelte:33](../../../app/src/App.svelte#L33))
 - `./lib/qrSvg` — `encodeQrSvgData`, type `QrSvgData` ([App.svelte:34](../../../app/src/App.svelte#L34))
 - `./lib/p115Sender` — `MAX_P115_FRONTEND_BATCH`, `p115ErrorMessage`, `sendP115OfflineBatch`, type `P115BatchProgressEvent` ([App.svelte:35–40](../../../app/src/App.svelte#L35))
-- `./lib/rdSender` — `applyRetryEventToProgressRows`, `buildRdDisplayRows`, `collectDownloadLinksFromRow`, `rdErrorMessage`, `retryPending`, `sendBatch`, `sortCompletedRowsByCompletionTime`, types `RdRetryEvent`, `RdSendBatchEvent`, `RdSendItem` ([App.svelte:41–52](../../../app/src/App.svelte#L41))
+- `./lib/rdSender` — `applyRetryEventToProgressRows`, `buildRdDisplayRows`, `collectDownloadLinksFromRow`, `DEFAULT_RD_RETRY_CONCURRENCY`, `DEFAULT_RD_SEND_CONCURRENCY`, `rdErrorMessage`, `retryPending`, `sendBatch`, `sortCompletedRowsByCompletionTime`, types `RdRetryEvent`, `RdSendBatchEvent`, `RdSendItem` ([App.svelte:41–54](../../../app/src/App.svelte#L41))
 
 **Types (from `./lib/types`)** ([App.svelte:53–84](../../../app/src/App.svelte#L53))
 
@@ -113,7 +113,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 | `settingsValid` | `settingsErrors` | [256](../../../app/src/App.svelte#L256) |
 | `p115WpPathIdError` | `p115WpPathIdInput` | [257](../../../app/src/App.svelte#L257) |
 | `ed2kSelectedCount` (`$derived.by`) | `ed2kRows`, `selectedEd2kHandles` | [259](../../../app/src/App.svelte#L259) |
-| `groupProcessedRowsMap` (`$derived.by`) | `groups`, `filter`, `sortColumn`, `sortDirection` — memoised `processGroupRows` per group url | [743](../../../app/src/App.svelte#L743) |
+| `groupProcessedCacheMap` (`$derived.by`) | `groups`, `filter`, `sortColumn`, `sortDirection` — per-group `WeakMap<ScrapedGroup, GroupProcessCacheEntry>` incremental cache (keyed by serialized `filter` + `sortColumn` + `sortDirection`) so only newly settled/changed groups recompute `processGroupRows` + `pickRdReadyRow` | [797](../../../app/src/App.svelte#L797) |
 | `webGroups` | `groups` (non-manual) | [859](../../../app/src/App.svelte#L859) |
 | `manualGroups` | `groups` (manual) | [860](../../../app/src/App.svelte#L860) |
 | `okCount` | `webGroups[].status` | [861](../../../app/src/App.svelte#L861) |
@@ -146,7 +146,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 ### 1.5 Lifecycle
 
 - `onMount` ([App.svelte:339–381](../../../app/src/App.svelte#L339)) — boot-time IPC to populate paths, settings, RD token presence, pending list, 115 cookie presence (`p115_has_cookies`), legacy default dir, cookies status. Best-effort: every step is wrapped in its own `try/catch` (or a helper that swallows) so a partial failure still allows the rest of the UI to render.
-- `onDestroy` ([App.svelte:268–277](../../../app/src/App.svelte#L268)) disposes `flash`, aborts `p115QrAbort`, `p115SendAbort`, `scrapeAbort`, `rdSendAbort`, and `retryAbort`, and clears `toastTimers`. No `$effect`.
+- `onDestroy` ([App.svelte:268–278](../../../app/src/App.svelte#L268)) disposes `flash`, increments `scrapeRunId += 1` (preventing any pending 50ms scrape-flush timer from writing back after unmount), aborts `p115QrAbort`, `p115SendAbort`, `scrapeAbort`, `rdSendAbort`, and `retryAbort`, and clears `toastTimers`. No `$effect`.
 
 ---
 
@@ -172,7 +172,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 | `magnetBatch` | `string` | `""` | `bind:value` textarea [2422](../../../app/src/App.svelte#L2422), cleared in `registerPastedMagnets` | `registerPastedMagnets` |
 | `isRegistering` | `boolean` | `false` | `registerPastedMagnets` | button disabled [2431](../../../app/src/App.svelte#L2431) |
 | `registerStatus` | `{kind, text} \| null` | `null` | `registerPastedMagnets` | markup [2444](../../../app/src/App.svelte#L2444) |
-| `groups` | `ScrapedGroup[]` | `[]` | `startScrape` (placeholders + kept manual groups; `scrapeBatch` callback replaces the array via `applyScrapeProgressForRun`), `registerPastedMagnets`, `clearResults` | many: `groupProcessedRowsMap`, `buildSelectedSendItems`, `webGroups` / `manualGroups` and the other count/row derived values, `rdCandidates`, `rowClassByHandle`, markup [2546](../../../app/src/App.svelte#L2546) |
+| `groups` | `ScrapedGroup[]` | `[]` | `startScrape` (placeholders + kept manual groups; `flushScrapeEvents` applies batched `ScrapeProgressEvent`s), `registerPastedMagnets`, `clearResults` | many: `groupProcessedCacheMap`, `buildSelectedSendItems`, `webGroups` / `manualGroups` and the other count/row derived values, `rdCandidates`, `rowClassByHandle`, markup [2546](../../../app/src/App.svelte#L2546) |
 | `scrapeProgress` | `{done, total}` | `{0,0}` | `startScrape`, `scrapeBatch` callback, `clearResults` | markup [1719](../../../app/src/App.svelte#L1719), [2367–2368](../../../app/src/App.svelte#L2367) |
 | `isScraping` | `boolean` | `false` | `startScrape` (set/finally, current run only), `cancelScrape`, `clearResults` | button disabled [2346–2353](../../../app/src/App.svelte#L2346), status bar [2366](../../../app/src/App.svelte#L2366) |
 | `scrapeAbort` (plain `let`) | `AbortController \| null` | `null` | `startScrape`, `cancelScrape`, `clearResults` | `cancelScrape`, `clearResults` |
@@ -182,7 +182,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 
 | Var | Type | Initial | Mutated by | Read by |
 |---|---|---|---|---|
-| `filter` | `FilterState` | `defaultFilterState()` | `bind:value` inputs, `commitMinSize`, `commitMaxSize`, `setGroupPick`, `resetFilter` | `groupProcessedRowsMap` / `processedRows`, `allVisibleRows`（經 `webVisibleRows`/`manualVisibleRows`）, `rdConsideredRows`（經 `rdCandidates`：★ 首選必須與畫面同一組列） |
+| `filter` | `FilterState` | `defaultFilterState()` | `bind:value` inputs, `commitMinSize`, `commitMaxSize`, `setGroupPick`, `resetFilter` | `groupProcessedCacheMap` / `processedRows`, `allVisibleRows`（經 `webVisibleRows`/`manualVisibleRows`）, `rdConsideredRows`（經 `rdCandidates`：★ 首選必須與畫面同一組列） |
 | `minSizeInput` | `string` | `""` | input bind [2515](../../../app/src/App.svelte#L2515), `resetFilter` | `commitMinSize` |
 | `maxSizeInput` | `string` | `""` | input bind [2525](../../../app/src/App.svelte#L2525), `resetFilter` | `commitMaxSize` |
 | `sortColumn` | `SortColumn \| null` | `null` | `toggleSort`, `resetFilter` | `processedRows`, `sortIndicator` |
@@ -424,14 +424,14 @@ DevTools again, so a stray click must not be enough.
 - `groups` becomes `[...url placeholders (status "pending"), ...prevManualGroups]` — URL slots must occupy the head because results are written by index.
 - Clears `sendPlanOpen`.
 - Mutates: `scrapeProgress`, `isScraping`, `scrapeAbort`, `scrapeRunId` (`++`, captured as `runId`).
-- Per-URL settle: callback runs `applyScrapeProgressForRun({groups, scrapeProgress}, ev, scrapeRunId, runId)`; events from a superseded run return the same snapshot and are ignored. On a change it writes `groups` / `scrapeProgress` and calls `rememberSelectableRows(ev.group.result.magnets)` for the newly settled group only (O(1) per progress event; new rows default to checked).
-- `finally`: clears `isScraping` / `scrapeAbort` only if `scrapeRunId === runId`.
+- Per-URL settle: `onProgress` queues events into a pending buffer and schedules `flushScrapeEvents` ([App.svelte:650](../../../app/src/App.svelte#L650)) on a 50ms timer (plus an immediate synchronous `flushScrapeEvents()` in `finally`); events from a superseded run (`scrapeRunId !== runId`) are ignored. On flush, `flushScrapeEvents` updates `groups` / `scrapeProgress` in one batch and calls `rememberSelectableRows` for newly settled groups (O(1) per row; new rows default to checked), avoiding $O(N^2)$ reactive recomputation storms during high-concurrency scrapes.
+- `finally`: flushes any remaining queued progress events via `flushScrapeEvents()`, clears `isScraping` / `scrapeAbort` only if `scrapeRunId === runId`.
 
 **Calls**:
 - `parseUrlBatch(urlBatch)` → `string[]` ([lib/scraper.ts:246](../../../app/src/lib/scraper.ts#L246))
 - `invoke('forget_magnets', { handleIds: staleIds })` (when any)
 - `scrapeBatch(urls, callback, { signal, concurrency: DEFAULT_CONCURRENT_SCRAPE_WORKERS, delayRange: CONCURRENT_DELAY_RANGE_MS, retryWaitRange: CONCURRENT_RETRY_WAIT_RANGE_MS })` ([lib/scraper.ts:581](../../../app/src/lib/scraper.ts#L581)) — runs the AIMD high-concurrency worker pool invoking `fetch_javdb` per URL.
-- `applyScrapeProgressForRun` ([lib/scraper.ts:146](../../../app/src/lib/scraper.ts#L146)), `rememberSelectableRows`.
+- `flushScrapeEvents`, `rememberSelectableRows`.
 
 **Triggered by**: Markup button [2346](../../../app/src/App.svelte#L2346).
 
@@ -501,9 +501,9 @@ DevTools again, so a stray click must not be enough.
 
 #### `processedRows(g: ScrapedGroup): MagnetRow[]`  *(App.svelte:[582](../../../app/src/App.svelte#L582))*
 
-**Purpose**: Lookup into the memoised `groupProcessedRowsMap` ([574](../../../app/src/App.svelte#L574)); falls back to calling `processGroupRows` ([lib/magnetUtils.ts:232](../../../app/src/lib/magnetUtils.ts#L232)) directly with the current filter/sort state.
+**Purpose**: Lookup into the memoised `groupProcessedCacheMap` ([App.svelte:797](../../../app/src/App.svelte#L797)); falls back to calling `processGroupRows` ([lib/magnetUtils.ts:232](../../../app/src/lib/magnetUtils.ts#L232)) directly with the current filter/sort state.
 
-**Reads**: `groupProcessedRowsMap`, `filter`, `sortColumn`, `sortDirection`. **Pure** w.r.t. component state.
+**Reads**: `groupProcessedCacheMap`, `filter`, `sortColumn`, `sortDirection`. **Pure** w.r.t. component state.
 
 **Called by**: `webVisibleRows` / `manualVisibleRows` derived [783, 784](../../../app/src/App.svelte#L783)（`allVisibleRows` 由兩者組成，供三個全選/反選按鈕共用）, `rdConsideredRows`, markup `{@const rows = processedRows(g)}` [2547](../../../app/src/App.svelte#L2547). Does not feed the RD send batch (that follows `selectedHandles`) nor the bulk copy (`copySelected` reads `uniqueSelectableRows`).
 
@@ -789,12 +789,12 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 - Clears `sendPlanOpen` first: the panel is one-shot, and leaving it up would let a second click re-send a batch already in flight.
 - Sets `lastBatchStartAt` — included here rather than in the caller because `copyRdDownloads` orders completions relative to THIS batch's start, and a stale value would sort the results wrong.
 - Sets `isRdSending`; initialises `rdSendProgress` slots (one per item, status `"pending"`), `rdSendDone`, `rdSendAbort`; clears `rdMessage`.
-- Per-item callback replaces `rdSendProgress[index-1]`; when the item's status is not `"sending"`, recomputes `rdSendDone.done` as the number of rows that are neither `"sending"` nor `"pending"` (so in-flight items don't tick the counter).
+- Per-item callback replaces `rdSendProgress[index-1]`; when the item's status is not `"sending"`, tracks settled `handle_id`s in a local `settledIds = new Set<string>()` to update `rdSendDone.done` in O(1) instead of rescanning `rdSendProgress`.
 - `finally`: clears `isRdSending`/`isCancelingSend`/`rdSendAbort`, refreshes `pendingEntries` from disk via `reloadPendingSilently()` (Rust `rd_send_magnet` may have added entries for `in_pending` items).
-- Passes `defaults: { strategy: settings.rd.file_pick, min_size_mb: settings.rd.min_size_mb, cache_wait: settings.rd.cache_wait_seconds }` when `settings` is loaded; falls back to `{}` if `settings` is null.
+- Passes `concurrency: DEFAULT_RD_SEND_CONCURRENCY` (`8`) and `defaults: { strategy: settings.rd.file_pick, min_size_mb: settings.rd.min_size_mb, cache_wait: settings.rd.cache_wait_seconds }` when `settings` is loaded; falls back to `{}` if `settings` is null.
 
 **Calls**:
-- `sendBatch(items, callback, { signal, defaults })` ([lib/rdSender.ts:150](../../../app/src/lib/rdSender.ts#L150)) — that lib invokes `rd_send_magnet` per item.
+- `sendBatch(items, callback, { signal, concurrency: DEFAULT_RD_SEND_CONCURRENCY, defaults })` ([lib/rdSender.ts](../../../app/src/lib/rdSender.ts)) — runs bounded concurrent `rd_send_magnet` invokes.
 - `reloadPendingSilently()` → `invoke('pending_list')` (in `finally`).
 
 **Called by**: `sendSelectedToRd` (low === 0 path), `confirmSend` (both scopes).
@@ -867,12 +867,12 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
   - `pending` → bump `stillPendingCount`.
   - `missing` → bump `missingCount`; the same helper flips the matching row to `error` with `error_code = "rd_torrent_missing"`.
   - else → bump `errorCount`, capture `error_code`.
-  - Each event also writes `pendingMessage = 重試中 i/N…`.
+  - Each event increments a monotonic `doneCount` and writes `pendingMessage = 重試中 ${doneCount}/${ev.total}…` (safe under concurrent completion order).
 - `finally`: clears `isRetryingPending` / `retryAbort`, then `reloadPendingSilently("pending_list after retry")` (Rust deletes completed/missing entries; updates progress on still-pending). Deliberately bypasses `refreshPending()` so the generic "已重新載入" message doesn't overwrite the retry summary.
-- After loop: summary is `已取消：完成 i/N` if aborted, else `重試完成：…` fragments; appends the `copy_rd_links_bulk` result if links were collected; appends the first error code via `rdErrorMessage`. `pendingMessage.kind` is `error` if any error, else `ok` if any completed, else `info`.
+- After loop: summary is `已取消：完成 ${doneCount}/${total}` if aborted, else `重試完成：…` fragments; appends the `copy_rd_links_bulk` result if links were collected; appends the first error code via `rdErrorMessage`. `pendingMessage.kind` is `error` if any error, else `ok` if any completed, else `info`.
 
 **Calls**:
-- `retryPending(entries, callback, { signal })` ([lib/rdSender.ts:312](../../../app/src/lib/rdSender.ts#L312)) — invokes `rd_check_pending` per entry internally.
+- `retryPending(entries, callback, { signal: retryAbort.signal, concurrency: DEFAULT_RD_RETRY_CONCURRENCY })` ([lib/rdSender.ts](../../../app/src/lib/rdSender.ts)) — runs bounded concurrent (`8`) `rd_check_pending` invokes.
 - `reloadPendingSilently` → `invoke('pending_list')` (in `finally`).
 - `invoke('copy_rd_links_bulk', { links })` if completedLinks not empty.
 - `rdErrorMessage(code)` ([lib/rdSender.ts:359](../../../app/src/lib/rdSender.ts#L359)).
@@ -1161,12 +1161,12 @@ button.onclick [2346]
     └── scrapeBatch(urls, cb, {signal, concurrency, delayRange, retryWaitRange})  (lib/scraper.ts:581)
         ├── per URL: invoke('fetch_javdb', ...)
         └── cb(ev: ScrapeProgressEvent)
-            └── applyScrapeProgressForRun({groups, scrapeProgress}, ev, scrapeRunId, runId)  (lib/scraper.ts:146)
-                → new groups array with groups[ev.index-1] = ev.group; scrapeProgress = {ev.index, ev.total}
+            └── queued → 50ms timer / finally → flushScrapeEvents()  (App.svelte:650)
+                → batched groups[ev.index-1] = ev.group; scrapeProgress = {done, ev.total}
                 → rememberSelectableRows(...) for every settled group
 ```
 
-UI re-render path: `groups` mutation → `groupProcessedRowsMap` recomputed → derived `webGroups` / `manualGroups` / `okCount` / `errCount` / `totalRawMagnets` / `allVisibleRows` / `uniqueSelectableRows` / `selectableMagnets` update → tab badges, status bar and group lists re-render.
+UI re-render path: `groups` mutation → `groupProcessedCacheMap` recomputed (incrementally via per-group `WeakMap`) → derived `webGroups` / `manualGroups` / `okCount` / `errCount` / `totalRawMagnets` / `allVisibleRows` / `uniqueSelectableRows` / `selectableMagnets` update → tab badges, status bar and group lists re-render.
 
 ### 4.3 "Send to RD" button click
 

@@ -1,9 +1,8 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
   import { createFlashController } from "./lib/flashAction";
   import {
-    applyScrapeProgressForRun,
     CONCURRENT_DELAY_RANGE_MS,
     CONCURRENT_RETRY_WAIT_RANGE_MS,
     DEFAULT_CONCURRENT_SCRAPE_WORKERS,
@@ -42,6 +41,8 @@
     applyRetryEventToProgressRows,
     buildRdDisplayRows,
     collectDownloadLinksFromRow,
+    DEFAULT_RD_RETRY_CONCURRENCY,
+    DEFAULT_RD_SEND_CONCURRENCY,
     rdErrorMessage,
     retryPending,
     sendBatch,
@@ -270,6 +271,7 @@
     p115QrAbort?.abort();
     p115SendAbort?.abort();
     scrapeAbort?.abort();
+    scrapeRunId += 1;
     rdSendAbort?.abort();
     retryAbort?.abort();
     for (const t of toastTimers.values()) clearTimeout(t);
@@ -640,18 +642,47 @@
     const controller = new AbortController();
     scrapeAbort = controller;
 
+    // Batch rapid onProgress events (50ms window) to avoid O(N^2) reactive
+    // recomputation on every single URL completion, then flush synchronously on finish.
+    const pendingScrapeEvents: ScrapeProgressEvent[] = [];
+    let scrapeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushScrapeEvents = () => {
+      if (scrapeFlushTimer !== null) {
+        clearTimeout(scrapeFlushTimer);
+        scrapeFlushTimer = null;
+      }
+      if (pendingScrapeEvents.length === 0) return;
+      const batch = pendingScrapeEvents.splice(0, pendingScrapeEvents.length);
+      if (scrapeRunId !== runId) return;
+
+      const nextGroups = groups.slice();
+      let nextProgress = scrapeProgress;
+      const newMagnets: MagnetRow[] = [];
+      for (const ev of batch) {
+        nextGroups[ev.index - 1] = ev.group;
+        nextProgress = { done: ev.done ?? ev.index, total: ev.total };
+        if (ev.group.result) {
+          for (const m of ev.group.result.magnets) {
+            newMagnets.push(m);
+          }
+        }
+      }
+      groups = nextGroups;
+      scrapeProgress = nextProgress;
+      if (newMagnets.length > 0) {
+        rememberSelectableRows(newMagnets);
+      }
+    };
+
     try {
       await scrapeBatch(
         urls,
         (ev: ScrapeProgressEvent) => {
-          const current = { groups, scrapeProgress };
-          const next = applyScrapeProgressForRun(current, ev, scrapeRunId, runId);
-          if (next !== current) {
-            groups = next.groups;
-            scrapeProgress = next.scrapeProgress;
-            if (ev.group.result) {
-              rememberSelectableRows(ev.group.result.magnets);
-            }
+          if (scrapeRunId !== runId) return;
+          pendingScrapeEvents.push(ev);
+          if (scrapeFlushTimer === null) {
+            scrapeFlushTimer = setTimeout(flushScrapeEvents, 50);
           }
         },
         {
@@ -662,6 +693,7 @@
         },
       );
     } finally {
+      flushScrapeEvents();
       if (scrapeRunId === runId) {
         isScraping = false;
         scrapeAbort = null;
@@ -740,16 +772,42 @@
   }
 
   // ---- Derived filter / sort / selection -----------------------------
-  let groupProcessedRowsMap = $derived.by(() => {
-    const map = new Map<string, MagnetRow[]>();
+  interface GroupProcessCacheEntry {
+    key: string;
+    rows: MagnetRow[];
+    rdCandidate: RdCandidate | null;
+  }
+
+  const groupProcessCache = new WeakMap<ScrapedGroup, GroupProcessCacheEntry>();
+
+  function getGroupProcessKey(): string {
+    return `${filter.keyword}\0${filter.hd_only ? 1 : 0}\0${filter.min_size_gb ?? ""}\0${filter.max_size_gb ?? ""}\0${filter.group_pick}\0${sortColumn ?? ""}\0${sortDirection}`;
+  }
+
+  function getOrComputeGroupEntry(g: ScrapedGroup, key: string): GroupProcessCacheEntry {
+    const cached = groupProcessCache.get(g);
+    if (cached && cached.key === key) return cached;
+    const rows = processGroupRows(g, filter, sortColumn, sortDirection);
+    const rdCandidate = pickRdReadyRow(rows);
+    const entry: GroupProcessCacheEntry = { key, rows, rdCandidate };
+    groupProcessCache.set(g, entry);
+    return entry;
+  }
+
+  let groupProcessedCacheMap = $derived.by(() => {
+    const key = getGroupProcessKey();
+    const map = new Map<string, GroupProcessCacheEntry>();
     for (const g of groups) {
-      map.set(g.url, processGroupRows(g, filter, sortColumn, sortDirection));
+      map.set(g.url, getOrComputeGroupEntry(g, key));
     }
     return map;
   });
 
   function processedRows(g: ScrapedGroup): MagnetRow[] {
-    return groupProcessedRowsMap.get(g.url) ?? processGroupRows(g, filter, sortColumn, sortDirection);
+    return (
+      groupProcessedCacheMap.get(g.url)?.rows ??
+      processGroupRows(g, filter, sortColumn, sortDirection)
+    );
   }
 
   function rememberSelectableRows(rows: MagnetRow[]) {
@@ -902,7 +960,8 @@
   let rdCandidates = $derived.by(() => {
     const out: { group: ScrapedGroup; candidate: RdCandidate }[] = [];
     for (const g of groups) {
-      const candidate = pickRdReadyRow(processedRows(g));
+      const candidate =
+        groupProcessedCacheMap.get(g.url)?.rdCandidate ?? pickRdReadyRow(processedRows(g));
       if (candidate) out.push({ group: g, candidate });
     }
     return out;
@@ -1086,21 +1145,20 @@
       onAction: () => switchNav("rd"),
     });
 
+    const settledIds = new Set<string>();
     try {
       await sendBatch(
         items,
         (ev: RdSendBatchEvent) => {
           rdSendProgress[ev.index - 1] = ev.item;
-          if (ev.item.status !== "sending") {
-            let settled = 0;
-            for (const r of rdSendProgress) {
-              if (r.status !== "sending" && r.status !== "pending") settled += 1;
-            }
-            rdSendDone = { done: settled, total: ev.total };
+          if (ev.item.status !== "sending" && ev.item.status !== "pending") {
+            settledIds.add(ev.item.handle_id);
+            rdSendDone = { done: settledIds.size, total: ev.total };
           }
         },
         {
           signal: rdSendAbort.signal,
+          concurrency: DEFAULT_RD_SEND_CONCURRENCY,
           defaults: settings
             ? {
                 strategy: settings.rd.file_pick,
@@ -1199,13 +1257,16 @@
     let errorCount = 0;
     const errorCodes: string[] = [];
     const batchTotal = pendingEntries.length;
-    let processedCount = 0;
+    let doneCount = 0;
+
+    // Flush reactive state so the Cancel button and initial progress render before workers start.
+    await tick();
 
     try {
       await retryPending(
         pendingEntries,
         (ev: RdRetryEvent) => {
-          processedCount = ev.index;
+          doneCount += 1;
           if (ev.result.kind === "completed") {
             completedCount += 1;
             for (const l of ev.result.links) {
@@ -1221,9 +1282,9 @@
             errorCount += 1;
             errorCodes.push(ev.result.error_code);
           }
-          pendingMessage = { kind: "info", text: `重試中 ${ev.index}/${ev.total}…` };
+          pendingMessage = { kind: "info", text: `重試中 ${doneCount}/${ev.total}…` };
         },
-        { signal: retryAbort.signal },
+        { signal: retryAbort.signal, concurrency: DEFAULT_RD_RETRY_CONCURRENCY },
       );
     } finally {
       isRetryingPending = false;
@@ -1238,7 +1299,7 @@
     if (errorCount > 0) parts.push(`${errorCount} 個查詢失敗`);
 
     let summary = abortSignal.aborted
-      ? `已取消：完成 ${processedCount}/${batchTotal}`
+      ? `已取消：完成 ${doneCount}/${batchTotal}`
       : parts.length > 0
         ? `重試完成：${parts.join("、")}`
         : "重試完成";

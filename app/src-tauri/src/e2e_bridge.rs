@@ -15,6 +15,7 @@ use serde_json::{json, Map, Value};
 use tauri::{AppHandle, Manager, Wry};
 
 use crate::path_manager::PathManager;
+use crate::pending::PendingStore;
 use crate::sidecar_manager::SidecarManager;
 use crate::{commands, cookie_store, load_handshake_inputs, p115_store, secret_store, settings};
 
@@ -322,7 +323,7 @@ async fn dispatch_invoke(
             to_json_value(
                 commands::rd_send_magnet(
                     app.state::<SidecarManager>(),
-                    app.state::<PathManager>(),
+                    app.state::<PendingStore>(),
                     handle_id,
                     options,
                 )
@@ -335,7 +336,7 @@ async fn dispatch_invoke(
             to_json_value(
                 commands::rd_check_pending(
                     app.state::<SidecarManager>(),
-                    app.state::<PathManager>(),
+                    app.state::<PendingStore>(),
                     torrent_id,
                     strategy,
                 )
@@ -343,16 +344,16 @@ async fn dispatch_invoke(
             )
         }
         "pending_list" => {
-            to_json_value(commands::pending_list(app.state::<PathManager>()).await)
+            to_json_value(commands::pending_list(app.state::<PendingStore>()).await)
         }
         "pending_remove" => {
             let torrent_id = req_str(&args, "torrent_id")?;
             to_json_value(
-                commands::pending_remove(app.state::<PathManager>(), torrent_id).await,
+                commands::pending_remove(app.state::<PendingStore>(), torrent_id).await,
             )
         }
         "pending_clear" => {
-            to_json_value(commands::pending_clear(app.state::<PathManager>()).await)
+            to_json_value(commands::pending_clear(app.state::<PendingStore>()).await)
         }
         "get_legacy_default_dir" => Ok(json!(commands::get_legacy_default_dir())),
         "preview_legacy_import" => {
@@ -365,6 +366,7 @@ async fn dispatch_invoke(
                 commands::apply_legacy_import(
                     app.clone(),
                     app.state::<PathManager>(),
+                    app.state::<PendingStore>(),
                     app.state::<SidecarManager>(),
                     source_dir,
                 )
@@ -832,7 +834,9 @@ pub fn run_cli() -> i32 {
     });
 
     let app_handle = app.handle().clone();
+    let pending_store = PendingStore::new(path_manager.data_dir.clone());
     app.manage(path_manager);
+    app.manage(pending_store);
 
     let manager = match tauri::async_runtime::block_on(SidecarManager::spawn_and_handshake(
         &app_handle,

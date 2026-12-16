@@ -21,7 +21,7 @@ const RETRY_WAIT_MIN_MS = 10000;
 const RETRY_WAIT_MAX_MS = 15000;
 
 /** Production high-concurrency anti-blocking profile for App.svelte. */
-export const DEFAULT_CONCURRENT_SCRAPE_WORKERS = 8;
+export const DEFAULT_CONCURRENT_SCRAPE_WORKERS = 16;
 export const CONCURRENT_DELAY_RANGE_MS: [number, number] = [60, 180];
 export const CONCURRENT_RETRY_WAIT_RANGE_MS: [number, number] = [2500, 5000];
 /** Upper bound for server-supplied Retry-After wait durations (60s). */
@@ -345,6 +345,7 @@ class AdaptiveConcurrencyGate {
   private cleanStreak = 0;
   private throttleStreak = 0;
   private throttleEpoch = 0;
+  private staggerScale = 1;
   private cooldownUntil = 0;
   private nextLaunchAt = 0;
   private readonly waiters: Array<() => void> = [];
@@ -356,6 +357,23 @@ class AdaptiveConcurrencyGate {
   ) {
     this.maxLimit = Math.max(1, maxLimit);
     this.activeLimit = this.maxLimit;
+  }
+
+  private effectiveDelayRange(): [number, number] {
+    const [baseMin, baseMax] = this.resolved.delayRange;
+    if (baseMax <= 0) return [0, 0];
+    if (this.staggerScale < 1) {
+      const floorMin = Math.min(baseMin, 10);
+      const floorMax = Math.min(baseMax, 30);
+      return [
+        Math.max(floorMin, Math.round(baseMin * this.staggerScale)),
+        Math.max(floorMax, Math.round(baseMax * this.staggerScale)),
+      ];
+    }
+    return [
+      Math.round(baseMin * this.staggerScale),
+      Math.min(baseMax * 4, Math.round(baseMax * this.staggerScale)),
+    ];
   }
 
   private wakeWaiters(): void {
@@ -396,7 +414,7 @@ class AdaptiveConcurrencyGate {
       }
 
       this.inFlight += 1;
-      const stagger = randomDelayMs(...this.resolved.delayRange);
+      const stagger = randomDelayMs(...this.effectiveDelayRange());
       if (stagger > 0) {
         this.nextLaunchAt = this.resolved.now() + stagger;
       }
@@ -414,10 +432,13 @@ class AdaptiveConcurrencyGate {
   recordSuccess(): void {
     this.throttleStreak = 0;
     this.cleanStreak += 1;
-    if (this.cleanStreak >= this.activeLimit && this.activeLimit < this.maxLimit) {
-      this.activeLimit += 1;
+    if (this.cleanStreak >= this.activeLimit) {
       this.cleanStreak = 0;
-      this.wakeWaiters();
+      this.staggerScale = Math.max(0.125, this.staggerScale * 0.5);
+      if (this.activeLimit < this.maxLimit) {
+        this.activeLimit += 1;
+        this.wakeWaiters();
+      }
     }
   }
 
@@ -448,6 +469,7 @@ class AdaptiveConcurrencyGate {
     this.throttleEpoch += 1;
     this.cleanStreak = 0;
     this.throttleStreak += 1;
+    this.staggerScale = Math.min(4, Math.max(2, this.staggerScale * 2));
     this.activeLimit = Math.max(1, Math.floor(this.activeLimit / 2));
     const base = randomDelayMs(...this.resolved.retryWaitRange);
     const mult = Math.min(4, 2 ** (this.throttleStreak - 1));

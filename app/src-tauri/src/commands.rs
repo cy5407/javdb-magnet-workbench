@@ -23,7 +23,9 @@ use tauri_plugin_store::StoreExt;
 
 use crate::legacy_import::{self, LegacyImportPreview, LegacyImportReport};
 use crate::path_manager::PathManager;
-use crate::pending::{self, PendingEntry};
+#[cfg(test)]
+use crate::pending;
+use crate::pending::{PendingEntry, PendingStore};
 use crate::secret_store;
 use crate::sidecar_manager::SidecarManager;
 
@@ -535,7 +537,7 @@ fn parse_rd_send_response(mut resp: Value, opts: RdSendOptions) -> Result<Parsed
 #[tauri::command]
 pub async fn rd_send_magnet(
     sidecar: State<'_, SidecarManager>,
-    path_manager: State<'_, PathManager>,
+    pending_store: State<'_, PendingStore>,
     handle_id: String,
     options: Option<RdSendOptions>,
 ) -> Result<RdSendOutcome, String> {
@@ -545,7 +547,10 @@ pub async fn rd_send_magnet(
     match parse_rd_send_response(resp, opts)? {
         ParsedRdSend::Completed(outcome) => Ok(outcome),
         ParsedRdSend::Pending { outcome, entry } => {
-            pending::add(&path_manager.data_dir, entry)?;
+            let store = pending_store.inner().clone();
+            tauri::async_runtime::spawn_blocking(move || store.add(entry))
+                .await
+                .map_err(|e| format!("pending add task failed: {e}"))??;
             Ok(outcome)
         }
     }
@@ -607,7 +612,7 @@ fn parse_rd_check_response(mut resp: Value, torrent_id: String) -> Result<RdChec
 #[tauri::command]
 pub async fn rd_check_pending(
     sidecar: State<'_, SidecarManager>,
-    path_manager: State<'_, PathManager>,
+    pending_store: State<'_, PendingStore>,
     torrent_id: String,
     strategy: Option<String>,
 ) -> Result<RdCheckOutcome, String> {
@@ -617,10 +622,14 @@ pub async fn rd_check_pending(
     }
     let resp = sidecar.request("rd_check_pending", payload).await?;
     let outcome = parse_rd_check_response(resp, torrent_id)?;
+    let store = pending_store.inner().clone();
     match &outcome {
         RdCheckOutcome::Completed { torrent_id, .. }
         | RdCheckOutcome::Missing { torrent_id } => {
-            pending::remove(&path_manager.data_dir, torrent_id)?;
+            let id = torrent_id.clone();
+            tauri::async_runtime::spawn_blocking(move || store.remove(&id))
+                .await
+                .map_err(|e| format!("pending remove task failed: {e}"))??;
         }
         RdCheckOutcome::Pending {
             torrent_id,
@@ -628,7 +637,12 @@ pub async fn rd_check_pending(
             progress,
             ..
         } => {
-            pending::update_status(&path_manager.data_dir, torrent_id, rd_status, *progress)?;
+            let id = torrent_id.clone();
+            let status = rd_status.clone();
+            let prog = *progress;
+            tauri::async_runtime::spawn_blocking(move || store.update_status(&id, &status, prog))
+                .await
+                .map_err(|e| format!("pending update task failed: {e}"))??;
         }
     }
     Ok(outcome)
@@ -636,22 +650,31 @@ pub async fn rd_check_pending(
 
 #[tauri::command]
 pub async fn pending_list(
-    path_manager: State<'_, PathManager>,
+    pending_store: State<'_, PendingStore>,
 ) -> Result<Vec<PendingEntry>, String> {
-    pending::load(&path_manager.data_dir)
+    let store = pending_store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.list())
+        .await
+        .map_err(|e| format!("pending list task failed: {e}"))?
 }
 
 #[tauri::command]
 pub async fn pending_remove(
-    path_manager: State<'_, PathManager>,
+    pending_store: State<'_, PendingStore>,
     torrent_id: String,
 ) -> Result<Vec<PendingEntry>, String> {
-    pending::remove(&path_manager.data_dir, &torrent_id)
+    let store = pending_store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.remove(&torrent_id))
+        .await
+        .map_err(|e| format!("pending remove task failed: {e}"))?
 }
 
 #[tauri::command]
-pub async fn pending_clear(path_manager: State<'_, PathManager>) -> Result<(), String> {
-    pending::clear(&path_manager.data_dir)
+pub async fn pending_clear(pending_store: State<'_, PendingStore>) -> Result<(), String> {
+    let store = pending_store.inner().clone();
+    tauri::async_runtime::spawn_blocking(move || store.clear())
+        .await
+        .map_err(|e| format!("pending clear task failed: {e}"))?
 }
 
 // ===========================================================================
@@ -685,6 +708,7 @@ pub fn preview_legacy_import(source_dir: String) -> Result<LegacyImportPreview, 
 pub async fn apply_legacy_import(
     app: AppHandle,
     path_manager: State<'_, PathManager>,
+    pending_store: State<'_, PendingStore>,
     sidecar: State<'_, SidecarManager>,
     source_dir: String,
 ) -> Result<LegacyImportReport, String> {
@@ -701,7 +725,19 @@ pub async fn apply_legacy_import(
         import_cookies_block(&path_manager.data_dir, &src, &mut report);
     }
     if preview.pending_present {
-        import_pending_block(&path_manager.data_dir, &src, &mut report);
+        let store = pending_store.inner().clone();
+        let src_clone = src.clone();
+        let mut pending_report = tauri::async_runtime::spawn_blocking(move || {
+            let mut r = LegacyImportReport::default();
+            import_pending_block_with_store(&store, &src_clone, &mut r);
+            r
+        })
+        .await
+        .map_err(|e| format!("legacy pending import task failed: {e}"))?;
+        report.pending_imported = pending_report.pending_imported;
+        report.pending_skipped = pending_report.pending_skipped;
+        report.sources.append(&mut pending_report.sources);
+        report.warnings.append(&mut pending_report.warnings);
     }
 
     Ok(report)
@@ -981,9 +1017,13 @@ fn import_cookies_block(data_dir: &Path, src: &Path, report: &mut LegacyImportRe
 }
 
 /// Read the legacy `pending_torrents.json`, merge it against the current
-/// pending store, and persist the result. Each step is an early-return
-/// on error so the function stays flat.
-fn import_pending_block(data_dir: &Path, src: &Path, report: &mut LegacyImportReport) {
+/// pending store under `PendingStore`'s lock, and persist + update the
+/// in-memory cache atomically.
+fn import_pending_block_with_store(
+    store: &PendingStore,
+    src: &Path,
+    report: &mut LegacyImportReport,
+) {
     let src_pending = src.join(legacy_import::LEGACY_PENDING_FILE);
     let raw = match std::fs::read_to_string(&src_pending) {
         Ok(r) => r,
@@ -992,30 +1032,27 @@ fn import_pending_block(data_dir: &Path, src: &Path, report: &mut LegacyImportRe
             return;
         }
     };
-    let existing = match pending::load(data_dir) {
-        Ok(e) => e,
-        Err(e) => {
-            report.warnings.push(format!("pending load (existing): {e}"));
-            return;
-        }
-    };
-    let (merged, imported, skipped) = match legacy_import::merge_legacy_pending(&raw, &existing) {
-        Ok(tuple) => tuple,
-        Err(e) => {
-            report.warnings.push(format!("pending merge: {e}"));
-            return;
-        }
-    };
-    match pending::save(data_dir, &merged) {
-        Ok(_) => {
+    let result = store.modify_and_save(|existing| {
+        let (merged, imported, skipped) = legacy_import::merge_legacy_pending(&raw, existing)
+            .map_err(|e| format!("pending merge: {e}"))?;
+        Ok((Some(merged), (imported, skipped)))
+    });
+    match result {
+        Ok((imported, skipped)) => {
             report.pending_imported = imported;
             report.pending_skipped = skipped;
             report
                 .sources
                 .push(format!("{}/pending_torrents.json", src.display()));
         }
-        Err(e) => report.warnings.push(format!("pending save: {e}")),
+        Err(e) => report.warnings.push(e),
     }
+}
+
+#[cfg(test)]
+fn import_pending_block(data_dir: &Path, src: &Path, report: &mut LegacyImportReport) {
+    let store = PendingStore::new(data_dir.to_path_buf());
+    import_pending_block_with_store(&store, src, report);
 }
 
 // ===========================================================================
@@ -2442,6 +2479,32 @@ mod tests_task_contracts {
             .warnings
             .iter()
             .any(|w| w.contains("read pending JSON failed")));
+
+        // import_pending_block_with_store merges under the store's lock and
+        // updates both the in-memory cache and disk without losing existing entries.
+        let store = PendingStore::new(data.clone());
+        store
+            .add(PendingEntry::new(
+                "T-LIVE".into(),
+                "LIVE-1".into(),
+                "live".into(),
+                "1GB".into(),
+                "smart".into(),
+            ))
+            .unwrap();
+        let src2 = temp_dir("legacy-src2");
+        std::fs::write(
+            src2.join("pending_torrents.json"),
+            json!([{ "torrent_id": "T2", "code": "ABC-2" }]).to_string(),
+        )
+        .unwrap();
+        let mut store_report = LegacyImportReport::default();
+        import_pending_block_with_store(&store, &src2, &mut store_report);
+        assert_eq!(store_report.pending_imported, 1);
+        let list = store.list().unwrap();
+        assert_eq!(list.len(), 3);
+        assert!(list.iter().any(|e| e.torrent_id == "T-LIVE"));
+        assert!(list.iter().any(|e| e.torrent_id == "T2"));
     }
 
     #[test]

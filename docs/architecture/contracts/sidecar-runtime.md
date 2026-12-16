@@ -30,7 +30,8 @@ Reference for the live Python JSON-lines daemon in [`sidecar/sidecar.py`](../../
 - magnet handle table: `handle_id -> full magnet`
 - reverse dedupe table: normalized magnet key -> handle_id
 - `ed2k_links` / `ed2k_to_handle`: isolated 115 `ed2k://` handle table (`handle_id -> full ed2k URI`) and reverse dedupe table (`ed2k:<md4_lower>:<int_size> -> handle_id`); never mixed into `state.magnets` or `rd_outcome_log`
-- `p115_session`: lazily created shared `requests.Session` for 115 calls. Torn down by `_close_p115_session` (`sidecar/sidecar.py:1386`, pops `Cookie` header, closes, sets `None`) on `cmd_handshake` when `p115_cookies` changes, `cmd_p115_set_cookies`, `p115_auth_expired`, `cmd_shutdown`, and `run_daemon` `finally`. (`cmd_p115_qr_exchange` is pure and does not mutate `state.p115_cookies` or `state.p115_session`.)
+- `p115_session`: lazily created shared `requests.Session` for 115 calls. Torn down by `_close_p115_session` (`sidecar/sidecar.py`, pops `Cookie` header, closes, sets `None`, and clears `state.p115_sign_cache`) on `cmd_handshake` when `p115_cookies` changes, `cmd_p115_set_cookies`, `p115_auth_expired`, `cmd_shutdown`, and `run_daemon` `finally`. (`cmd_p115_qr_exchange` is pure and does not mutate `state.p115_cookies` or `state.p115_session`.)
+- `p115_sign_cache`: `dict[str, Any]` (`{sign, ts, fetched_monotonic}`) shared with `P115Client(..., sign_cache=state.p115_sign_cache)`, caching `ac=space` sign for `OFFLINE_SIGN_CACHE_TTL_SECS = 45.0`s (`p115.py`); invalidated on `errcode == 10004` (with 1 automatic refresh) and cleared in `_close_p115_session`.
 - `magnet_meta`: `handle_id -> {code, name, size, tags, date, source, group_seq,
   group_size, date_rank, size_rank}` — the scraped row as it looked at fetch time.
   Written by `cmd_fetch_javdb` / `cmd_register_magnets`, read ONLY by the outcome
@@ -45,11 +46,7 @@ Reference for the live Python JSON-lines daemon in [`sidecar/sidecar.py`](../../
 - `fetch_seq`: monotonic per-session fetch counter, so two fetches of the same JAV
   code stay distinguishable in the log
 - `start_time` for `ping`
-- `rd_session`: lazily created shared `requests.Session` for RD calls made with the stored
-  token. Torn down by `_close_rd_session` (drops the `Authorization` header, closes, sets
-  `None`) whenever the credential it carries stops being current: `cmd_rd_set_token` on a
-  clear (`null` / `""`) or a change to a different token, `cmd_handshake` when the resulting
-  token differs from `state.rd_token`, `cmd_shutdown`, and the `finally` of `run_daemon`
+- `rd_pool` / `rd_session`: `state.rd_pool` (`RealDebridSessionPool(max_size=16)`, generation-based eviction, `HTTPAdapter(pool_connections=16, pool_maxsize=16)`) lazily created under `state.lock` for concurrent RD calls (`cmd_rd_user` when no `token_override`, `cmd_rd_send_magnet`, `cmd_rd_check_pending`), alongside legacy `state.rd_session` fallback for test states that pre-populate `state.rd_session`. Torn down by `_close_rd_session` ([sidecar.py:1489](../../../sidecar/sidecar.py#L1489)): clears `Authorization`, closes `state.rd_session` and sets `state.rd_session = None`, and calls `state.rd_pool.close_all()` (leaving `state.rd_pool` intact with incremented generation) whenever the credential stops being current: `cmd_rd_set_token` on a clear (`null` / `""`) or token change, `cmd_handshake` when the resulting token differs from `state.rd_token`, `cmd_shutdown`, and `run_daemon` `finally`.
 
 The sidecar persists no protocol state. The one thing it does write is the
 append-only outcome log (`rd_outcomes.jsonl`, next to `debug.log`) — a diagnostic
@@ -656,7 +653,7 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 - Params: optional `token` string (non-string → `bad_request`); an empty override falls back to the stored token.
 - Preconditions: handshake done (`bad_request` otherwise); a non-empty override must pass `_is_valid_rd_token` (error **code** `rd_token_format_invalid`, message the same, returned before any HTTP call — an invalid header value would otherwise surface as an opaque `rd_internal`); override or stored token present (`rd_no_token` otherwise).
 - Returns: success with `user: {username, type, expiration, points}`; or stable RD error.
-- Side effects: performs RD `/user` HTTP request with a `time.monotonic() + 50.0` deadline; closes the client in `finally`.
+- Side effects: performs RD `/user` HTTP request with a `time.monotonic() + 50.0` deadline. When `token_override` is omitted and `state.rd_session is None`, acquires a pooled session from `state.rd_pool` (`RealDebridSessionPool(max_size=16)`) under `state.lock` and releases it in `finally` (with `broken=True` on exception); `token_override` probes use their own one-shot session closed in `finally`.
 - Errors: `rd_token_format_invalid` as above. Note `cmd_rd_set_token` reports the same condition as code `bad_request` with message `rd_token_format_invalid`. Otherwise catches `RealDebridError` (classified) and generic exceptions (`rd_internal`, `<Type>: <redacted>`).
 
 **Calls**: `_is_valid_rd_token`, `_rd_client`, `RealDebrid.user`, `RealDebrid.close`, `_classify_rd_error`, `_ok`, `_err`.
@@ -775,22 +772,22 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: `run_daemon`.
 
-### `run_daemon(stdin: IO[str], stdout: IO[str], state: DaemonState | None = None) -> None` ([sidecar.py:1748](../../../sidecar/sidecar.py#L1748))
+### `run_daemon(stdin: IO[str], stdout: IO[str], state: DaemonState | None = None) -> None` ([sidecar.py](../../../sidecar/sidecar.py))
 
-**Purpose**: Main JSON-lines read/dispatch/write loop with bounded concurrent worker pool for `fetch_javdb`.
+**Purpose**: Main JSON-lines read/dispatch/write loop with isolated dual concurrent worker pools for JavDB scraping and Real-Debrid calls.
 
 **Contract**:
 - Params: text input/output streams; optional injected state for tests.
 - Returns: `None` after the loop exits cleanly — either on stdin EOF or after acknowledging `shutdown`. The CLI entry maps this to exit code 0; there is no other terminal state.
 - Concurrency & causal ordering:
-  - Allocates a shared `state.javdb_pool = JavDBSessionPool(max_size=_MAX_SIDECAR_WORKERS)` (`_MAX_SIDECAR_WORKERS = 12`) when `state.javdb_pool is None`, reused by `cmd_fetch_javdb` (and invalidated on `set_cookies`, cookie change in `handshake`, `shutdown`, or EOF; HTTP 403 / exceptions also evict that individual session).
-  - Commands in `_CONCURRENT_COMMANDS` (`{"fetch_javdb"}`) are submitted to a `ThreadPoolExecutor(max_workers=_MAX_SIDECAR_WORKERS)` and emit JSONL replies under `emit_lock`. `state.lock` (`threading.RLock`) guards shared metadata / handle-table mutations inside `cmd_fetch_javdb`.
-  - All other commands (state-mutating / barrier commands such as `handshake`, `set_cookies`, `forget_magnets`, `ping`, `shutdown`, and invalid JSON lines) drain all in-flight futures (`_drain_in_flight()`) before executing synchronously so causal ordering is strictly preserved.
+  - Allocates a shared `state.javdb_pool = JavDBSessionPool(max_size=_MAX_JAVDB_WORKERS)` (`_MAX_JAVDB_WORKERS = 24`) when `state.javdb_pool is None`, reused by `cmd_fetch_javdb` (and invalidated on `set_cookies`, cookie change in `handshake`, `shutdown`, or EOF; HTTP 403 / exceptions also evict that individual session).
+  - Commands in `_CONCURRENT_COMMANDS` (`{"fetch_javdb", "rd_send_magnet", "rd_check_pending"}`) are dispatched across two isolated `ThreadPoolExecutor`s: `javdb_executor` (`max_workers = _MAX_JAVDB_WORKERS = 24`) for `fetch_javdb`, and `rd_executor` (`max_workers = _MAX_RD_WORKERS = 12`) for `rd_send_magnet` and `rd_check_pending`, preventing RD `cache_wait` waits from head-of-line blocking JavDB scrapes. JSONL replies are emitted under `emit_lock`. `state.lock` (`threading.RLock`) guards shared state snapshots/mutations inside concurrent handlers (never held across network I/O).
+  - All other commands (state-mutating / barrier commands such as `handshake`, `rd_set_token`, `set_cookies`, `forget_magnets`, `register_magnets`, `update_settings`, `ping`, `cancel`, `shutdown`, and invalid JSON lines) call `_drain_in_flight()` to wait for **both** pools to drain before executing synchronously, strictly preserving causal ordering.
 - Side effects: reads stdin forever, writes stdout responses, mutates daemon state through handlers.
-  On any exit from the loop (EOF, `shutdown`, or a propagating error) a `finally` drains in-flight workers, shuts down the executor, and runs `_close_rd_session(state)` + `_close_javdb_pool(state)`. Rust normally ends the sidecar with `child.kill()` (`sidecar_manager.rs`), which skips this; it matters when stdin closes because the parent died without killing the child.
+  On any exit from the loop (EOF, `shutdown`, or a propagating error) a `finally` drains in-flight workers, shuts down both executors, and runs `_close_rd_session(state)` + `_close_javdb_pool(state)` + `_close_p115_session(state)`. Rust normally ends the sidecar with `child.kill()` (`sidecar_manager.rs`), which skips this; it matters when stdin closes because the parent died without killing the child.
 - Errors: blank lines are skipped; invalid JSON (`invalid JSON line`) and non-object requests (`request must be a JSON object`) drain in-flight work and become `bad_request` envelopes with `request_id: null`; worker `BrokenPipeError` sets `pipe_broken`; stream I/O errors may propagate.
 
-**Calls**: `DaemonState`, `JavDBSessionPool`, `ThreadPoolExecutor`, `json.loads`, `dispatch`, `_emit`, `_close_rd_session`, `_close_javdb_pool`.
+**Calls**: `DaemonState`, `JavDBSessionPool`, `RealDebridSessionPool`, `ThreadPoolExecutor`, `json.loads`, `dispatch`, `_emit`, `_close_rd_session`, `_close_javdb_pool`, `_close_p115_session`.
 
 **Called by**: `main`.
 

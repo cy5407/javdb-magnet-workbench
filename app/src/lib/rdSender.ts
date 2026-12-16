@@ -44,6 +44,10 @@ export interface RdSendBatchEvent {
   item: RdSendProgress;
 }
 
+export const DEFAULT_RD_SEND_CONCURRENCY = 8;
+export const DEFAULT_RD_RETRY_CONCURRENCY = 8;
+export const DEFAULT_RD_RATE_LIMIT_COOLDOWN_MS = 2000;
+
 export interface RdSendBatchOptions {
   signal?: AbortSignal;
   /** Default options applied to every item in the batch. */
@@ -52,6 +56,12 @@ export interface RdSendBatchOptions {
   fetcher?: (handle_id: string, opts: RdSendOptions) => Promise<RdSendOutcome>;
   /** Concurrency limit (defaults to 1 for sequential; set >= 2 for parallel pool). */
   concurrency?: number;
+  /** Cooldown in ms applied to sibling workers after rd_rate_limited (default 2000ms). */
+  rateLimitCooldownMs?: number;
+  /** Test seam — sleep function for cooldown. */
+  sleep?: (ms: number) => Promise<void>;
+  /** Test seam — monotonic/wall clock in ms. */
+  now?: () => number;
 }
 
 /**
@@ -143,6 +153,21 @@ const defaultCheckFetcher = (
 ): Promise<RdCheckOutcome> =>
   invoke<RdCheckOutcome>("rd_check_pending", { torrentId: torrent_id, strategy });
 
+function defaultAbortableSleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const onAbort = () => {
+      clearTimeout(timer);
+      resolve();
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+}
+
 /**
  * Run a send-to-RD batch. Returns the final progress array; also emits
  * progress events between awaits so the caller can update the UI live.
@@ -154,6 +179,10 @@ export async function sendBatch(
 ): Promise<RdSendProgress[]> {
   const fetcher = opts.fetcher ?? defaultFetcher;
   const defaults = opts.defaults ?? {};
+  const nowFn = opts.now ?? Date.now;
+  const sleepFn = opts.sleep ?? ((ms: number) => defaultAbortableSleep(ms, opts.signal));
+  const cooldownMs = opts.rateLimitCooldownMs ?? DEFAULT_RD_RATE_LIMIT_COOLDOWN_MS;
+  let cooldownUntil = 0;
 
   const rows: RdSendProgress[] = items.map((it) => ({
     handle_id: it.handle_id,
@@ -166,6 +195,11 @@ export async function sendBatch(
 
   async function processOne(i: number) {
     if (opts.signal?.aborted) return;
+    const waitMs = cooldownUntil - nowFn();
+    if (waitMs > 0 && cooldownMs > 0) {
+      await sleepFn(waitMs);
+      if (opts.signal?.aborted) return;
+    }
     const item = items[i];
 
     rows[i] = { ...rows[i], status: "sending" };
@@ -202,6 +236,9 @@ export async function sendBatch(
       }
     } catch (e) {
       const code = errText(e);
+      if (code === "rd_rate_limited" && cooldownMs > 0) {
+        cooldownUntil = Math.max(cooldownUntil, nowFn() + cooldownMs);
+      }
       next = { ...rows[i], status: "error", links: [], error_code: code };
     }
 
@@ -247,6 +284,8 @@ export interface RdRetryEvent {
 export interface RdRetryOptions {
   signal?: AbortSignal;
   fetcher?: (torrent_id: string, strategy?: string) => Promise<RdCheckOutcome>;
+  /** Concurrency limit (defaults to 1 for sequential; set >= 2 for bounded pool). */
+  concurrency?: number;
 }
 
 function findRetryProgressIndex(
@@ -315,8 +354,9 @@ export async function retryPending(
   opts: RdRetryOptions = {},
 ): Promise<void> {
   const fetcher = opts.fetcher ?? defaultCheckFetcher;
-  for (let i = 0; i < entries.length; i++) {
-    if (opts.signal?.aborted) break;
+
+  async function processOne(i: number) {
+    if (opts.signal?.aborted) return;
     const entry = entries[i];
     const base = {
       index: i + 1,
@@ -348,6 +388,25 @@ export async function retryPending(
       result = { kind: "error", error_code: code };
     }
     onProgress({ ...base, result });
+  }
+
+  const concurrency = Math.max(1, opts.concurrency ?? 1);
+  if (concurrency <= 1) {
+    for (let i = 0; i < entries.length; i++) {
+      if (opts.signal?.aborted) break;
+      await processOne(i);
+    }
+  } else {
+    let nextIndex = 0;
+    const workerCount = Math.min(concurrency, entries.length);
+    const workers = Array.from({ length: workerCount }, async () => {
+      while (nextIndex < entries.length) {
+        if (opts.signal?.aborted) break;
+        const i = nextIndex++;
+        await processOne(i);
+      }
+    });
+    await Promise.all(workers);
   }
 }
 

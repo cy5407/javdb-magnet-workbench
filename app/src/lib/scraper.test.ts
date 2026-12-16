@@ -1254,4 +1254,49 @@ describe("scrapeBatch", () => {
     expect(out[0].status).toBe("pending");
     expect(out[2].status).toBe("pending");
   });
+
+  it("shrinks launch stagger on consecutive successes and doubles it back on 429 throttle", async () => {
+    let clockMs = 1000;
+    const preThrottleSleeps: number[] = [];
+    const postThrottleSleeps: number[] = [];
+    let throttled = false;
+
+    const sleep = async (ms: number) => {
+      if (throttled) {
+        postThrottleSleeps.push(ms);
+      } else {
+        preThrottleSleeps.push(ms);
+      }
+      clockMs += ms;
+    };
+
+    let rateLimitedOnce = false;
+    const fetcher = vi.fn(async (url: string) => {
+      if (url.endsWith("/13") && !rateLimitedOnce) {
+        rateLimitedOnce = true;
+        throttled = true;
+        throw new Error("HTTP 429 rate limit");
+      }
+      return fakeResult(url);
+    });
+
+    const urls = Array.from({ length: 18 }, (_, i) => `https://javdb.com/v/${i + 1}`);
+    const out = await scrapeBatch(urls, () => {}, {
+      sleep,
+      fetcher,
+      concurrency: 4,
+      delayRange: [60, 180],
+      retryWaitRange: [0, 0],
+      maxRetries: 1,
+      now: () => clockMs,
+    });
+
+    expect(out.every((g) => g.status === "ok")).toBe(true);
+
+    // Before /13 hits 429, consecutive successes shrink stagger below initial 60ms floor down to <= 30ms
+    expect(Math.min(...preThrottleSleeps)).toBeLessThanOrEqual(30);
+
+    // After /13 hits 429, stagger resets and doubles to [120, 360]
+    expect(Math.max(...postThrottleSleeps)).toBeGreaterThanOrEqual(120);
+  });
 });

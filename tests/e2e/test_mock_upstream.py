@@ -195,7 +195,7 @@ class MockUpstreamIntegrationTests(unittest.TestCase):
                     json={"rd": {"mode": "pending_then_completed"}},
                     timeout=5,
                 )
-                pend = rd.process_magnet(mock_upstream.ALLOWLISTED_MAGNET_2, cache_wait=0.5)
+                pend = rd.process_magnet(mock_upstream.ALLOWLISTED_MAGNET_2, cache_wait=0.2)
                 self.assertEqual(pend["status"], "pending")
                 self.assertTrue(pend["files_selected"])
                 chk = rd.check_torrent(pend["torrent_id"])

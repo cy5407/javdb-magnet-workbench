@@ -436,7 +436,9 @@ pub fn run() {
             });
 
             let app_handle = app.handle().clone();
+            let pending_store = pending::PendingStore::new(path_manager.data_dir.clone());
             app.manage(path_manager);
+            app.manage(pending_store);
 
             // Spawn sidecar synchronously during setup so all subsequent
             // Tauri commands can rely on State<SidecarManager> being present.
