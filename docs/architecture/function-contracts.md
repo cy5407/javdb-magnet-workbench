@@ -148,7 +148,7 @@ main.rs::main                                    (app/src-tauri/src/main.rs:4)
         │   │   ├── spawn child; async_runtime::spawn(stdout line reader → oneshot)
         │   │   ├── request("hello", { protocol_version: 1 })
         │   │   └── request("handshake", { cookies, rd_token, p115_cookies, settings, paths })
-        │   └── app.manage(PathManager) / app.manage(SidecarManager)
+        │   └── app.manage(PathManager) / app.manage(PendingStore) / app.manage(SidecarManager)
         └── .invoke_handler(generate_handler![...42 commands])
         ↓ webview opens, App.svelte mounts
 App.svelte::onMount                              (app/src/App.svelte:339)
@@ -171,9 +171,10 @@ App.svelte::onMount                              (app/src/App.svelte:339)
 App.svelte::startScrape (click "開始擷取")       (app/src/App.svelte)
 ├── invoke('forget_magnets', { handleIds: staleIds }) — release replaced web-group handles
 └── lib/scraper.ts::scrapeBatch                  (app/src/lib/scraper.ts)
-    │   AIMD concurrent worker pool (default 8 workers, 60-180ms stagger, shared 403/429/503 cooldown
-    │   honoring server Retry-After up to 60s, epoch-coalesced concurrency halving, abort-aware sleep,
-    │   429/503 retry, no 403 retry, sustained 3x consecutive-403 Cloudflare circuit breaker)
+    │   AIMD concurrent worker pool (default 16 workers, dynamic 60-180ms stagger scaling down to 10-30ms
+    │   on sustained success, shared 403/429/503 cooldown honoring server Retry-After up to 60s,
+    │   epoch-coalesced concurrency halving, abort-aware sleep, 429/503 retry, no 403 retry,
+    │   sustained 3x consecutive-403 Cloudflare circuit breaker)
     └── concurrently per url:
         ├── invoke('fetch_javdb', { url, batchId }) → commands::fetch_javdb (commands.rs:48)
         │   └── SidecarManager::request          (sidecar_manager.rs:341)
@@ -181,13 +182,13 @@ App.svelte::startScrape (click "開始擷取")       (app/src/App.svelte)
         │       └── await request_id-matched oneshot response without holding mutex
         │       ↓ over the pipe to sidecar.exe
         │       PyInstaller bundle entry:
-        │           sidecar/sidecar.py::run_daemon (ThreadPoolExecutor max_workers=12)
+        │           sidecar/sidecar.py::run_daemon (isolated javdb_executor max_workers=24 + rd_executor max_workers=12)
         │           └── cmd_fetch_javdb          (contracts/sidecar-runtime.md)
-        │               ├── state.javdb_pool (JavDBSessionPool keep-alive reuse; evict on 403/error)
-        │               ├── javdb_scraper::fetch_magnets (curl_cffi Chrome-124 + streaming _JavDBHTMLParser)
+        │               ├── state.javdb_pool (JavDBSessionPool max_size=24 keep-alive reuse; evict on 403/error)
+        │               ├── javdb_scraper::fetch_magnets (curl_cffi Chrome-124 + _decode_html_response + sectioned parse_javdb_html)
         │               └── intern full magnets under state.lock → handle_id + redacted magnet
         ├── onProgress({ index, done, total, group })
-        └── App.svelte: applyScrapeProgressForRun → groups[index-1] updated (O(1) selection sync)
+        └── App.svelte: 50ms batched flush (flushScrapeEvents) → per-group WeakMap cache (groupProcessedCacheMap) + O(1) selection sync
 ```
 
 `batchId` is stable across every URL and rate-limit retry in one `scrapeBatch` call, then
@@ -204,15 +205,15 @@ App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:1021)
 │   cache?" question is answered by heuristics on the row's own metadata.
 │   low > 0 → confirmation panel first (全部送出 / 只送高機率 / 取消 → confirmSend);
 │   low == 0 → straight through. Either way the send itself is runSendBatch.
-└── runSendBatch                                 (app/src/App.svelte:1084)
-    └── lib/rdSender.ts::sendBatch               (app/src/lib/rdSender.ts:150)
-        └── for each item:
+└── runSendBatch                                 (app/src/App.svelte)
+    └── lib/rdSender.ts::sendBatch               (app/src/lib/rdSender.ts, concurrency=6, rd_rate_limited cooldown)
+        └── concurrently per item:
             ├── invoke('rd_send_magnet', { handleId, options: { strategy, min_size_mb, cache_wait, code, size_label } })
             │   → commands::rd_send_magnet       (commands.rs:536)
             │     └── SidecarManager::request("rd_send_magnet", ...)
-            │         ↓ sidecar.exe
-            │         sidecar.py::cmd_rd_send_magnet
-            │         └── realdebrid.RealDebrid.process_magnet
+            │         ↓ sidecar.exe (rd_executor max_workers=12)
+            │         sidecar.py::cmd_rd_send_magnet (state.lock snapshot + RealDebridSessionPool)
+            │         └── realdebrid.RealDebrid.process_magnet (_RdRateLimiter 2.0 req/s, burst=2 + 0.4/0.8/1.5/2.5s polls)
             │             ├── add_magnet (POST /torrents/addMagnet)
             │             ├── poll torrent_info until cache_wait deadline
             │             ├── on waiting_files_selection → _select_files_during_wait
@@ -222,27 +223,47 @@ App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:1021)
             │             └── downloaded → _collect_links → { status: "completed", links }
             │                 else → _build_pending_result → { status: "pending", ... }
             │         └── rd_outcome_log.log_send
-            │     └── if pending → pending.rs::add (Rust-side; no frontend invoke)
+            │     └── if completed → best-effort DownloadManager::ingest_rd_links → download_queue.json + emit("download://state")
+            │     └── if pending → spawn_blocking → PendingStore::add (unique .tmp + mutex cache)
             └── onProgress({ index, total, item })
 ```
 
 ### Flow 4 — Retry pending queue
 
 ```
-App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte:1231)
-└── lib/rdSender.ts::retryPending                (app/src/lib/rdSender.ts:312)
-    └── for each pending entry:
-        ├── invoke('rd_check_pending', { torrentId, strategy }) → commands::rd_check_pending (commands.rs:608)
+App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte)
+└── lib/rdSender.ts::retryPending                (app/src/lib/rdSender.ts, concurrency=6)
+    └── concurrently per pending entry:
+        ├── invoke('rd_check_pending', { torrentId, strategy }) → commands::rd_check_pending (commands.rs:611)
         │   ├── SidecarManager::request("rd_check_pending", ...)
-        │   │   ↓ sidecar.exe
-        │   │   sidecar.py::cmd_rd_check_pending
+        │   │   ↓ sidecar.exe (rd_executor max_workers=12)
+        │   │   sidecar.py::cmd_rd_check_pending (state.lock snapshot + RealDebridSessionPool)
         │   │   └── realdebrid.RealDebrid.check_torrent
         │   │   → { status: "completed" | "pending" | "missing" }
-        │   └── Rust persists: completed/missing → pending.rs::remove;
-        │                      pending → pending.rs::update_status
+        │   └── Rust persists via spawn_blocking:
+        │       completed → PendingStore::get_code → best-effort DownloadManager::ingest_rd_links → download_queue.json + emit("download://state") → PendingStore::remove;
+        │       missing → PendingStore::remove;
+        │       pending → PendingStore::update_status
         └── onProgress({ index, total, torrent_id, entry, result })
 ↑ back to App.svelte:
   - per-event reconciliation via lib/rdSender.ts::applyRetryEventToProgressRows
+```
+
+### Flow 4b — Local Streaming Download (`DownloadsView`)
+
+```
+RD Completed (rd_send_magnet / rd_check_pending)
+└── DownloadManager::ingest_rd_links               (download_manager.rs)
+    └── DownloadStore::upsert_items                (download_store.rs → download_queue.json)
+        └── emit("download://state", { reason: "enqueued" })
+            ↓ App.svelte listen("download://state") → DownloadsView.svelte
+User clicks Start / Start All in DownloadsView.svelte
+└── invoke("download_start" | "download_start_all")
+    └── DownloadManager::start_task / start_all    (tokio::sync::Semaphore, 1..=5)
+        └── reqwest HTTP stream (Range / If-Range, .part file, rename_with_retry)
+            ├── 250ms ticker → emit("download://progress") → applyProgressEvent
+            └── completion / error / disk_full_circuit_break → emit("download://state")
+```
   - reloadPendingSilently → invoke('pending_list'), then a summary message;
     completed links → invoke('copy_rd_links_bulk', { links })
 ```

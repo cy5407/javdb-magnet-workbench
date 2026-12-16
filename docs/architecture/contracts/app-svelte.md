@@ -10,11 +10,11 @@ The file is organized as:
 
 **Modular UI components (`app/src/components/`)** (all local inline SVG, zero external assets / zero `data:` URIs, strict CSP compliant):
 - `Sidebar.svelte` (314 lines) — collapsible left navigation (`工作台`: 擷取與挑選 / 115 離線, `任務佇列`: RD 任務, bottom-pinned `設定`; auto-collapses to 56px Icon Rail at `< 860px`)
-- `StatusBar.svelte` (141 lines) — bottom status bar showing local credential/sidecar state (`JavDB Cookies`, `RD Token`, `115 Cookie`, `Sidecar 待命`) + theme toggle; zero startup network probes
+- `StatusBar.svelte` (166 lines) — bottom status bar showing local credential/sidecar state (`JavDB Cookies`, `RD Token`, `115 Cookie`, `Sidecar 待命`), right-hand build metadata (`v{appVersion} · {appGitSha} · {appBuildTime}` injected via `vite.config.ts` `define` constants `__APP_VERSION__` / `__APP_GIT_SHA__` / `__APP_BUILD_TIME__`) + theme toggle; zero startup network probes
 - `ToastHost.svelte` (88 lines) — unified toast notifications with clickable jump actions
 - `QuickPasteModal.svelte` (95 lines) — global `+ 快速貼上` modal accepting mixed `javdb.com` URLs, `magnet:`, and `ed2k://`
 - `JavdbWorkspace.svelte` (683 lines) — merged scrape + select workspace (collapsible batch input, sticky filter bar, `.table-wrap` group magnet table, floating Bulk Action Bar + low-likelihood Inline Popover)
-- `RdTasksView.svelte` (447 lines) — RD tasks view (fixed Primary copy-all button + Sub-tabs `本次下載連結` / `待處理佇列` with `.table-wrap` fixed-layout tables)
+- `RdTasksView.svelte` (511 lines) — RD tasks view (fixed Primary copy-all button + `重試失敗項（N）` button + per-error-row `重試` button + Sub-tabs `本次下載連結` / `待處理佇列` with single-row `重查` and `清除錯誤項（N）`)
 - `P115View.svelte` (505 lines) — 115 offline view (inline `wp_path_id` + `存為預設` toolbar, Sub-tabs `待送清單` with select-all/per-row remove/cancel feedback + `雲端離線進度` with unique task key and inner `.progress-cell` wrapper)
 - `SettingsView.svelte` (883 lines) — 4-section split settings (`帳號與憑證` / `下載偏好` / `外觀與目錄` / `維護與匯入`; single source of truth for `qr_app`; leaving settings/account triggers `cancelP115Qr()`; disables `"登出 115"` while `isP115Sending`)
 
@@ -28,14 +28,14 @@ Surface at a glance: `activeNav: NavId` (`"workspace" | "p115" | "rd" | "setting
 
 **Svelte / Tauri APIs**
 
-- `onDestroy`, `onMount` from `svelte` ([App.svelte:2](../../../app/src/App.svelte#L2))
+- `onDestroy`, `onMount`, `tick` from `svelte` ([App.svelte:2](../../../app/src/App.svelte#L2))
 - `invoke` from `@tauri-apps/api/core` ([App.svelte:3](../../../app/src/App.svelte#L3))
 - Note: `@tauri-apps/plugin-shell` `open` moved into `SettingsView.svelte` (for the external RD API token link).
 
 **Lib modules**
 
 - `./lib/flashAction` — `createFlashController` ([App.svelte:4](../../../app/src/App.svelte#L4))
-- `./lib/scraper` — `applyScrapeProgressForRun`, `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `parseUrlBatch`, `scrapeBatch`, type `ScrapeProgressEvent` ([App.svelte:5–13](../../../app/src/App.svelte#L5))
+- `./lib/scraper` — `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `parseUrlBatch`, `scrapeBatch`, type `ScrapeProgressEvent` ([App.svelte:5–12](../../../app/src/App.svelte#L5))
 - `./lib/errText` — `errText` ([App.svelte:14](../../../app/src/App.svelte#L14))
 - `./lib/magnetUtils` — `dedupeByHandleId`, `isManualGroup`, `pickRdReadyRow`, `processGroupRows` ([App.svelte:15–20](../../../app/src/App.svelte#L15))
 - `./lib/rdPriority` — `classifyRow`, `summarizeRdLikelihood`, types `RdCandidate`, `RdPickTier`, `RdRowClass` ([App.svelte:21–27](../../../app/src/App.svelte#L21))
@@ -43,7 +43,7 @@ Surface at a glance: `activeNav: NavId` (`"workspace" | "p115" | "rd" | "setting
 - `./lib/ed2k` — `parseMixedLinks` ([App.svelte:33](../../../app/src/App.svelte#L33))
 - `./lib/qrSvg` — `encodeQrSvgData`, type `QrSvgData` ([App.svelte:34](../../../app/src/App.svelte#L34))
 - `./lib/p115Sender` — `MAX_P115_FRONTEND_BATCH`, `p115ErrorMessage`, `sendP115OfflineBatch`, type `P115BatchProgressEvent` ([App.svelte:35–40](../../../app/src/App.svelte#L35))
-- `./lib/rdSender` — `applyRetryEventToProgressRows`, `buildRdDisplayRows`, `collectDownloadLinksFromRow`, `rdErrorMessage`, `retryPending`, `sendBatch`, `sortCompletedRowsByCompletionTime`, types `RdRetryEvent`, `RdSendBatchEvent`, `RdSendItem` ([App.svelte:41–52](../../../app/src/App.svelte#L41))
+- `./lib/rdSender` — `applyRetryEventToProgressRows`, `buildRdDisplayRows`, `collectDownloadLinksFromRow`, `DEFAULT_RD_RETRY_CONCURRENCY`, `DEFAULT_RD_SEND_CONCURRENCY`, `rdErrorMessage`, `retryPending`, `sendBatch`, `sortCompletedRowsByCompletionTime`, types `RdRetryEvent`, `RdSendBatchEvent`, `RdSendItem` ([App.svelte:41–54](../../../app/src/App.svelte#L41))
 
 **Types (from `./lib/types`)** ([App.svelte:53–84](../../../app/src/App.svelte#L53))
 
@@ -113,7 +113,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 | `settingsValid` | `settingsErrors` | [256](../../../app/src/App.svelte#L256) |
 | `p115WpPathIdError` | `p115WpPathIdInput` | [257](../../../app/src/App.svelte#L257) |
 | `ed2kSelectedCount` (`$derived.by`) | `ed2kRows`, `selectedEd2kHandles` | [259](../../../app/src/App.svelte#L259) |
-| `groupProcessedRowsMap` (`$derived.by`) | `groups`, `filter`, `sortColumn`, `sortDirection` — memoised `processGroupRows` per group url | [743](../../../app/src/App.svelte#L743) |
+| `groupProcessedCacheMap` (`$derived.by`) | `groups`, `filter`, `sortColumn`, `sortDirection` — per-group `WeakMap<ScrapedGroup, GroupProcessCacheEntry>` incremental cache (keyed by serialized `filter` + `sortColumn` + `sortDirection`) so only newly settled/changed groups recompute `processGroupRows` + `pickRdReadyRow` | [797](../../../app/src/App.svelte#L797) |
 | `webGroups` | `groups` (non-manual) | [859](../../../app/src/App.svelte#L859) |
 | `manualGroups` | `groups` (manual) | [860](../../../app/src/App.svelte#L860) |
 | `okCount` | `webGroups[].status` | [861](../../../app/src/App.svelte#L861) |
@@ -146,7 +146,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 ### 1.5 Lifecycle
 
 - `onMount` ([App.svelte:339–381](../../../app/src/App.svelte#L339)) — boot-time IPC to populate paths, settings, RD token presence, pending list, 115 cookie presence (`p115_has_cookies`), legacy default dir, cookies status. Best-effort: every step is wrapped in its own `try/catch` (or a helper that swallows) so a partial failure still allows the rest of the UI to render.
-- `onDestroy` ([App.svelte:268–277](../../../app/src/App.svelte#L268)) disposes `flash`, aborts `p115QrAbort`, `p115SendAbort`, `scrapeAbort`, `rdSendAbort`, and `retryAbort`, and clears `toastTimers`. No `$effect`.
+- `onDestroy` ([App.svelte:268–278](../../../app/src/App.svelte#L268)) disposes `flash`, increments `scrapeRunId += 1` (preventing any pending 50ms scrape-flush timer from writing back after unmount), aborts `p115QrAbort`, `p115SendAbort`, `scrapeAbort`, `rdSendAbort`, and `retryAbort`, and clears `toastTimers`. No `$effect`.
 
 ---
 
@@ -172,7 +172,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 | `magnetBatch` | `string` | `""` | `bind:value` textarea [2422](../../../app/src/App.svelte#L2422), cleared in `registerPastedMagnets` | `registerPastedMagnets` |
 | `isRegistering` | `boolean` | `false` | `registerPastedMagnets` | button disabled [2431](../../../app/src/App.svelte#L2431) |
 | `registerStatus` | `{kind, text} \| null` | `null` | `registerPastedMagnets` | markup [2444](../../../app/src/App.svelte#L2444) |
-| `groups` | `ScrapedGroup[]` | `[]` | `startScrape` (placeholders + kept manual groups; `scrapeBatch` callback replaces the array via `applyScrapeProgressForRun`), `registerPastedMagnets`, `clearResults` | many: `groupProcessedRowsMap`, `buildSelectedSendItems`, `webGroups` / `manualGroups` and the other count/row derived values, `rdCandidates`, `rowClassByHandle`, markup [2546](../../../app/src/App.svelte#L2546) |
+| `groups` | `ScrapedGroup[]` | `[]` | `startScrape` (placeholders + kept manual groups; `flushScrapeEvents` applies batched `ScrapeProgressEvent`s), `registerPastedMagnets`, `clearResults` | many: `groupProcessedCacheMap`, `buildSelectedSendItems`, `webGroups` / `manualGroups` and the other count/row derived values, `rdCandidates`, `rowClassByHandle`, markup [2546](../../../app/src/App.svelte#L2546) |
 | `scrapeProgress` | `{done, total}` | `{0,0}` | `startScrape`, `scrapeBatch` callback, `clearResults` | markup [1719](../../../app/src/App.svelte#L1719), [2367–2368](../../../app/src/App.svelte#L2367) |
 | `isScraping` | `boolean` | `false` | `startScrape` (set/finally, current run only), `cancelScrape`, `clearResults` | button disabled [2346–2353](../../../app/src/App.svelte#L2346), status bar [2366](../../../app/src/App.svelte#L2366) |
 | `scrapeAbort` (plain `let`) | `AbortController \| null` | `null` | `startScrape`, `cancelScrape`, `clearResults` | `cancelScrape`, `clearResults` |
@@ -182,7 +182,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 
 | Var | Type | Initial | Mutated by | Read by |
 |---|---|---|---|---|
-| `filter` | `FilterState` | `defaultFilterState()` | `bind:value` inputs, `commitMinSize`, `commitMaxSize`, `setGroupPick`, `resetFilter` | `groupProcessedRowsMap` / `processedRows`, `allVisibleRows`（經 `webVisibleRows`/`manualVisibleRows`）, `rdConsideredRows`（經 `rdCandidates`：★ 首選必須與畫面同一組列） |
+| `filter` | `FilterState` | `defaultFilterState()` | `bind:value` inputs, `commitMinSize`, `commitMaxSize`, `setGroupPick`, `resetFilter` | `groupProcessedCacheMap` / `processedRows`, `allVisibleRows`（經 `webVisibleRows`/`manualVisibleRows`）, `rdConsideredRows`（經 `rdCandidates`：★ 首選必須與畫面同一組列） |
 | `minSizeInput` | `string` | `""` | input bind [2515](../../../app/src/App.svelte#L2515), `resetFilter` | `commitMinSize` |
 | `maxSizeInput` | `string` | `""` | input bind [2525](../../../app/src/App.svelte#L2525), `resetFilter` | `commitMaxSize` |
 | `sortColumn` | `SortColumn \| null` | `null` | `toggleSort`, `resetFilter` | `processedRows`, `sortIndicator` |
@@ -424,14 +424,14 @@ DevTools again, so a stray click must not be enough.
 - `groups` becomes `[...url placeholders (status "pending"), ...prevManualGroups]` — URL slots must occupy the head because results are written by index.
 - Clears `sendPlanOpen`.
 - Mutates: `scrapeProgress`, `isScraping`, `scrapeAbort`, `scrapeRunId` (`++`, captured as `runId`).
-- Per-URL settle: callback runs `applyScrapeProgressForRun({groups, scrapeProgress}, ev, scrapeRunId, runId)`; events from a superseded run return the same snapshot and are ignored. On a change it writes `groups` / `scrapeProgress` and calls `rememberSelectableRows(ev.group.result.magnets)` for the newly settled group only (O(1) per progress event; new rows default to checked).
-- `finally`: clears `isScraping` / `scrapeAbort` only if `scrapeRunId === runId`.
+- Per-URL settle: `onProgress` queues events into a pending buffer and schedules `flushScrapeEvents` ([App.svelte:650](../../../app/src/App.svelte#L650)) on a 50ms timer (plus an immediate synchronous `flushScrapeEvents()` in `finally`); events from a superseded run (`scrapeRunId !== runId`) are ignored. On flush, `flushScrapeEvents` updates `groups` / `scrapeProgress` in one batch and calls `rememberSelectableRows` for newly settled groups (O(1) per row; new rows default to checked), avoiding $O(N^2)$ reactive recomputation storms during high-concurrency scrapes.
+- `finally`: flushes any remaining queued progress events via `flushScrapeEvents()`, clears `isScraping` / `scrapeAbort` only if `scrapeRunId === runId`.
 
 **Calls**:
 - `parseUrlBatch(urlBatch)` → `string[]` ([lib/scraper.ts:246](../../../app/src/lib/scraper.ts#L246))
 - `invoke('forget_magnets', { handleIds: staleIds })` (when any)
 - `scrapeBatch(urls, callback, { signal, concurrency: DEFAULT_CONCURRENT_SCRAPE_WORKERS, delayRange: CONCURRENT_DELAY_RANGE_MS, retryWaitRange: CONCURRENT_RETRY_WAIT_RANGE_MS })` ([lib/scraper.ts:581](../../../app/src/lib/scraper.ts#L581)) — runs the AIMD high-concurrency worker pool invoking `fetch_javdb` per URL.
-- `applyScrapeProgressForRun` ([lib/scraper.ts:146](../../../app/src/lib/scraper.ts#L146)), `rememberSelectableRows`.
+- `flushScrapeEvents`, `rememberSelectableRows`.
 
 **Triggered by**: Markup button [2346](../../../app/src/App.svelte#L2346).
 
@@ -501,9 +501,9 @@ DevTools again, so a stray click must not be enough.
 
 #### `processedRows(g: ScrapedGroup): MagnetRow[]`  *(App.svelte:[582](../../../app/src/App.svelte#L582))*
 
-**Purpose**: Lookup into the memoised `groupProcessedRowsMap` ([574](../../../app/src/App.svelte#L574)); falls back to calling `processGroupRows` ([lib/magnetUtils.ts:232](../../../app/src/lib/magnetUtils.ts#L232)) directly with the current filter/sort state.
+**Purpose**: Lookup into the memoised `groupProcessedCacheMap` ([App.svelte:797](../../../app/src/App.svelte#L797)); falls back to calling `processGroupRows` ([lib/magnetUtils.ts:232](../../../app/src/lib/magnetUtils.ts#L232)) directly with the current filter/sort state.
 
-**Reads**: `groupProcessedRowsMap`, `filter`, `sortColumn`, `sortDirection`. **Pure** w.r.t. component state.
+**Reads**: `groupProcessedCacheMap`, `filter`, `sortColumn`, `sortDirection`. **Pure** w.r.t. component state.
 
 **Called by**: `webVisibleRows` / `manualVisibleRows` derived [783, 784](../../../app/src/App.svelte#L783)（`allVisibleRows` 由兩者組成，供三個全選/反選按鈕共用）, `rdConsideredRows`, markup `{@const rows = processedRows(g)}` [2547](../../../app/src/App.svelte#L2547). Does not feed the RD send batch (that follows `selectedHandles`) nor the bulk copy (`copySelected` reads `uniqueSelectableRows`).
 
@@ -789,12 +789,12 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 - Clears `sendPlanOpen` first: the panel is one-shot, and leaving it up would let a second click re-send a batch already in flight.
 - Sets `lastBatchStartAt` — included here rather than in the caller because `copyRdDownloads` orders completions relative to THIS batch's start, and a stale value would sort the results wrong.
 - Sets `isRdSending`; initialises `rdSendProgress` slots (one per item, status `"pending"`), `rdSendDone`, `rdSendAbort`; clears `rdMessage`.
-- Per-item callback replaces `rdSendProgress[index-1]`; when the item's status is not `"sending"`, recomputes `rdSendDone.done` as the number of rows that are neither `"sending"` nor `"pending"` (so in-flight items don't tick the counter).
+- Per-item callback replaces `rdSendProgress[index-1]`; when the item's status is not `"sending"`, tracks settled `handle_id`s in a local `settledIds = new Set<string>()` to update `rdSendDone.done` in O(1) instead of rescanning `rdSendProgress`.
 - `finally`: clears `isRdSending`/`isCancelingSend`/`rdSendAbort`, refreshes `pendingEntries` from disk via `reloadPendingSilently()` (Rust `rd_send_magnet` may have added entries for `in_pending` items).
-- Passes `defaults: { strategy: settings.rd.file_pick, min_size_mb: settings.rd.min_size_mb, cache_wait: settings.rd.cache_wait_seconds }` when `settings` is loaded; falls back to `{}` if `settings` is null.
+- Passes `concurrency: DEFAULT_RD_SEND_CONCURRENCY` (`6`) and `defaults: { strategy: settings.rd.file_pick, min_size_mb: settings.rd.min_size_mb, cache_wait: settings.rd.cache_wait_seconds }` when `settings` is loaded; falls back to `{}` if `settings` is null.
 
 **Calls**:
-- `sendBatch(items, callback, { signal, defaults })` ([lib/rdSender.ts:150](../../../app/src/lib/rdSender.ts#L150)) — that lib invokes `rd_send_magnet` per item.
+- `sendBatch(items, callback, { signal, concurrency: DEFAULT_RD_SEND_CONCURRENCY, defaults })` ([lib/rdSender.ts](../../../app/src/lib/rdSender.ts)) — runs bounded concurrent `rd_send_magnet` invokes.
 - `reloadPendingSilently()` → `invoke('pending_list')` (in `finally`).
 
 **Called by**: `sendSelectedToRd` (low === 0 path), `confirmSend` (both scopes).
@@ -806,6 +806,14 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 **Purpose**: Abort the in-flight send batch. Sets `isCancelingSend = true` (button shows 取消中… and disables) then `rdSendAbort?.abort()`.
 
 **Triggered by**: Markup button [2719](../../../app/src/App.svelte#L2719) (rendered only while `isRdSending`).
+
+---
+
+#### `retryFailedRdRows(targetHandleIds?: string[]): Promise<void>`  *(App.svelte)*
+
+**Purpose**: Re-send only failed RD rows (`status === "error"` and `error_code !== "unknown_handle"`, optionally filtered to `targetHandleIds`) via `sendBatch` with `concurrency: DEFAULT_RD_SEND_CONCURRENCY`, updating matching `rdSendProgress[origIdx]` slots in place while preserving completed/pending rows and recalculating `rdSendDone` against `rdSendProgress.length`.
+
+**Triggered by**: `RdTasksView` top toolbar `重試失敗項（{rdErrorCount}）` and per-row `重試` buttons.
 
 ---
 
@@ -867,12 +875,12 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
   - `pending` → bump `stillPendingCount`.
   - `missing` → bump `missingCount`; the same helper flips the matching row to `error` with `error_code = "rd_torrent_missing"`.
   - else → bump `errorCount`, capture `error_code`.
-  - Each event also writes `pendingMessage = 重試中 i/N…`.
+  - Each event increments a monotonic `doneCount` and writes `pendingMessage = 重試中 ${doneCount}/${ev.total}…` (safe under concurrent completion order).
 - `finally`: clears `isRetryingPending` / `retryAbort`, then `reloadPendingSilently("pending_list after retry")` (Rust deletes completed/missing entries; updates progress on still-pending). Deliberately bypasses `refreshPending()` so the generic "已重新載入" message doesn't overwrite the retry summary.
-- After loop: summary is `已取消：完成 i/N` if aborted, else `重試完成：…` fragments; appends the `copy_rd_links_bulk` result if links were collected; appends the first error code via `rdErrorMessage`. `pendingMessage.kind` is `error` if any error, else `ok` if any completed, else `info`.
+- After loop: summary is `已取消：完成 ${doneCount}/${total}` if aborted, else `重試完成：…` fragments; appends the `copy_rd_links_bulk` result if links were collected; appends the first error code via `rdErrorMessage`. `pendingMessage.kind` is `error` if any error, else `ok` if any completed, else `info`.
 
 **Calls**:
-- `retryPending(entries, callback, { signal })` ([lib/rdSender.ts:312](../../../app/src/lib/rdSender.ts#L312)) — invokes `rd_check_pending` per entry internally.
+- `retryPending(entries, callback, { signal: retryAbort.signal, concurrency: DEFAULT_RD_RETRY_CONCURRENCY })` ([lib/rdSender.ts](../../../app/src/lib/rdSender.ts)) — runs bounded concurrent (`6`) `rd_check_pending` invokes.
 - `reloadPendingSilently` → `invoke('pending_list')` (in `finally`).
 - `invoke('copy_rd_links_bulk', { links })` if completedLinks not empty.
 - `rdErrorMessage(code)` ([lib/rdSender.ts:359](../../../app/src/lib/rdSender.ts#L359)).
@@ -892,6 +900,16 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 **Purpose**: Remove a single pending entry; Rust returns the new list. Guard: returns while `isRdSending || isRetryingPending`. Writes `pendingEntries`, `pendingMessage`.
 
 **Calls**: `invoke('pending_remove', { torrentId })` → `PendingEntry[]`.
+
+---
+
+#### `retrySinglePending(entry: PendingEntry): Promise<void>` & `clearErrorPending(): Promise<void>`  *(App.svelte)*
+
+**Purpose**:
+- `retrySinglePending(entry)`: re-polls one pending entry via `retryPending([entry], ...)` (syncing `rdSendProgress` via `applyRetryEventToProgressRows`, auto-copying newly completed links, and refreshing `pendingEntries` in `finally`).
+- `clearErrorPending()`: removes all `pendingEntries` where `last_rd_status === "error"` via sequential `invoke('pending_remove', { torrentId })` calls.
+
+**Triggered by**: `RdTasksView` pending queue `重查` and `清除錯誤項（{pendingErrorCount}）` buttons.
 
 **Triggered by**: Per-row 「移除」 button [2901](../../../app/src/App.svelte#L2901).
 
@@ -1161,12 +1179,12 @@ button.onclick [2346]
     └── scrapeBatch(urls, cb, {signal, concurrency, delayRange, retryWaitRange})  (lib/scraper.ts:581)
         ├── per URL: invoke('fetch_javdb', ...)
         └── cb(ev: ScrapeProgressEvent)
-            └── applyScrapeProgressForRun({groups, scrapeProgress}, ev, scrapeRunId, runId)  (lib/scraper.ts:146)
-                → new groups array with groups[ev.index-1] = ev.group; scrapeProgress = {ev.index, ev.total}
+            └── queued → 50ms timer / finally → flushScrapeEvents()  (App.svelte:650)
+                → batched groups[ev.index-1] = ev.group; scrapeProgress = {done, ev.total}
                 → rememberSelectableRows(...) for every settled group
 ```
 
-UI re-render path: `groups` mutation → `groupProcessedRowsMap` recomputed → derived `webGroups` / `manualGroups` / `okCount` / `errCount` / `totalRawMagnets` / `allVisibleRows` / `uniqueSelectableRows` / `selectableMagnets` update → tab badges, status bar and group lists re-render.
+UI re-render path: `groups` mutation → `groupProcessedCacheMap` recomputed (incrementally via per-group `WeakMap`) → derived `webGroups` / `manualGroups` / `okCount` / `errCount` / `totalRawMagnets` / `allVisibleRows` / `uniqueSelectableRows` / `selectableMagnets` update → tab badges, status bar and group lists re-render.
 
 ### 4.3 "Send to RD" button click
 
@@ -1285,7 +1303,7 @@ All global design tokens, buttons, `.table-wrap`, `.data-table`, `.bulk-bar`, `.
   - `P115View.svelte`: cloud progress flex container sits inside an inner `<div class="progress-cell">` inside `<td>` (`P115View.svelte:399`) rather than setting `display: flex` on `<td>`; `.wp-group { min-width: 0; max-width: 100%; }` and `.wp-input { flex: 1 1 180px; min-width: 0; max-width: 100%; }` (`:437-446`); cloud tasks `{#each}` uses composite unique key `` `${task.info_hash}:${task.file_id}:${idx}` `` (`:390`) so empty or duplicate `info_hash` values never trigger Svelte 5 `each_key_duplicate`.
   - `RdTasksView.svelte`: `.link-row` sets `min-width: 0` (`:445`) and `.link-row input` sets `min-width: 0; width: 100%;` (`:448-451`) so browser default input width cannot push the RD progress table past `.table-wrap`.
   - `SettingsView.svelte`: `.settings-layout` uses `grid-template-columns: 168px minmax(0, 1fr)` (`:799`, collapsing to `minmax(0, 1fr)` at `@media (max-width: 820px)` `:888-891`), `.settings-content` sets `min-width: 0` (`:804-806`), and `.path-list` uses `5.5rem minmax(0, 1fr)` (`:871-876`).
-  - `StatusBar.svelte`: `.statusbar` uses `min-height: 30px; height: auto; flex-wrap: wrap; padding: 0.2rem 0.75rem;` (`:83-97`) so status items never clip vertically at `ui.scale >= 1.5`.
+  - `StatusBar.svelte`: `.statusbar` uses `min-height: 30px; height: auto; flex-wrap: wrap; padding: 0.2rem 0.75rem;` (`:94-108`) so status items, build metadata (`.status-version`, `tabular-nums`), and theme toggle never clip vertically at `ui.scale >= 1.5`.
   - `app/src/app.css`: `body` uses `font-size: 0.875rem` (`:80-82`, scaling proportionally with `--ui-scale` / root `fontSize`), `.card` sets `min-width: 0` (`:268`), `.workspace-scroll` sets `min-width: 0; overflow-x: hidden; overflow-y: auto;` (`:521-528`), and `.workspace-scroll > div` sets `min-width: 0` (`:530-532`).
 
 ### 6.2 115 & Quick-Paste State Contracts (`App.svelte`)
@@ -1299,3 +1317,18 @@ All global design tokens, buttons, `.table-wrap`, `.data-table`, `.bulk-bar`, `.
   - Reactive `isCancelingP15Send` (`App.svelte:241`) is set `true` in `cancelP115Send()` (`:1874`) and reset `false` in `sendSelectedToP115()` `finally` (`:1868`), disabling `"取消送出"` and rendering `"取消中…"` in `P115View` (`:297-299`).
   - Passes `wpPathId: trimmedWp` (string, including explicit `""`) to `sendP115OfflineBatch` (`:1838`) so clearing the input overrides any saved default `wp_path_id`.
 - **`loadP115Tasks` `p115_auth_expired` surfacing (`App.svelte:1892-1919`)**: sets `p115CircuitBreak = "p115_auth_expired"` when `errText(e) === "p115_auth_expired"` (displaying the `"前往設定重新登入"` banner in `P115View`), and clears `p115CircuitBreak = null` on `p115_task_list` success (as well as `p115CheckSession` when `s.valid`).
+
+---
+
+## Download Manager UI & Event Wiring
+
+- **`Sidebar.svelte`**:
+  - `NavId = "workspace" | "p115" | "rd" | "downloads" | "settings"` ([Sidebar.svelte:2](app/src/components/Sidebar.svelte:2)), `NAV_ORDER = ["workspace", "p115", "rd", "downloads", "settings"]` ([Sidebar.svelte:26](app/src/components/Sidebar.svelte:26)).
+  - Accepts `downloadsBadge: string` ([Sidebar.svelte:10](app/src/components/Sidebar.svelte:10)) and renders the `"本機下載"` nav button (`data-nav-item="downloads"` at [Sidebar.svelte:140](app/src/components/Sidebar.svelte:140)) under the task queue group.
+- **`DownloadsView.svelte`**:
+  - Svelte 5 runes component (`app/src/components/DownloadsView.svelte`) rendering target directory controls (`onPickDir`, `onOpenDir`), concurrency selector (`1`–`5`, `onChangeConcurrency`), batch actions (`全部開始`, `全部暫停`, `重試失敗項`, `複製全部連結`, `清除已完成`), summary badges, and per-item progress/speed/ETA/error/action rows.
+- **`RdTasksView.svelte`**:
+  - Accepts `downloadCount: number` ([RdTasksView.svelte:23](app/src/components/RdTasksView.svelte:23)) and `onGoToDownloads: () => void` ([RdTasksView.svelte:35](app/src/components/RdTasksView.svelte:35)), rendering the `"前往本機下載（{downloadCount}）"` shortcut button ([RdTasksView.svelte:85-86](app/src/components/RdTasksView.svelte:85)).
+- **`App.svelte`**:
+  - On mount, registers `listen<DownloadProgressEvent>("download://progress", ...)` ([App.svelte:421](app/src/App.svelte:421)) and `listen<DownloadStateEvent>("download://state", ...)` ([App.svelte:430](app/src/App.svelte:430)) **before** invoking `download_list` ([App.svelte:446](app/src/App.svelte:446)) so no initial state events are missed; both unlisten callbacks are cleaned up on destroy.
+  - When `download://state` arrives with `reason === "disk_full_circuit_break"` ([App.svelte:432](app/src/App.svelte:432)), triggers `pushToast("error", "磁碟空間不足，已自動暫停其餘排隊下載任務。")`.

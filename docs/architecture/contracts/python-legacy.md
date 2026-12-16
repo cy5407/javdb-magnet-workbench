@@ -286,15 +286,32 @@ Real-Debrid REST client. All HTTP calls go through `RealDebrid._request`.
 
 ---
 
-### `class RealDebridError(Exception)`  *([realdebrid.py:26](../../../realdebrid.py#L26))*
+### `class RealDebridError(Exception)`  *([realdebrid.py:29](../../../realdebrid.py#L29))*
 
 Tagged exception for all RD client failures (auth, permission, rate-limit, budget exhaustion, HTTP error, missing files, etc.).
 
 ---
 
-### `class RealDebrid`  *([realdebrid.py:30](../../../realdebrid.py#L30))*
+### `class RealDebridSessionPool`  *([realdebrid.py:33](../../../realdebrid.py#L33))*
 
-#### `__init__(self, token: str, min_size_mb: int = 500, deadline: float | None = None, session: requests.Session | None = None)`  *([realdebrid.py:31](../../../realdebrid.py#L31))*
+**Purpose**: Thread-safe, `queue.LifoQueue`-backed `requests.Session` pool (`max_size: int = 16`) with generation tracking for concurrent Real-Debrid calls (`HTTPAdapter(pool_connections=16, pool_maxsize=16)`). Does not set `Authorization` headers itself (`RealDebrid.__init__` sets it on acquire).
+
+**Contract**:
+- `acquire() -> tuple[requests.Session, int]` — returns `(session, gen)` from the idle queue (or creates a fresh `requests.Session` with mounted `HTTPAdapter`) paired with the current pool generation.
+- `release(session: requests.Session, gen: int, *, broken: bool = False) -> None` — returns `session` to the idle queue only if `not broken` and `gen == current_gen` (and queue is not full); otherwise pops `Authorization` and closes it.
+- `close_all() -> None` — increments generation (so in-flight sessions are closed on release) and drains/closes all idle sessions after popping `Authorization`.
+
+---
+
+### `class _RdRateLimiter`  *([realdebrid.py:103](../../../realdebrid.py#L103))*
+
+**Purpose**: Process-wide thread-safe Token Bucket (`rate = 2.0 req/s`, `burst = 2.0`) with global 429 cooldown (`notify_rate_limited(retry_after_secs)` advances `_last_refill = max(_last_refill, _cooldown_until)` so cooldown expiry does not immediately refill burst tokens). Bypassed when `JAVDB_TEST_RD_API_BASE` loopback override is active or when a test injects a custom session/limiter.
+
+---
+
+### `class RealDebrid`  *([realdebrid.py:145](../../../realdebrid.py#L145))*
+
+#### `__init__(self, token: str, min_size_mb: int = 500, deadline: Optional[float] = None, session: Optional[requests.Session] = None, rate_limiter: Optional[_RdRateLimiter] = None)`  *([realdebrid.py:146](../../../realdebrid.py#L146))*
 
 **Purpose**: Stash bearer token on a `requests.Session`; remember the smart-strategy size threshold and the optional request deadline.
 
@@ -333,6 +350,8 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
   - `RealDebridError("HTTP {code}: unexpected redirect")` on 3xx.
   - `RealDebridError("HTTP 429: 請求頻率過高，請稍後再試")` after 3 retries on 429.
   - `RealDebridError(f"HTTP {code}: {msg}")` on other non-2xx, `msg` = body `error` string (≤80 chars) or `"API error"`.
+  - `RealDebridError(f"網路連線異常: {type(exc).__name__}")` on `requests.RequestException` (transient `ConnectionError` / `Timeout` retried up to 2 times with `_NETWORK_RETRY_BACKOFFS = (1.0, 2.5)` bounded by `deadline`).
+  - `RealDebridError("RD API 回傳無效 JSON")` when `resp.json()` raises `ValueError`.
 - Threading: depends on per-instance `requests.Session` — keep one RD instance per thread.
 
 **Calls**:
@@ -518,7 +537,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 - Side effects:
   - Network: `add_magnet`, repeated `torrent_info`, `select_files`, `unrestrict_link`s.
   - Calls `progress(msg)` from the same thread.
-  - Sleeps 0.8 s, then 1.5 s, then 3 s between subsequent polls (no sleep right after selecting files); the loop runs for up to `cache_wait` seconds plus the in-flight request (each request is additionally bounded by `self.deadline`).
+  - Sleeps `0.4` s, then `0.8` s, then `1.5` s, then `2.5` s between subsequent polls (no sleep right after selecting files); the loop runs for up to `cache_wait` seconds plus the in-flight request (each request is additionally bounded by `self.deadline`).
   - Logs `=== 開始處理磁力 [<btih first 8>] ===` … `=== … 已快取/待處理 ===`.
 - Raises:
   - `RealDebridError("磁力解析失敗: <filename>")` on `status=="magnet_error"` (after `delete_torrent`).
@@ -623,7 +642,15 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 
 **Contract**: pure regex parse. Behavioral spec in `tests/test_core_logic.py::ParseFileCount` (4 cases). Not called by the sidecar.
 
-### `fetch_magnets(url: str, session, cookies: dict) -> dict`  *([javdb_scraper.py:532](../../../javdb_scraper.py#L532))*
+### `class JavDBSessionPool`  *([javdb_scraper.py:69](../../../javdb_scraper.py#L69))*
+
+Thread-safe, generation-tracked session pool (`max_size: int = 24` default) for HTTP/2 keep-alive reuse in `sidecar/sidecar.py`.
+
+### `_decode_html_response(resp) -> str`  *([javdb_scraper.py:870](../../../javdb_scraper.py#L870))*
+
+**Purpose**: Decode HTTP response bytes directly without invoking `charset-normalizer` heuristics on `resp.text`. Reads `resp.content` (`bytes`/`bytearray`), respects explicit `Content-Type` `charset=` if present (invalid/missing falls back to `utf-8` with `errors="replace"`), and falls back to `resp.text` only when a test mock lacks `bytes` `content`.
+
+### `fetch_magnets(url: str, session, cookies: dict) -> dict`  *([javdb_scraper.py:877](../../../javdb_scraper.py#L877))*
 
 **Purpose**: Fetch a JavDB video page and parse the magnet panel + title + JAV code.
 
@@ -633,7 +660,7 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 - Side effects: **network** GET (`cookies=cookies`, timeout 30s, `allow_redirects=False`); no file I/O. Logging on `javdb_scraper`: success → `INFO "fetch <url> -> HTTP 200 code=<code> magnets=<n> (<s>s)"`; non-200 → `WARNING "fetch <url> -> HTTP <status> location=<Location header, max 200 chars> (<s>s)"`; exception from `session.get` → `WARNING "fetch <url> -> <ExceptionType> (<s>s)"` then re-raise. Never logs cookies, request headers, response body, or exception messages.
 - Raises: lets `requests`/`curl_cffi` exceptions propagate. The sidecar's `cmd_fetch_javdb` catches them in its own `try` and returns `network` / `fetch failed: <ExceptionType>`.
 
-**Calls**: `session.get`, `_parse_retry_after_header`, `parse_javdb_html` (single-pass `_JavDBHTMLParser` over `html.parser` with linear-time comment/script/style-aware pre-slicing and EOF tag auto-closing; no `BeautifulSoup` dependency).
+**Calls**: `session.get`, `_parse_retry_after_header`, `_decode_html_response`, `parse_javdb_html` (sectioned fast-path skipping middle DOM between `title`/`code` and `#magnets-content` while ignoring comments/`<script>`/`<style>`, tuple-based `attrs` lookup without per-tag `dict(attrs)` allocation, and automatic fallback to full-document `_JavDBHTMLParser` on non-standard/truncated layouts; no `BeautifulSoup` dependency).
 
 **Called by**: [`sidecar.py::cmd_fetch_javdb`](../../../sidecar/sidecar.py) (alongside `JavDBSessionPool` for thread-safe HTTP/2 keep-alive session reuse).
 

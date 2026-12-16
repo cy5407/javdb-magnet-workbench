@@ -469,4 +469,32 @@ describe("coverage gap fillers", () => {
     const sorted = sortRows([a, b], "date", "asc");
     expect(sorted.map((r) => r.handle_id)).toEqual(["b", "a"]);
   });
+
+  it("WeakMap cache stays consistent on repeated calls and isolates distinct row objects", () => {
+    const r1 = row({
+      handle_id: "same-id",
+      name: "hhd800.com@SNOS-001 1080p",
+      size: "8.5GB, 2個文件",
+      tags: ["高清", "字幕"],
+      date: "2025-01-01",
+    });
+    const r2 = row({
+      handle_id: "same-id",
+      name: "OTHER-999",
+      size: "1.2GB, 10個文件",
+      tags: ["無碼"],
+      date: "2026-02-02",
+    });
+
+    const fKeyword = { ...defaultFilterState(), keyword: "字幕", min_size_gb: 5 };
+    expect(filterRows([r1], fKeyword)).toEqual([r1]);
+    expect(filterRows([r1], fKeyword)).toEqual([r1]);
+    expect(filterRows([r2], fKeyword)).toEqual([]);
+
+    expect(applyGroupPick([r2, r1], "largest")).toEqual([r1]);
+    expect(applyGroupPick([r2, r1], "smallest")).toEqual([r2]);
+    expect(applyGroupPick([r2, r1], "fewest_files")).toEqual([r1]);
+    expect(sortRows([r2, r1], "size", "asc")).toEqual([r2, r1]);
+    expect(sortRows([r2, r1], "size", "desc")).toEqual([r1, r2]);
+  });
 });

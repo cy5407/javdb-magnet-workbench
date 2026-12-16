@@ -547,5 +547,47 @@ def test_add_offline_logs_summary_item_failure_and_length_mismatch(caplog):
     assert "cid-fake-01" not in text
 
 
+def test_add_offline_urls_reuses_cached_sign_within_ttl_and_refreshes_on_10004():
+    from unittest import mock
+
+    client = p115.P115Client(cookies={"UID": "123456_A1_1", "CID": "cid", "SEID": "seid"})
+    space_calls = 0
+    post_signs = []
+
+    def fake_request(method, url, **kwargs):
+        nonlocal space_calls
+        if "ac=space" in url:
+            space_calls += 1
+            return {"state": True, "sign": f"sign-{space_calls}", "time": 1700000000 + space_calls}
+        if "ac=add_task_urls" in url:
+            sign_used = kwargs["data"]["sign"]
+            post_signs.append(sign_used)
+            # First call with sign-1 succeeds; second call with sign-1 returns 10004 (expired)
+            if len(post_signs) == 2 and sign_used == "sign-1":
+                return {"state": False, "errcode": 10004, "error": "sign expired"}
+            return {
+                "state": True,
+                "result": [{"state": True, "info_hash": "hash1", "errcode": 0}],
+            }
+        raise AssertionError(f"unexpected url: {url}")
+
+    with mock.patch.object(client, "_request_json", side_effect=fake_request):
+        r1 = client.add_offline_urls([("e-1", VALID_ED2K_A)])
+        assert r1["results"][0]["status"] == "added"
+        assert space_calls == 1
+
+        # Second call within TTL reuses sign-1 -> hits 10004 -> refreshes to sign-2 -> succeeds
+        r2 = client.add_offline_urls([("e-2", VALID_ED2K_B)])
+        assert r2["results"][0]["status"] == "added"
+        assert space_calls == 2
+        assert post_signs == ["sign-1", "sign-1", "sign-2"]
+
+        # Third call within TTL reuses refreshed sign-2 without calling ac=space
+        r3 = client.add_offline_urls([("e-3", VALID_ED2K_A)])
+        assert r3["results"][0]["status"] == "added"
+        assert space_calls == 2
+        assert post_signs[-1] == "sign-2"
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -12,6 +12,7 @@ Source-of-truth note:
   的責任，本檔是純 library。
 """
 
+import html
 import logging
 import math
 import os
@@ -75,7 +76,7 @@ class JavDBSessionPool:
     being returned to the pool.
     """
 
-    def __init__(self, max_size: int = 12, factory: Callable = create_session):
+    def __init__(self, max_size: int = 24, factory: Callable = create_session):
         self._max_size = max(1, int(max_size))
         self._factory = factory
         self._pool: queue.LifoQueue = queue.LifoQueue(maxsize=self._max_size)
@@ -173,8 +174,13 @@ _MARKER_OR_SKIP_RE = re.compile(
     r"<!--|<script\b|<style\b|<h2\b|panel-block|magnets-content",
     re.IGNORECASE,
 )
+_MC_OR_SKIP_RE = re.compile(
+    r"<!--|<script\b|<style\b|magnets-content",
+    re.IGNORECASE,
+)
 _END_SCRIPT_RE = re.compile(r"</script\s*>", re.IGNORECASE)
 _END_STYLE_RE = re.compile(r"</style\s*>", re.IGNORECASE)
+_CHARSET_RE = re.compile(r"charset\s*=\s*['\"]?([A-Za-z0-9._-]+)", re.IGNORECASE)
 
 
 def _find_safe_slice_start(html_text: str) -> Optional[int]:
@@ -222,6 +228,105 @@ def _find_safe_slice_start(html_text: str) -> Optional[int]:
     return None
 
 
+def _find_live_magnets_content_start(html_text: str, start_pos: int = 0) -> Optional[int]:
+    """Return the `<` offset of the first live tag mentioning `magnets-content`
+    outside HTML comments, `<script>`, and `<style>` blocks, or None.
+
+    Uses C-level `str.find` to scan over tens of KB of benign HTML in O(N)
+    native speed, falling back to `_MC_OR_SKIP_RE` only when lowercase
+    `magnets-content` is absent.
+    """
+    pos = start_pos
+    length = len(html_text)
+    while pos < length:
+        cand = html_text.find("magnets-content", pos)
+        if cand < 0:
+            # Check case-insensitively in case of uppercase `MAGNETS-CONTENT`.
+            if _MC_OR_SKIP_RE.search(html_text, pos) is None:
+                return None
+            # Rare uppercase path: use the regex scanner.
+            while pos < length:
+                match = _MC_OR_SKIP_RE.search(html_text, pos)
+                if match is None:
+                    return None
+                tok = match.group(0).lower()
+                if tok == "<!--":
+                    end = html_text.find("-->", match.end())
+                    if end < 0:
+                        return None
+                    pos = end + 3
+                    continue
+                if tok == "<script":
+                    end_m = _END_SCRIPT_RE.search(html_text, match.end())
+                    if end_m is None:
+                        return None
+                    pos = end_m.end()
+                    continue
+                if tok == "<style":
+                    end_m = _END_STYLE_RE.search(html_text, match.end())
+                    if end_m is None:
+                        return None
+                    pos = end_m.end()
+                    continue
+                last_gt = html_text.rfind(">", 0, match.start())
+                tag_start = html_text.find("<", last_gt + 1, match.start())
+                if tag_start >= 0:
+                    return tag_start
+                pos = match.end()
+            return None
+
+        # Check if any comment, <script>, or <style> starts in [pos, cand).
+        chunk_lower = html_text[pos:cand].lower()
+        earliest = -1
+        kind = ""
+        c_idx = chunk_lower.find("<!--")
+        if c_idx >= 0:
+            earliest = pos + c_idx
+            kind = "c"
+        for tag_needle, k in (("<script", "s"), ("<style", "st")):
+            search_from = 0
+            nlen = len(tag_needle)
+            while True:
+                t_idx = chunk_lower.find(tag_needle, search_from)
+                if t_idx < 0:
+                    break
+                after_pos = t_idx + nlen
+                if after_pos >= len(chunk_lower) or chunk_lower[after_pos] in " \t\r\n>/":
+                    abs_idx = pos + t_idx
+                    if earliest < 0 or abs_idx < earliest:
+                        earliest = abs_idx
+                        kind = k
+                    break
+                search_from = after_pos
+
+        if earliest >= 0:
+            if kind == "c":
+                end = html_text.find("-->", earliest + 4)
+                if end < 0:
+                    return None
+                pos = end + 3
+            elif kind == "s":
+                end_m = _END_SCRIPT_RE.search(html_text, earliest + 7)
+                if end_m is None:
+                    return None
+                pos = end_m.end()
+            else:
+                end_m = _END_STYLE_RE.search(html_text, earliest + 6)
+                if end_m is None:
+                    return None
+                pos = end_m.end()
+            continue
+
+        last_gt = html_text.rfind(">", 0, cand)
+        tag_start = html_text.find("<", last_gt + 1, cand)
+        if tag_start >= 0:
+            tag_prefix = html_text[tag_start:min(len(html_text), cand + 16)]
+            if re.search(r'\bid\s*=\s*(?:"magnets-content"|\'magnets-content\')', tag_prefix, re.IGNORECASE):
+                return tag_start
+        pos = cand + 15
+    return None
+
+
 class _ParseDone(Exception):
     """Sentinel raised once title, code, and #magnets-content have all closed."""
 
@@ -235,11 +340,18 @@ class _JavDBHTMLParser(HTMLParser):
     auto-closing on truncated HTML).
     """
 
-    def __init__(self):
+    def __init__(
+        self,
+        *,
+        stop_on_header: bool = False,
+        title: Optional[str] = None,
+        code: Optional[str] = None,
+    ):
         super().__init__(convert_charrefs=True)
         self._stack: list[str] = []
-        self.title: Optional[str] = None
-        self.code: Optional[str] = None
+        self._stop_on_header = stop_on_header
+        self.title: Optional[str] = title
+        self.code: Optional[str] = code
         self.magnets: list[dict] = []
 
         # Coalesced text-node buffer for BS4 `get_text(strip=True)` parity.
@@ -310,34 +422,49 @@ class _JavDBHTMLParser(HTMLParser):
         if not attrs and self._link_depth < 0 and self._mname_depth < 0:
             return
 
-        attr_dict = dict(attrs) if attrs else {}
-        cls_raw = attr_dict.get("class")
-        classes = cls_raw.split() if cls_raw else ()
+        cls_raw: Optional[str] = None
+        tag_id: Optional[str] = None
+        href_val: Optional[str] = None
+        if attrs:
+            for k, v in attrs:
+                if k == "class":
+                    cls_raw = v
+                elif k == "id":
+                    tag_id = v
+                elif k == "href":
+                    href_val = v
 
         # 1. Title: first h2.title -> first .current-title
-        if self.title is None:
-            if not self._h2_seen and t == "h2" and "title" in classes:
-                self._h2_seen = True
-                self._h2_depth = depth
-            elif self._h2_depth >= 0 and self._cur_title_depth < 0 and "current-title" in classes:
-                self._cur_title_depth = depth
-                self._title_parts = []
+        if self.title is None and cls_raw:
+            if not self._h2_seen and t == "h2":
+                if "title" in cls_raw and "title" in cls_raw.split():
+                    self._h2_seen = True
+                    self._h2_depth = depth
+            elif self._h2_depth >= 0 and self._cur_title_depth < 0:
+                if "current-title" in cls_raw and "current-title" in cls_raw.split():
+                    self._cur_title_depth = depth
+                    self._title_parts = []
 
         # 2. Code: first .panel-block .value a
-        if self.code is None:
-            if self._panel_depth < 0 and "panel-block" in classes:
-                self._panel_depth = depth
-            elif self._panel_depth >= 0 and self._value_depth < 0 and "value" in classes:
-                self._value_depth = depth
-                self._value_frames = [(depth, [])]
-                self._code_parent_depth = -1
+        if self.code is None and cls_raw:
+            if self._panel_depth < 0:
+                if "panel-block" in cls_raw and "panel-block" in cls_raw.split():
+                    self._panel_depth = depth
+            elif self._panel_depth >= 0 and self._value_depth < 0:
+                if "value" in cls_raw and "value" in cls_raw.split():
+                    self._value_depth = depth
+                    self._value_frames = [(depth, [])]
+                    self._code_parent_depth = -1
+
+        if self._stop_on_header:
+            return
 
         # 3. Magnets: #magnets-content -> .item
         if self._mc_depth < 0:
-            if attr_dict.get("id") == "magnets-content":
+            if tag_id == "magnets-content":
                 self._mc_depth = depth
         elif self._item_depth < 0:
-            if "item" in classes:
+            if cls_raw and "item" in cls_raw and "item" in cls_raw.split():
                 self._item_depth = depth
                 self._cur_item = {
                     "has_mname": False,
@@ -353,35 +480,40 @@ class _JavDBHTMLParser(HTMLParser):
                     "date": "",
                 }
         elif self._cur_item is not None:
-            self._handle_magnet_item_tag(t, depth, attr_dict, classes)
+            self._handle_magnet_item_tag(t, depth, href_val, cls_raw)
 
     def _handle_magnet_item_tag(
-        self, tag: str, depth: int, attr_dict: dict, classes: tuple | list,
+        self, tag: str, depth: int, href_val: Optional[str], cls_raw: Optional[str],
     ) -> None:
         item = self._cur_item
         assert item is not None
-        if not item["has_mname"] and "magnet-name" in classes:
-            item["has_mname"] = True
-            self._mname_depth = depth
+        if not item["has_mname"]:
+            if cls_raw and "magnet-name" in cls_raw and "magnet-name" in cls_raw.split():
+                item["has_mname"] = True
+                self._mname_depth = depth
         elif self._mname_depth >= 0 and not item["has_link"] and tag == "a":
             self._link_depth = depth
             item["has_link"] = True
-            item["href"] = attr_dict.get("href", "") or ""
+            item["href"] = href_val or ""
         elif self._link_depth >= 0 and self._field_depth < 0:
-            if "name" in classes and not item["has_name"]:
-                item["has_name"] = True
-                self._start_field("name", depth)
-            elif "meta" in classes and not item["has_meta"]:
-                item["has_meta"] = True
-                self._start_field("meta", depth)
-            elif "tag" in classes:
-                self._start_field("tag", depth)
-        elif not item["has_date"] and "date" in classes:
-            item["has_date"] = True
-            self._date_depth = depth
-        elif self._date_depth >= 0 and self._field_depth < 0 and not item["has_time"] and "time" in classes:
-            item["has_time"] = True
-            self._start_field("time", depth)
+            if cls_raw and ("name" in cls_raw or "meta" in cls_raw or "tag" in cls_raw):
+                classes = cls_raw.split()
+                if "name" in classes and not item["has_name"]:
+                    item["has_name"] = True
+                    self._start_field("name", depth)
+                elif "meta" in classes and not item["has_meta"]:
+                    item["has_meta"] = True
+                    self._start_field("meta", depth)
+                elif "tag" in classes:
+                    self._start_field("tag", depth)
+        elif not item["has_date"]:
+            if cls_raw and "date" in cls_raw and "date" in cls_raw.split():
+                item["has_date"] = True
+                self._date_depth = depth
+        elif self._date_depth >= 0 and self._field_depth < 0 and not item["has_time"]:
+            if cls_raw and "time" in cls_raw and "time" in cls_raw.split():
+                item["has_time"] = True
+                self._start_field("time", depth)
 
     def _start_field(self, kind: str, depth: int) -> None:
         self._field_kind = kind
@@ -425,6 +557,8 @@ class _JavDBHTMLParser(HTMLParser):
         if self._cur_title_depth == depth:
             self.title = "".join(self._title_parts)
             self._cur_title_depth = -1
+            if self._stop_on_header and self.code is not None:
+                raise _ParseDone
         if self._h2_depth == depth:
             self._h2_depth = -1
 
@@ -433,6 +567,8 @@ class _JavDBHTMLParser(HTMLParser):
             if self._code_parent_depth == frame_depth and self.code is None:
                 self.code = "".join(parts)
                 self._code_parent_depth = -1
+                if self._stop_on_header and self.title is not None:
+                    raise _ParseDone
         if self._value_depth == depth:
             self._value_depth = -1
             self._value_frames.clear()
@@ -476,6 +612,108 @@ class _JavDBHTMLParser(HTMLParser):
                 raise _ParseDone
 
 
+_DIV_TOKEN_RE = re.compile(r"<(/?)div\b([^>]*)>", re.IGNORECASE)
+_FAST_SPAN_TAG_RE = re.compile(r'<span\b[^>]*\bclass="[^"]*\btag\b[^"]*"[^>]*>([^<]*)</span>')
+_FAST_ITEM_RE = re.compile(
+    r'<div\b[^>]*\bclass="[^"]*\bmagnet-name\b[^"]*"[^>]*>'
+    r'\s*<a\b[^>]*\bhref\s*=\s*(?:"([^"]*)"|\'([^\']*)\')[^>]*>'
+    r'\s*<span\b[^>]*\bclass="[^"]*\bname\b[^"]*"[^>]*>([^<]*)</span>'
+    r'\s*<span\b[^>]*\bclass="[^"]*\bmeta\b[^"]*"[^>]*>([^<]*)</span>'
+    r'(.*?)</a>\s*</div>'
+    r'\s*<div\b[^>]*\bclass="[^"]*\bdate\b[^"]*"[^>]*>'
+    r'\s*<span\b[^>]*\bclass="[^"]*\btime\b[^"]*"[^>]*>([^<]*)</span>',
+    re.DOTALL,
+)
+
+
+def _unescape_strip(text: str) -> str:
+    if "&" in text:
+        text = html.unescape(text)
+    return text.strip()
+
+
+def _try_fast_parse_magnets(mc_slice: str) -> Optional[list[dict]]:
+    """Strict whitelist fast-path for standard `#magnets-content` blocks.
+
+    Returns `None` on any non-standard, commented, single-quoted, nested-tag,
+    or truncated markup so the caller safely falls back to `_JavDBHTMLParser`.
+    """
+    depth = 0
+    mc_end = -1
+    item_ranges: list[tuple[int, int]] = []
+    item_start = -1
+
+    for m in _DIV_TOKEN_RE.finditer(mc_slice):
+        if not m.group(1):
+            attrs_str = m.group(2)
+            if depth == 0:
+                if 'id="magnets-content"' not in attrs_str and "id='magnets-content'" not in attrs_str:
+                    return None
+                depth = 1
+            else:
+                depth += 1
+                if depth == 2 and "item" in attrs_str:
+                    if (
+                        'class="item ' in attrs_str
+                        or 'class="item"' in attrs_str
+                        or re.search(r'\bclass\s*=\s*(?:"[^"]*\bitem\b[^"]*"|\'[^\']*\bitem\b[^\']*\')', attrs_str)
+                    ):
+                        item_start = m.start()
+        else:
+            if depth == 0:
+                return None
+            if depth == 2 and item_start >= 0:
+                item_ranges.append((item_start, m.end()))
+                item_start = -1
+            depth -= 1
+            if depth == 0:
+                mc_end = m.end()
+                break
+
+    if mc_end < 0 or not item_ranges:
+        return None
+    mc_body = mc_slice[:mc_end]
+    mc_lower = mc_body.lower()
+    if "<!--" in mc_body or "<script" in mc_lower or "<style" in mc_lower or "/>" in mc_body:
+        return None
+
+    magnets: list[dict] = []
+    for start_i, end_i in item_ranges:
+        item_html = mc_slice[start_i:end_i]
+        if "magnet-name" not in item_html:
+            continue
+        fast_m = _FAST_ITEM_RE.search(item_html)
+        if fast_m is None:
+            return None
+        href_raw = fast_m.group(1) if fast_m.group(1) is not None else (fast_m.group(2) or "")
+        href = html.unescape(href_raw) if "&" in href_raw else href_raw
+        tags_block = fast_m.group(5)
+        if "tag" in tags_block:
+            tags = [_unescape_strip(t) for t in _FAST_SPAN_TAG_RE.findall(tags_block)]
+            if tags_block.count("<span") != len(tags):
+                return None
+        else:
+            tags = []
+        magnets.append({
+            "name": _unescape_strip(fast_m.group(3)),
+            "size": _unescape_strip(fast_m.group(4)),
+            "tags": tags,
+            "date": _unescape_strip(fast_m.group(6)),
+            "magnet": href,
+        })
+    return magnets
+
+
+def _run_parser(parser: _JavDBHTMLParser, text: str) -> _JavDBHTMLParser:
+    try:
+        parser.feed(text)
+        parser.close()
+        parser.finish()
+    except _ParseDone:
+        pass
+    return parser
+
+
 def parse_javdb_html(html_text: str) -> tuple[str, str, list[dict]]:
     """Extract `(title, code, magnets)` from a JavDB detail page HTML string."""
     if not html_text:
@@ -483,15 +721,31 @@ def parse_javdb_html(html_text: str) -> tuple[str, str, list[dict]]:
     start = _find_safe_slice_start(html_text)
     if start is None:
         return "未知", "", []
-    slice_text = html_text[start:] if start > 0 else html_text
 
-    parser = _JavDBHTMLParser()
-    try:
-        parser.feed(slice_text)
-        parser.close()
-        parser.finish()
-    except _ParseDone:
-        pass
+    mc_start = _find_live_magnets_content_start(html_text, start)
+    if mc_start is None:
+        parser = _run_parser(_JavDBHTMLParser(stop_on_header=True), html_text[start:])
+        return (parser.title if parser.title is not None else "未知"), (parser.code or ""), []
+
+    if mc_start > start:
+        header_parser = _run_parser(_JavDBHTMLParser(stop_on_header=True), html_text[start:mc_start])
+        if header_parser.title is not None and header_parser.code is not None:
+            mc_slice = html_text[mc_start:]
+            fast_magnets = _try_fast_parse_magnets(mc_slice)
+            if fast_magnets is not None:
+                return (
+                    header_parser.title if header_parser.title is not None else "未知"
+                ), (header_parser.code or ""), fast_magnets
+            magnets_parser = _run_parser(
+                _JavDBHTMLParser(title=header_parser.title, code=header_parser.code),
+                mc_slice,
+            )
+            return (
+                magnets_parser.title if magnets_parser.title is not None else "未知"
+            ), (magnets_parser.code or ""), magnets_parser.magnets
+
+    slice_text = html_text[start:] if start > 0 else html_text
+    parser = _run_parser(_JavDBHTMLParser(), slice_text)
     title = parser.title if parser.title is not None else "未知"
     code = parser.code or ""
     return title, code, parser.magnets
@@ -587,6 +841,39 @@ def _resolve_javdb_transport_url(url: str) -> str:
     ))
 
 
+def _decode_html_response(resp) -> str:
+    """Decode HTTP response HTML bytes without triggering charset-normalizer.
+
+    Uses `resp.content` directly when it is `bytes`/`bytearray`, honoring a
+    valid `Content-Type` charset parameter and otherwise decoding as UTF-8
+    with `errors="replace"`. Falls back to `resp.text` for mocks that only
+    populate `.text`.
+    """
+    content = getattr(resp, "content", None)
+    if isinstance(content, (bytes, bytearray)):
+        charset = "utf-8"
+        headers = getattr(resp, "headers", None)
+        content_type = None
+        if headers and hasattr(headers, "get"):
+            content_type = headers.get("Content-Type")
+            if content_type is None:
+                content_type = headers.get("content-type")
+            if content_type is None and hasattr(headers, "items"):
+                for k, v in headers.items():
+                    if isinstance(k, str) and k.lower() == "content-type":
+                        content_type = v
+                        break
+        if isinstance(content_type, str):
+            m = _CHARSET_RE.search(content_type)
+            if m:
+                charset = m.group(1)
+        try:
+            return content.decode(charset, errors="replace")
+        except LookupError:
+            return content.decode("utf-8", errors="replace")
+    return resp.text
+
+
 def fetch_magnets(url: str, session, cookies: dict) -> dict:
     start = time.monotonic()
     transport_url = _resolve_javdb_transport_url(url)
@@ -616,7 +903,7 @@ def fetch_magnets(url: str, session, cookies: dict) -> dict:
                 out["retry_after"] = retry_after
         return out
 
-    title, code, magnets = parse_javdb_html(resp.text)
+    title, code, magnets = parse_javdb_html(_decode_html_response(resp))
 
     logger.info("fetch %s -> HTTP 200 code=%s magnets=%d (%.1fs)", url, code, len(magnets), elapsed)
     return {"url": url, "code": code, "title": title, "magnets": magnets, "error": ""}

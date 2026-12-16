@@ -7,6 +7,10 @@
 //      command, dropped immediately after writing to the OS clipboard.
 // The frontend never receives full magnet URIs.
 
+import type { DownloadSettings } from "./downloadTypes";
+
+export type { DownloadSettings };
+
 export type Theme = "light" | "dark";
 
 export interface PathInfo {
@@ -38,6 +42,7 @@ export interface Settings {
   ui: UiSettings;
   rd: RdSettings;
   p115: P115Settings;
+  download?: DownloadSettings;
 }
 
 export interface MagnetRow {

@@ -416,6 +416,9 @@ def _classify_upstream_error(errcode: int, message: str) -> str:
 # P115Client
 # ---------------------------------------------------------------------------
 
+OFFLINE_SIGN_CACHE_TTL_SECS = 45.0
+
+
 class P115Client:
     """Lightweight HTTP client for 115 QR login and offline download APIs."""
 
@@ -424,9 +427,11 @@ class P115Client:
         cookies: Optional[dict[str, str]] = None,
         deadline: Optional[float] = None,
         session: Optional[requests.Session] = None,
+        sign_cache: Optional[dict[str, Any]] = None,
     ):
         self.cookies: dict[str, str] = dict(cookies) if cookies else {}
         self.deadline = deadline
+        self._sign_cache: dict[str, Any] = sign_cache if sign_cache is not None else {}
         if session is not None:
             self.session = session
             self._shared_session = True
@@ -673,6 +678,28 @@ class P115Client:
             raise P115Error("p115_auth_expired", "offline space returned no valid sign")
         return sign.strip(), ts
 
+    def invalidate_sign_cache(self) -> None:
+        self._sign_cache.clear()
+
+    def _get_offline_space(self, force_refresh: bool = False) -> tuple[str, int]:
+        if not force_refresh:
+            cached_sign = self._sign_cache.get("sign")
+            cached_ts = self._sign_cache.get("ts")
+            fetched_mono = self._sign_cache.get("fetched_monotonic")
+            if (
+                isinstance(cached_sign, str)
+                and cached_sign
+                and isinstance(cached_ts, int)
+                and isinstance(fetched_mono, (int, float))
+                and (time.monotonic() - fetched_mono) < OFFLINE_SIGN_CACHE_TTL_SECS
+            ):
+                return cached_sign, cached_ts
+        sign, ts = self._fetch_offline_space()
+        self._sign_cache["sign"] = sign
+        self._sign_cache["ts"] = ts
+        self._sign_cache["fetched_monotonic"] = time.monotonic()
+        return sign, ts
+
     def check_session(self) -> dict[str, Any]:
         uid_raw = self.cookies.get("UID", "")
         self._uid_number()
@@ -698,7 +725,7 @@ class P115Client:
         url = f"{base}/web/lixian/?ct=lixian&ac=add_task_urls"
 
         for sign_attempt in range(2):
-            sign, ts = self._fetch_offline_space()
+            sign, ts = self._get_offline_space(force_refresh=(sign_attempt > 0))
             form: dict[str, Any] = {
                 "uid": uid_num,
                 "sign": sign,
@@ -718,6 +745,7 @@ class P115Client:
                 logger.warning("115 add_task_urls rejected: errcode=%s msg=%s", errcode, msg)
                 if errcode == 10004 and sign_attempt == 0:
                     logger.warning("115 offline sign expired (10004), refreshing ac=space once")
+                    self.invalidate_sign_cache()
                     continue
                 if errcode == 10008:
                     logger.info(

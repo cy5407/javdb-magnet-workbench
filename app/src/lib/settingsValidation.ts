@@ -10,7 +10,10 @@
 // validation is the early gate that surfaces a friendly message before
 // the value is silently clamped.
 
+import { validateDownloadConcurrency } from "./downloadUtils";
 import type { P115QrApp, Settings } from "./types";
+
+export { validateDownloadConcurrency };
 
 export const FILE_PICK_VALUES = ["smart", "largest", "video", "all"] as const;
 export type FilePickValue = (typeof FILE_PICK_VALUES)[number];
@@ -127,6 +130,7 @@ export function validateP115WpPathId(value: string): string | null {
  *   - "ui.scale"
  *   - "p115.qr_app"
  *   - "p115.wp_path_id"
+ *   - "download.max_concurrency"
  * Empty map means draft is valid.
  */
 export function validateSettingsDraft(draft: Settings): Record<string, string> {
@@ -145,5 +149,9 @@ export function validateSettingsDraft(draft: Settings): Record<string, string> {
   if (p115App) errs["p115.qr_app"] = p115App;
   const p115Wp = validateP115WpPathId(draft.p115?.wp_path_id);
   if (p115Wp) errs["p115.wp_path_id"] = p115Wp;
+  if (draft.download !== undefined) {
+    const dc = validateDownloadConcurrency(draft.download.max_concurrency);
+    if (dc) errs["download.max_concurrency"] = dc;
+  }
   return errs;
 }

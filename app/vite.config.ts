@@ -1,7 +1,34 @@
 /// <reference types="vitest" />
+import { execSync } from "node:child_process";
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { defineConfig } from "vite";
 import { svelte } from "@sveltejs/vite-plugin-svelte";
 import { svelteTesting } from "@testing-library/svelte/vite";
+
+function readAppVersion(): string {
+  try {
+    const pkgPath = fileURLToPath(new URL("./package.json", import.meta.url));
+    const pkg = JSON.parse(readFileSync(pkgPath, "utf8")) as { version?: string };
+    return typeof pkg.version === "string" && pkg.version.trim() ? pkg.version.trim() : "dev";
+  } catch {
+    return "dev";
+  }
+}
+
+function readGitShortSha(): string {
+  try {
+    const sha = execSync("git rev-parse --short HEAD", { encoding: "utf8" }).trim();
+    return sha || "dev";
+  } catch {
+    return "dev";
+  }
+}
+
+function formatLocalBuildTime(d = new Date()): string {
+  const pad = (n: number) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
 
 const host = process.env.TAURI_DEV_HOST;
 
@@ -14,6 +41,11 @@ export default defineConfig({
   // off) — it is disabled because App.test.ts wires setup/cleanup in the
   // test file, where the ordering against the Tauri invoke mock is visible.
   plugins: [svelte(), svelteTesting({ autoCleanup: false })],
+  define: {
+    __APP_VERSION__: JSON.stringify(readAppVersion()),
+    __APP_GIT_SHA__: JSON.stringify(readGitShortSha()),
+    __APP_BUILD_TIME__: JSON.stringify(formatLocalBuildTime()),
+  },
   clearScreen: false,
   server: {
     port: 1420,

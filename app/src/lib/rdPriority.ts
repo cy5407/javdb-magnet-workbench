@@ -68,9 +68,43 @@ export interface RdCandidate {
 /** Returns <0 when `a` is the better of two rows that share a date key. */
 type RdTieBreak = (a: MagnetRow, b: MagnetRow) => number;
 
+interface RdRowMetrics {
+  prefixed: boolean;
+  isHd: boolean;
+  dateKey: string;
+  rdClass: RdRowClass;
+}
+
+const rdRowMetricsCache = new WeakMap<MagnetRow, RdRowMetrics>();
+
+function getRdRowMetrics(row: MagnetRow): RdRowMetrics {
+  let cached = rdRowMetricsCache.get(row);
+  if (cached) return cached;
+
+  const lowerName = row.name.toLowerCase();
+  const prefixed = RD_CACHE_PREFIXES.some((p) => lowerName.includes(p));
+  // The sidecar passes the JavDB tag string verbatim. JavDB labels HD
+  // releases as the literal "高清" (zh-Hant) tag.
+  const isHd =
+    row.tags.some((t) => t === "高清" || t.toLowerCase() === "hd") ||
+    hasHdResolution(row.name);
+  const trimmedDate = row.date.trim();
+  const dateKey = trimmedDate === "" ? NO_DATE_KEY : trimmedDate;
+
+  let rdClass: RdRowClass;
+  if (prefixed && isHd) rdClass = "prefix_hd";
+  else if (prefixed) rdClass = "prefix_only";
+  else if (isHd) rdClass = "hd";
+  else if (row.tags.length === 0 && trimmedDate === "") rdClass = "unknown";
+  else rdClass = "plain";
+
+  cached = { prefixed, isHd, dateKey, rdClass };
+  rdRowMetricsCache.set(row, cached);
+  return cached;
+}
+
 export function hasCachePrefix(row: MagnetRow): boolean {
-  const name = row.name.toLowerCase();
-  return RD_CACHE_PREFIXES.some((p) => name.includes(p));
+  return getRdRowMetrics(row).prefixed;
 }
 
 /** True when the release NAME advertises 1080p/2160p/4K/UHD. */
@@ -85,29 +119,16 @@ export function hasHdResolution(name: string): boolean {
  * delegates here so the badge and the filter can never disagree.
  */
 export function isHdRow(row: MagnetRow): boolean {
-  // The sidecar passes the JavDB tag string verbatim. JavDB labels HD
-  // releases as the literal "高清" (zh-Hant) tag.
-  if (row.tags.some((t) => t === "高清" || t.toLowerCase() === "hd")) return true;
-  return hasHdResolution(row.name);
+  return getRdRowMetrics(row).isHd;
 }
 
 /** Sortable upload-date key; missing dates normalize to `NO_DATE_KEY`. */
 export function rdDateKey(row: MagnetRow): string {
-  const date = row.date.trim();
-  return date === "" ? NO_DATE_KEY : date;
+  return getRdRowMetrics(row).dateKey;
 }
 
 export function classifyRow(row: MagnetRow): RdRowClass {
-  const prefixed = hasCachePrefix(row);
-  const hd = isHdRow(row);
-  if (prefixed && hd) return "prefix_hd";
-  if (prefixed) return "prefix_only";
-  if (hd) return "hd";
-  // No metadata at all (pasted magnets) is NOT evidence of low quality, so
-  // it gets its own class instead of being lumped in with `plain` — showing
-  // "low likelihood" for a row we know nothing about would be a fake signal.
-  if (row.tags.length === 0 && row.date.trim() === "") return "unknown";
-  return "plain";
+  return getRdRowMetrics(row).rdClass;
 }
 
 /** Row badge + tooltip, or null for classes that carry no signal. */
@@ -163,13 +184,14 @@ export function pickRdCandidate(
   let bestAnyKey = "";
 
   for (const row of rows) {
-    const prefixed = hasCachePrefix(row);
+    const metrics = getRdRowMetrics(row);
+    const prefixed = metrics.prefixed;
     // Once a tier-1 candidate exists, rows without a prefix can never win.
     if (bestPrefixHd && !prefixed) continue;
 
-    const hd = isHdRow(row);
+    const hd = metrics.isHd;
     if (prefixed && hd) {
-      const key = rdDateKey(row);
+      const key = metrics.dateKey;
       if (!bestPrefixHd || isBetterEarliest(row, key, bestPrefixHd, bestPrefixHdKey, tieBreak)) {
         bestPrefixHd = row;
         bestPrefixHdKey = key;
@@ -180,7 +202,7 @@ export function pickRdCandidate(
     if (bestPrefixHd) continue;
 
     if (hd) {
-      const key = rdDateKey(row);
+      const key = metrics.dateKey;
       if (!bestHd || isBetterEarliest(row, key, bestHd, bestHdKey, tieBreak)) {
         bestHd = row;
         bestHdKey = key;
@@ -190,7 +212,7 @@ export function pickRdCandidate(
 
     if (bestHd) continue;
 
-    const key = rdDateKey(row);
+    const key = metrics.dateKey;
     if (prefixed) {
       if (!bestPrefixed || isBetterEarliest(row, key, bestPrefixed, bestPrefixedKey, tieBreak)) {
         bestPrefixed = row;

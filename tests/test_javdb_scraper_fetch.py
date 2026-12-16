@@ -582,6 +582,10 @@ class SessionPoolTests(unittest.TestCase):
         self.assertIsNot(s3, s2)
         self.assertEqual(s2.close.call_count, 2)
 
+    def test_default_max_size_is_24(self):
+        pool = JavDBSessionPool(factory=lambda: (mock.MagicMock(), "curl_cffi"))
+        self.assertEqual(pool._max_size, 24)
+
 
 class FetchMagnetsRetryAfterTests(unittest.TestCase):
     def test_429_and_503_numeric_retry_after_attached(self):
@@ -672,6 +676,57 @@ class LazyRequestsImportTests(unittest.TestCase):
         self.assertNotIn("requests", js.__dict__)
         self.assertFalse(hasattr(js, "AdaptiveRateLimiter"))
         self.assertFalse(hasattr(js, "fetch_magnets_batch"))
+
+
+class DecodeHtmlResponseTests(unittest.TestCase):
+    def test_fetch_magnets_decodes_utf8_bytes_without_touching_resp_text(self):
+        class BytesOnlyResp:
+            status_code = 200
+            headers = {"Content-Type": "text/html; charset=utf-8"}
+            content = _SUCCESS_HTML.encode("utf-8")
+
+            @property
+            def text(self):
+                raise AssertionError("resp.text must not be accessed when resp.content is bytes")
+
+        session = mock.MagicMock()
+        session.get.return_value = BytesOnlyResp()
+        result = fetch_magnets("https://javdb.com/v/x", session, {})
+        self.assertEqual(result["error"], "")
+        self.assertEqual(result["title"], "SNOS-192 Sample Title")
+        self.assertEqual(result["code"], "SNOS-192")
+        self.assertEqual(len(result["magnets"]), 2)
+
+    def test_decode_html_response_charset_and_fallbacks(self):
+        from javdb_scraper import _decode_html_response
+
+        class Resp:
+            def __init__(self, content, headers=None, text=""):
+                self.content = content
+                self.headers = headers or {}
+                self._text = text
+
+            @property
+            def text(self):
+                return self._text
+
+        # Explicit non-UTF-8 charset in Content-Type
+        big5_html = "<title>中文測試</title>".encode("big5")
+        self.assertEqual(
+            _decode_html_response(Resp(big5_html, {"content-type": "text/html; charset=big5"})),
+            "<title>中文測試</title>",
+        )
+        # Invalid charset falls back to utf-8
+        utf8_bytes = bytearray("<div>合法UTF8</div>".encode("utf-8"))
+        self.assertEqual(
+            _decode_html_response(Resp(utf8_bytes, {"Content-Type": "text/html; charset=invalid-xyz"})),
+            "<div>合法UTF8</div>",
+        )
+        # Non-bytes content falls back to resp.text
+        self.assertEqual(
+            _decode_html_response(Resp(None, {}, text="fallback-text")),
+            "fallback-text",
+        )
 
 
 if __name__ == "__main__":

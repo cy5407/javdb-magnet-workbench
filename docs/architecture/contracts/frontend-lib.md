@@ -64,7 +64,7 @@ row classes), not only through `magnetUtils.ts`.
 | `magnetUtils.ts` | `parseSizeGb`, `parseFileCount`, `isManualGroup`, `matchesKeyword`, `isHd`, `filterRows`, `pickRdReadyRow`, `applyGroupPick`, `sortRows`, `processGroupRows`, `dedupeByHandleId` | — (`pickRdReadyRow` returns `RdCandidate`, which is re-imported from `rdPriority.ts`, not re-exported here) |
 | `rdPriority.ts` | `RD_CACHE_PREFIXES`, `hasCachePrefix`, `hasHdResolution`, `isHdRow`, `rdDateKey`, `classifyRow`, `rdBadge`, `pickRdCandidate`, `summarizeRdLikelihood` | `RdRowClass`, `RdPickTier`, `RdCandidate` |
 | `scraper.ts` | `DEFAULT_CONCURRENT_SCRAPE_WORKERS`, `CONCURRENT_DELAY_RANGE_MS`, `CONCURRENT_RETRY_WAIT_RANGE_MS`, `MAX_RETRY_AFTER_MS`, `DEFAULT_CF_BLOCK_TRIP_THRESHOLD`, `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE`, `isRateLimitError`, `isCloudflareBlockError`, `parseRetryAfterMs`, `randomDelayMs`, `parseUrlBatch`, `parseMagnetBatch`, `applyScrapeProgressForRun`, `scrapeBatch` | `JitterFn`, `SleepFn`, `ScrapeProgressEvent`, `ScrapeUiSnapshot`, `ScrapeOptions` |
-| `rdSender.ts` | `collectDownloadLinksFromRow`, `sortCompletedRowsByCompletionTime`, `buildRdDisplayRows`, `formatCompletedAt`, `sendBatch`, `applyRetryEventToProgressRows`, `retryPending`, `rdErrorMessage` | `RdSendOptions`, `RdSendItem`, `RdSendBatchEvent`, `RdSendBatchOptions`, `RdRetryEvent`, `RdRetryOptions` |
+| `rdSender.ts` | `DEFAULT_RD_SEND_CONCURRENCY`, `DEFAULT_RD_RETRY_CONCURRENCY`, `DEFAULT_RD_RATE_LIMIT_COOLDOWN_MS`, `collectDownloadLinksFromRow`, `sortCompletedRowsByCompletionTime`, `buildRdDisplayRows`, `formatCompletedAt`, `sendBatch`, `applyRetryEventToProgressRows`, `retryPending`, `rdErrorMessage` | `RdSendOptions`, `RdSendItem`, `RdSendBatchEvent`, `RdSendBatchOptions`, `RdRetryEvent`, `RdRetryOptions` |
 | `ed2k.ts` | `MAX_ED2K_URI_LEN`, `MAX_ED2K_FILE_SIZE`, `parseEd2kUri`, `isValidEd2kUri`, `parseEd2kKey`, `parseMixedLinks` | `ParsedEd2k`, `MixedLinksResult` |
 | `qrSvg.ts` | `encodeQrMatrix`, `encodeQrSvgData`, `renderQrSvg` | `QrMatrix`, `QrSvgData` |
 | `p115Sender.ts` | `MAX_P115_BATCH_SIZE`, `MAX_P115_FRONTEND_BATCH`, `P115_CHUNK_DELAY_MIN_MS`, `P115_CHUNK_DELAY_MAX_MS`, `P115_CIRCUIT_BREAK_CODES`, `isP115CircuitBreakCode`, `sendP115OfflineBatch`, `p115ErrorMessage` | `P115BatchProgressEvent`, `P115BatchSummary`, `P115SendBatchOptions` |
@@ -366,7 +366,7 @@ from Vite. Nothing here participates in any call trace.
 
 ### 3.3 `app/src/lib/magnetUtils.ts`
 
-Pure helpers; no Tauri, no DOM, no network. All return *new* arrays — never mutate inputs.
+Pure helpers; no Tauri, no DOM, no network. All return *new* arrays — never mutate inputs. Per-row parsed metrics (`sizeGb`, `fileCount`, `searchHaystack`) are memoized in a module-level `WeakMap<MagnetRow, MagnetRowMetrics>` (`magnetRowMetricsCache`) so repeated `filterRows` / `applyGroupPick` / `sortRows` calls are O(1) per row without leaking memory across scrapes.
 
 Module-level private regexes ([magnetUtils.ts:20-23](app/src/lib/magnetUtils.ts:20)), all with
 bounded quantifiers so Sonar's super-linear-backtracking rule cannot fire:
@@ -681,7 +681,7 @@ manual rows: no narrowing happens there to justify one.
 - `filterRows`, `applyGroupPick`, `sortRows`, `isManualGroup`.
 
 **Called by**:
-- `App.svelte` lines 577 (`groupProcessedRowsMap` derived) and 583 (`processedRows` fallback) —
+- `App.svelte` (`groupProcessedCacheMap` derived at line 797 and `processedRows` fallback) —
   search [App.svelte](app/src/App.svelte) for `processGroupRows`.
 - `magnetUtils.test.ts`.
 
@@ -714,7 +714,10 @@ write / RD send.
 
 Local heuristics for "which magnet is Real-Debrid most likely to already have cached?". Pure;
 no Tauri, no DOM, no network — and a LEAF: it imports only `./types`, never `./magnetUtils`
-(§1.2).
+(§1.2). Per-row classification metrics (`prefixed`, `isHd`, `dateKey`, `rdClass`) are memoized
+in a module-level `WeakMap<MagnetRow, RdRowMetrics>` (`rdRowMetricsCache`) so `hasCachePrefix`,
+`isHdRow`, `rdDateKey`, `classifyRow`, and `pickRdCandidate` avoid repeated regex and
+`.toLowerCase()` passes on immutable `MagnetRow` instances.
 
 **This cannot be an API lookup.** RD removed `/torrents/instantAvailability` in 2024 and the
 sidecar's `realdebrid.py` has no cache-probe endpoint, so every value produced here is a guess
@@ -995,13 +998,13 @@ either class would nag the user about batches with nothing wrong with them.
 
 ### 3.5 `app/src/lib/scraper.ts`
 
-Batch driver for `fetch_javdb`. Supports both sequential mode (`concurrency === 1`, default when omitted for unit-test stability) and AIMD high-concurrency anti-blocking mode (`concurrency > 1`; production `App.svelte` uses `DEFAULT_CONCURRENT_SCRAPE_WORKERS = 8` with `CONCURRENT_DELAY_RANGE_MS = [60, 180]` and `CONCURRENT_RETRY_WAIT_RANGE_MS = [2500, 5000]`).
+Batch driver for `fetch_javdb`. Supports both sequential mode (`concurrency === 1`, default when omitted for unit-test stability) and AIMD high-concurrency anti-blocking mode (`concurrency > 1`; production `App.svelte` uses `DEFAULT_CONCURRENT_SCRAPE_WORKERS = 16` with `CONCURRENT_DELAY_RANGE_MS = [60, 180]` and `CONCURRENT_RETRY_WAIT_RANGE_MS = [2500, 5000]`).
 Imports `invoke`, `./errText` and types from `./types`.
 
 Module-level constants ([scraper.ts:18-44](app/src/lib/scraper.ts:18)):
 - `DELAY_MIN_MS = 3000`, `DELAY_MAX_MS = 6000` — sequential default between-request jitter range.
 - `RETRY_WAIT_MIN_MS = 10000`, `RETRY_WAIT_MAX_MS = 15000` — sequential default back-off range after a rate-limit error.
-- Exported production high-concurrency profile: `DEFAULT_CONCURRENT_SCRAPE_WORKERS = 8`, `CONCURRENT_DELAY_RANGE_MS = [60, 180]`, `CONCURRENT_RETRY_WAIT_RANGE_MS = [2500, 5000]`.
+- Exported production high-concurrency profile: `DEFAULT_CONCURRENT_SCRAPE_WORKERS = 16`, `CONCURRENT_DELAY_RANGE_MS = [60, 180]`, `CONCURRENT_RETRY_WAIT_RANGE_MS = [2500, 5000]`.
 - `MAX_RETRY_AFTER_MS = 60_000` — upper bound (ms) for server-supplied `Retry-After` delays extracted via `parseRetryAfterMs`.
 - `DEFAULT_CF_BLOCK_TRIP_THRESHOLD = 3`, `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE` — consecutive HTTP 403 Cloudflare block threshold and user-facing abort message when the circuit breaker trips (resets to 0 on any 200 OK).
 - `RATE_LIMIT_PATTERNS` — case-insensitive regex array (`\b429\b`, `\b503\b`, `rate[\s-]?limit`, `cloudflare`, `too many requests`, `service unavailable`) for retryable rate-limit / throttle errors.
@@ -1014,7 +1017,7 @@ Module-level private values:
 - `clampRetryAfterMs(retryAfterMs)` ([scraper.ts:181-185](app/src/lib/scraper.ts:181)) — private helper returning `Math.min(retryAfterMs, MAX_RETRY_AFTER_MS)` when positive, else `null`.
 - `applyRetryAfterFloor(baseWaitMs, explicitMs)` ([scraper.ts:187-192](app/src/lib/scraper.ts:187)) — private helper returning `Math.max(baseWaitMs, explicitMs)` when `explicitMs !== null`, else `baseWaitMs`; shared by `AdaptiveConcurrencyGate.recordThrottle` and `fetchGroupWithRetry`.
 - `CloudflareCircuitBreaker` ([scraper.ts:305-331](app/src/lib/scraper.ts:305)) — private consecutive-403 tracker shared by sequential and concurrent modes; trips once consecutive 403s reach `cfBlockTripThreshold` (default 3; 0 disables), waking all waiting/sleeping workers and settling unlaunched URLs with `CLOUDFLARE_CIRCUIT_BREAKER_MESSAGE`.
-- `AdaptiveConcurrencyGate` ([scraper.ts:340-473](app/src/lib/scraper.ts:340)) — private AIMD worker gate with epoch-coalesced throttle halving, shared global cooldown (using monotonic `performance.now()` by default, honoring server `Retry-After` as a lower bound `max(backoff, retryAfter)` up to 60s via `clampRetryAfterMs`/`applyRetryAfterFloor` without letting tiny values undercut `retryWaitRange`, extending cooldown on larger same-wave `Retry-After`, and enforcing a fresh `retryWaitRange` cooldown when a late same-epoch throttle lands after an expired cooldown), jittered launch staggering from the first dispatch onward, slot-bounded waiter wakeup (`pendingWakeups`), circuit-breaker awareness, and `abortAllWaiters()`.
+- `AdaptiveConcurrencyGate` ([scraper.ts:340](app/src/lib/scraper.ts:340)) — private AIMD worker gate with epoch-coalesced throttle halving, dynamic `staggerScale` (starts at `1`, halves down to `0.125` floored at `[10, 30]`ms after `activeLimit` consecutive successes without inflating smaller test `delayRange`s, and doubles up to `4x` on 429/503/403), shared global cooldown (using monotonic `performance.now()` by default, honoring server `Retry-After` as a lower bound `max(backoff, retryAfter)` up to 60s via `clampRetryAfterMs`/`applyRetryAfterFloor` without letting tiny values undercut `retryWaitRange`, extending cooldown on larger same-wave `Retry-After`, and enforcing a fresh `retryWaitRange` cooldown when a late same-epoch throttle lands after an expired cooldown), jittered launch staggering from the first dispatch onward, slot-bounded waiter wakeup (`pendingWakeups`), circuit-breaker awareness, and `abortAllWaiters()`.
 - `defaultFetcher` ([scraper.ts:196-197](app/src/lib/scraper.ts:196)) — wraps `invoke<FetchResult>("fetch_javdb", { url, batchId })`.
 - `nextScrapeBatchId` ([scraper.ts:204](app/src/lib/scraper.ts:204)) — process-local monotonic counter (`"scrape-<n>"` shared by every URL/retry in one `scrapeBatch` call).
 
@@ -1172,9 +1175,7 @@ newer 擷取 or a clear) can never write into the current `groups`.
 **Calls**: `Array.prototype.slice`.
 
 **Called by**:
-- `App.svelte` `startScrape` `onProgress` callback (line 395) — search
-  [App.svelte](app/src/App.svelte) for `applyScrapeProgressForRun`.
-- `scraper.test.ts`.
+- `scraper.test.ts` (exported pure reducer; `App.svelte` now uses `flushScrapeEvents` for 50ms batched progress application).
 
 ---
 
@@ -1254,7 +1255,7 @@ or via the `AdaptiveConcurrencyGate` worker pool (`concurrency >= 2`).
 
 #### Interface `ScrapeUiSnapshot` *(scraper.ts:141-144)*
 - `groups: ScrapedGroup[]`, `scrapeProgress: { done: number; total: number }` — the slice of
-  App.svelte state `applyScrapeProgressForRun` reduces over.
+  pure reducer `applyScrapeProgressForRun` (used by unit tests; `App.svelte` uses `flushScrapeEvents`).
 
 #### Interface `ScrapeOptions` *(scraper.ts:161-179)*
 Documented above as part of `scrapeBatch` params.
@@ -1367,7 +1368,12 @@ Module-level private wrappers:
     - `fetcher?` — test seam (default = `defaultFetcher`).
     - `concurrency?: number` — default `1` (strictly sequential, in order). `>= 2` runs a pool of
       `min(concurrency, items.length)` workers pulling the next index; rows still land at their
-      own index. App.svelte does not pass it (sequential).
+      own index. `App.svelte` passes `DEFAULT_RD_SEND_CONCURRENCY = 6`.
+    - `rateLimitCooldownMs?: number`, `sleep?`, `now?` — when any worker receives
+      `rd_rate_limited`, sibling workers wait for the shared cooldown (default
+      `DEFAULT_RD_RATE_LIMIT_COOLDOWN_MS = 2000`) before starting the next item; default
+      `defaultAbortableSleep` binds `opts.signal` abort so cooldown waits wake up immediately on
+      cancel; `sleep`/`now` are injectable test seams.
 - Returns: `Promise<RdSendProgress[]>` — final array (same length and order as `items`).
 - Side effects: invokes `rd_send_magnet` once per started item.
 - Errors: never throws (per-item errors are captured into `row.error_code`).
@@ -1412,13 +1418,15 @@ the latest outcome — caller is responsible for rebuilding any in-memory list v
     - `"missing"` → `{ kind }`
     - `"error"` → `{ kind, error_code }`
   - `opts?: RdRetryOptions`:
-    - `signal?: AbortSignal` — checked at top of each iteration.
+    - `signal?: AbortSignal` — checked at top of each iteration / before each worker dispatch.
     - `fetcher?` — default = `defaultCheckFetcher`.
+    - `concurrency?: number` — default `1` (sequential). When `> 1`, runs a bounded worker pool
+      of `min(concurrency, entries.length)` workers (`App.svelte` passes `DEFAULT_RD_RETRY_CONCURRENCY = 6`).
 - Returns: `Promise<void>` — resolves after every entry has been polled (or the signal aborts).
 - Side effects: invokes `rd_check_pending` once per entry (Rust updates / removes the
   `pending_torrents.json` entry as a side effect).
 - Errors: never throws (per-entry errors become `result: { kind: "error", error_code }`).
-- Async: yes. Strictly sequential.
+- Async: yes. Sequential when `concurrency <= 1`, bounded concurrent pool when `> 1`.
 
 **Calls**:
 - `@tauri-apps/api/core::invoke('rd_check_pending', { torrentId, strategy })` via
@@ -1808,16 +1816,9 @@ Maps 115 / RPC error codes (`p115_not_logged_in`, `p115_cookies_invalid`, `p115_
 
 ### 4.3 How does the frontend learn about backend events?
 
-- **It polls.** No `listen('event-name', …)` subscriptions exist in any `lib/*` module. The
-  pattern is uniformly:
-  1. Caller invokes a Rust command (`fetch_javdb`, `rd_send_magnet`, `rd_check_pending`).
-  2. Rust runs synchronously (from the WebView's POV — the actual sidecar work may be async
-     internally, but the command resolves only when settled).
-  3. Frontend awaits in a sequential loop and emits progress between iterations.
-- App.svelte registers no `listen(...)` calls either (it does not import
-  `@tauri-apps/api/event`).
-- The `signal: AbortSignal` pattern is how the UI requests cancellation; there is no
-  backend-initiated event push into the lib layer.
+- **Scraping & RD batch drivers poll** via sequential `invoke(...)` loops; no `listen('event-name', …)` subscriptions exist in any `lib/*` module.
+- **Download Manager pushes events**: `App.svelte` imports `listen` from `@tauri-apps/api/event` and subscribes to `download://progress` and `download://state` (see `app-svelte.md`), updating `DownloadItem[]` state via `applyProgressEvent` ([downloadUtils.ts:158](app/src/lib/downloadUtils.ts:158)).
+- The `signal: AbortSignal` pattern is how the UI requests cancellation for scraping/RD loops; download cancellation goes through `download_cancel` / `download_pause`.
 
 ### 4.4 Test-injection pattern
 
@@ -1826,3 +1827,17 @@ All three batch drivers expose an injectable `fetcher` (and `scrapeBatch` also i
 injectable `completedAt`) so that unit tests can run without a Tauri runtime. The default fetcher is a closed-over
 arrow function that calls `invoke(...)` — production code paths do not see the seam, and the
 seams have no side effect other than the `invoke` call itself.
+
+---
+
+### 4.5 Download Manager Libs (`downloadTypes.ts`, `downloadUtils.ts`, `settingsValidation.ts`)
+
+- **`app/src/lib/downloadTypes.ts`**:
+  - Constants: `DEFAULT_DOWNLOAD_CONCURRENCY = 2`, `MIN_DOWNLOAD_CONCURRENCY = 1`, `MAX_DOWNLOAD_CONCURRENCY = 5` ([downloadTypes.ts:1-3](app/src/lib/downloadTypes.ts:1)).
+  - Types/Interfaces: `DownloadSettings`, `DownloadStatus`, `DownloadErrorCode`, `DownloadItem`, `DownloadEnqueueInput`, `DownloadProgressItem`, `DownloadProgressEvent`, `DownloadStateReason`, `DownloadStateEvent` ([downloadTypes.ts:5-92](app/src/lib/downloadTypes.ts:5)).
+- **`app/src/lib/downloadUtils.ts`** (pure, zero Tauri/DOM dependencies):
+  - Formatting & math: `formatFileSize` ([downloadUtils.ts:32](app/src/lib/downloadUtils.ts:32)), `formatSpeed` ([downloadUtils.ts:41](app/src/lib/downloadUtils.ts:41)), `formatEta` ([downloadUtils.ts:50](app/src/lib/downloadUtils.ts:50)), `calcProgressPercent` ([downloadUtils.ts:66](app/src/lib/downloadUtils.ts:66)).
+  - Localization & labels: `downloadStatusLabel` ([downloadUtils.ts:73](app/src/lib/downloadUtils.ts:73)), `downloadErrorMessage` ([downloadUtils.ts:93](app/src/lib/downloadUtils.ts:93)).
+  - State & summary: `applyProgressEvent` ([downloadUtils.ts:158](app/src/lib/downloadUtils.ts:158)), `formatDownloadsBadge` ([downloadUtils.ts:181](app/src/lib/downloadUtils.ts:181)), `summarizeDownloads` ([downloadUtils.ts:194](app/src/lib/downloadUtils.ts:194)), `collectAllDownloadUrls` ([downloadUtils.ts:224](app/src/lib/downloadUtils.ts:224)), `validateDownloadConcurrency` ([downloadUtils.ts:238](app/src/lib/downloadUtils.ts:238)).
+- **`app/src/lib/settingsValidation.ts`**:
+  - `validateSettingsDraft(draft)` ([settingsValidation.ts:136](app/src/lib/settingsValidation.ts:136)) validates `draft.download.max_concurrency` via `validateDownloadConcurrency` and sets `errs["download.max_concurrency"]` when invalid ([settingsValidation.ts:152-154](app/src/lib/settingsValidation.ts:152)).

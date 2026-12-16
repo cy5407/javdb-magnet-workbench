@@ -1,9 +1,20 @@
 <script lang="ts">
-  import { onDestroy, onMount } from "svelte";
+  import { onDestroy, onMount, tick } from "svelte";
   import { invoke } from "@tauri-apps/api/core";
+  import { listen, type UnlistenFn } from "@tauri-apps/api/event";
   import { createFlashController } from "./lib/flashAction";
   import {
-    applyScrapeProgressForRun,
+    DEFAULT_DOWNLOAD_CONCURRENCY,
+    type DownloadItem,
+    type DownloadProgressEvent,
+    type DownloadStateEvent,
+  } from "./lib/downloadTypes";
+  import {
+    applyProgressEvent,
+    collectAllDownloadUrls,
+    formatDownloadsBadge,
+  } from "./lib/downloadUtils";
+  import {
     CONCURRENT_DELAY_RANGE_MS,
     CONCURRENT_RETRY_WAIT_RANGE_MS,
     DEFAULT_CONCURRENT_SCRAPE_WORKERS,
@@ -42,6 +53,8 @@
     applyRetryEventToProgressRows,
     buildRdDisplayRows,
     collectDownloadLinksFromRow,
+    DEFAULT_RD_RETRY_CONCURRENCY,
+    DEFAULT_RD_SEND_CONCURRENCY,
     rdErrorMessage,
     retryPending,
     sendBatch,
@@ -88,6 +101,7 @@
   import QuickPasteModal from "./components/QuickPasteModal.svelte";
   import JavdbWorkspace from "./components/JavdbWorkspace.svelte";
   import RdTasksView from "./components/RdTasksView.svelte";
+  import DownloadsView from "./components/DownloadsView.svelte";
   import P115View from "./components/P115View.svelte";
   import SettingsView, { type SettingsSection } from "./components/SettingsView.svelte";
 
@@ -195,6 +209,20 @@
   let retryAbort: AbortController | null = null;
   let pendingMessage = $state<{ kind: "ok" | "info" | "error"; text: string } | null>(null);
 
+  // ---- Local Downloads state -----------------------------------------
+  let downloadItems = $state<DownloadItem[]>([]);
+  let downloadBusy = $state(false);
+  let downloadStatusMessage = $state<{ kind: "ok" | "info" | "error"; text: string } | null>(null);
+  let disposed = false;
+  let unlistenDownloadProgress: UnlistenFn | null = null;
+  let unlistenDownloadState: UnlistenFn | null = null;
+
+  let downloadDir = $derived(settings?.download?.download_dir ?? "");
+  let downloadMaxConcurrency = $derived(
+    settings?.download?.max_concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY,
+  );
+  let downloadsBadgeText = $derived(formatDownloadsBadge(downloadItems));
+
   // ---- Legacy import & JavDB cookies state ---------------------------
   let legacyPath = $state("");
   let legacyPreview = $state<LegacyImportPreview | null>(null);
@@ -266,10 +294,16 @@
 
   const flash = createFlashController();
   onDestroy(() => {
+    disposed = true;
+    unlistenDownloadProgress?.();
+    unlistenDownloadState?.();
+    unlistenDownloadProgress = null;
+    unlistenDownloadState = null;
     flash.dispose();
     p115QrAbort?.abort();
     p115SendAbort?.abort();
     scrapeAbort?.abort();
+    scrapeRunId += 1;
     rdSendAbort?.abort();
     retryAbort?.abort();
     for (const t of toastTimers.values()) clearTimeout(t);
@@ -300,6 +334,10 @@
         qr_app: s.p115?.qr_app ?? DEFAULT_P115_QR_APP,
         wp_path_id: s.p115?.wp_path_id ?? "",
       },
+      download: {
+        download_dir: s.download?.download_dir ?? "",
+        max_concurrency: s.download?.max_concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY,
+      },
     };
   }
 
@@ -310,6 +348,10 @@
       p115: {
         qr_app: raw.p115?.qr_app ?? DEFAULT_P115_QR_APP,
         wp_path_id: raw.p115?.wp_path_id ?? "",
+      },
+      download: {
+        download_dir: raw.download?.download_dir ?? "",
+        max_concurrency: raw.download?.max_concurrency ?? DEFAULT_DOWNLOAD_CONCURRENCY,
       },
     };
     settings = s;
@@ -375,6 +417,37 @@
       }
     } catch (e) {
       console.warn("get_legacy_default_dir failed:", e);
+    }
+
+    try {
+      const uProgress = await listen<DownloadProgressEvent>("download://progress", (event) => {
+        downloadItems = applyProgressEvent(downloadItems, event.payload);
+      });
+      if (disposed) {
+        uProgress();
+      } else {
+        unlistenDownloadProgress = uProgress;
+      }
+
+      const uState = await listen<DownloadStateEvent>("download://state", (event) => {
+        downloadItems = event.payload.items;
+        if (event.payload.reason === "disk_full_circuit_break") {
+          pushToast("error", "磁碟空間不足，已自動暫停其餘排隊下載任務。");
+        }
+      });
+      if (disposed) {
+        uState();
+      } else {
+        unlistenDownloadState = uState;
+      }
+    } catch (e) {
+      console.warn("download event listen failed:", e);
+    }
+
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_list");
+    } catch (e) {
+      console.warn("download_list failed:", e);
     }
 
     await refreshCookiesStatus();
@@ -640,18 +713,47 @@
     const controller = new AbortController();
     scrapeAbort = controller;
 
+    // Batch rapid onProgress events (50ms window) to avoid O(N^2) reactive
+    // recomputation on every single URL completion, then flush synchronously on finish.
+    const pendingScrapeEvents: ScrapeProgressEvent[] = [];
+    let scrapeFlushTimer: ReturnType<typeof setTimeout> | null = null;
+
+    const flushScrapeEvents = () => {
+      if (scrapeFlushTimer !== null) {
+        clearTimeout(scrapeFlushTimer);
+        scrapeFlushTimer = null;
+      }
+      if (pendingScrapeEvents.length === 0) return;
+      const batch = pendingScrapeEvents.splice(0, pendingScrapeEvents.length);
+      if (scrapeRunId !== runId) return;
+
+      const nextGroups = groups.slice();
+      let nextProgress = scrapeProgress;
+      const newMagnets: MagnetRow[] = [];
+      for (const ev of batch) {
+        nextGroups[ev.index - 1] = ev.group;
+        nextProgress = { done: ev.done ?? ev.index, total: ev.total };
+        if (ev.group.result) {
+          for (const m of ev.group.result.magnets) {
+            newMagnets.push(m);
+          }
+        }
+      }
+      groups = nextGroups;
+      scrapeProgress = nextProgress;
+      if (newMagnets.length > 0) {
+        rememberSelectableRows(newMagnets);
+      }
+    };
+
     try {
       await scrapeBatch(
         urls,
         (ev: ScrapeProgressEvent) => {
-          const current = { groups, scrapeProgress };
-          const next = applyScrapeProgressForRun(current, ev, scrapeRunId, runId);
-          if (next !== current) {
-            groups = next.groups;
-            scrapeProgress = next.scrapeProgress;
-            if (ev.group.result) {
-              rememberSelectableRows(ev.group.result.magnets);
-            }
+          if (scrapeRunId !== runId) return;
+          pendingScrapeEvents.push(ev);
+          if (scrapeFlushTimer === null) {
+            scrapeFlushTimer = setTimeout(flushScrapeEvents, 50);
           }
         },
         {
@@ -662,6 +764,7 @@
         },
       );
     } finally {
+      flushScrapeEvents();
       if (scrapeRunId === runId) {
         isScraping = false;
         scrapeAbort = null;
@@ -740,16 +843,42 @@
   }
 
   // ---- Derived filter / sort / selection -----------------------------
-  let groupProcessedRowsMap = $derived.by(() => {
-    const map = new Map<string, MagnetRow[]>();
+  interface GroupProcessCacheEntry {
+    key: string;
+    rows: MagnetRow[];
+    rdCandidate: RdCandidate | null;
+  }
+
+  const groupProcessCache = new WeakMap<ScrapedGroup, GroupProcessCacheEntry>();
+
+  function getGroupProcessKey(): string {
+    return `${filter.keyword}\0${filter.hd_only ? 1 : 0}\0${filter.min_size_gb ?? ""}\0${filter.max_size_gb ?? ""}\0${filter.group_pick}\0${sortColumn ?? ""}\0${sortDirection}`;
+  }
+
+  function getOrComputeGroupEntry(g: ScrapedGroup, key: string): GroupProcessCacheEntry {
+    const cached = groupProcessCache.get(g);
+    if (cached && cached.key === key) return cached;
+    const rows = processGroupRows(g, filter, sortColumn, sortDirection);
+    const rdCandidate = pickRdReadyRow(rows);
+    const entry: GroupProcessCacheEntry = { key, rows, rdCandidate };
+    groupProcessCache.set(g, entry);
+    return entry;
+  }
+
+  let groupProcessedCacheMap = $derived.by(() => {
+    const key = getGroupProcessKey();
+    const map = new Map<string, GroupProcessCacheEntry>();
     for (const g of groups) {
-      map.set(g.url, processGroupRows(g, filter, sortColumn, sortDirection));
+      map.set(g.url, getOrComputeGroupEntry(g, key));
     }
     return map;
   });
 
   function processedRows(g: ScrapedGroup): MagnetRow[] {
-    return groupProcessedRowsMap.get(g.url) ?? processGroupRows(g, filter, sortColumn, sortDirection);
+    return (
+      groupProcessedCacheMap.get(g.url)?.rows ??
+      processGroupRows(g, filter, sortColumn, sortDirection)
+    );
   }
 
   function rememberSelectableRows(rows: MagnetRow[]) {
@@ -902,7 +1031,8 @@
   let rdCandidates = $derived.by(() => {
     const out: { group: ScrapedGroup; candidate: RdCandidate }[] = [];
     for (const g of groups) {
-      const candidate = pickRdReadyRow(processedRows(g));
+      const candidate =
+        groupProcessedCacheMap.get(g.url)?.rdCandidate ?? pickRdReadyRow(processedRows(g));
       if (candidate) out.push({ group: g, candidate });
     }
     return out;
@@ -1086,21 +1216,20 @@
       onAction: () => switchNav("rd"),
     });
 
+    const settledIds = new Set<string>();
     try {
       await sendBatch(
         items,
         (ev: RdSendBatchEvent) => {
           rdSendProgress[ev.index - 1] = ev.item;
-          if (ev.item.status !== "sending") {
-            let settled = 0;
-            for (const r of rdSendProgress) {
-              if (r.status !== "sending" && r.status !== "pending") settled += 1;
-            }
-            rdSendDone = { done: settled, total: ev.total };
+          if (ev.item.status !== "sending" && ev.item.status !== "pending") {
+            settledIds.add(ev.item.handle_id);
+            rdSendDone = { done: settledIds.size, total: ev.total };
           }
         },
         {
           signal: rdSendAbort.signal,
+          concurrency: DEFAULT_RD_SEND_CONCURRENCY,
           defaults: settings
             ? {
                 strategy: settings.rd.file_pick,
@@ -1121,6 +1250,81 @@
   function cancelRdSend() {
     isCancelingSend = true;
     rdSendAbort?.abort();
+  }
+
+  function countSettledRdRows(): number {
+    let settled = 0;
+    for (const r of rdSendProgress) {
+      if (r.status !== "sending" && r.status !== "pending") settled += 1;
+    }
+    return settled;
+  }
+
+  async function retryFailedRdRows(targetHandleIds?: string[]) {
+    if (isRdSending || isRetryingPending) return;
+    if (!rdHasToken) {
+      pushToast("error", "請先至設定頁設定 Real-Debrid Token");
+      return;
+    }
+    const targetSet = targetHandleIds ? new Set(targetHandleIds) : null;
+    const retryRows = rdSendProgress.filter(
+      (r) =>
+        r.status === "error" &&
+        r.error_code !== "unknown_handle" &&
+        (!targetSet || targetSet.has(r.handle_id)),
+    );
+    if (retryRows.length === 0) {
+      pushToast("info", "沒有可重試的失敗項目");
+      return;
+    }
+
+    const indexByHandle = new Map<string, number>();
+    for (let i = 0; i < rdSendProgress.length; i++) {
+      indexByHandle.set(rdSendProgress[i].handle_id, i);
+    }
+
+    const items: RdSendItem[] = retryRows.map((r) => ({
+      handle_id: r.handle_id,
+      code: r.code,
+      size_label: r.size_label,
+    }));
+
+    lastBatchStartAt = new Date().toISOString();
+    isRdSending = true;
+    rdSendAbort = new AbortController();
+    rdSendDone = { done: countSettledRdRows(), total: rdSendProgress.length };
+    pushToast("info", `已重新送出 ${items.length} 筆失敗項目至 RD`);
+
+    try {
+      await sendBatch(
+        items,
+        (ev: RdSendBatchEvent) => {
+          const origIdx = indexByHandle.get(ev.item.handle_id);
+          if (origIdx !== undefined) {
+            rdSendProgress[origIdx] = ev.item;
+          }
+          if (ev.item.status !== "sending" && ev.item.status !== "pending") {
+            rdSendDone = { done: countSettledRdRows(), total: rdSendProgress.length };
+          }
+        },
+        {
+          signal: rdSendAbort.signal,
+          concurrency: DEFAULT_RD_SEND_CONCURRENCY,
+          defaults: settings
+            ? {
+                strategy: settings.rd.file_pick,
+                min_size_mb: settings.rd.min_size_mb,
+                cache_wait: settings.rd.cache_wait_seconds,
+              }
+            : {},
+        },
+      );
+    } finally {
+      isRdSending = false;
+      isCancelingSend = false;
+      rdSendAbort = null;
+      await reloadPendingSilently();
+    }
   }
 
   async function copyRdDownloads() {
@@ -1199,13 +1403,16 @@
     let errorCount = 0;
     const errorCodes: string[] = [];
     const batchTotal = pendingEntries.length;
-    let processedCount = 0;
+    let doneCount = 0;
+
+    // Flush reactive state so the Cancel button and initial progress render before workers start.
+    await tick();
 
     try {
       await retryPending(
         pendingEntries,
         (ev: RdRetryEvent) => {
-          processedCount = ev.index;
+          doneCount += 1;
           if (ev.result.kind === "completed") {
             completedCount += 1;
             for (const l of ev.result.links) {
@@ -1221,9 +1428,9 @@
             errorCount += 1;
             errorCodes.push(ev.result.error_code);
           }
-          pendingMessage = { kind: "info", text: `重試中 ${ev.index}/${ev.total}…` };
+          pendingMessage = { kind: "info", text: `重試中 ${doneCount}/${ev.total}…` };
         },
-        { signal: retryAbort.signal },
+        { signal: retryAbort.signal, concurrency: DEFAULT_RD_RETRY_CONCURRENCY },
       );
     } finally {
       isRetryingPending = false;
@@ -1238,7 +1445,7 @@
     if (errorCount > 0) parts.push(`${errorCount} 個查詢失敗`);
 
     let summary = abortSignal.aborted
-      ? `已取消：完成 ${processedCount}/${batchTotal}`
+      ? `已取消：完成 ${doneCount}/${batchTotal}`
       : parts.length > 0
         ? `重試完成：${parts.join("、")}`
         : "重試完成";
@@ -1267,6 +1474,90 @@
     retryAbort?.abort();
   }
 
+  async function retrySinglePending(entry: PendingEntry) {
+    if (isRdSending || isRetryingPending) return;
+    lastBatchStartAt = new Date().toISOString();
+    isRetryingPending = true;
+    retryAbort = new AbortController();
+    pendingMessage = { kind: "info", text: `重查中：${entry.code || entry.torrent_id}…` };
+
+    let singleEvent: RdRetryEvent | null = null;
+    try {
+      await retryPending(
+        [entry],
+        (ev: RdRetryEvent) => {
+          singleEvent = ev;
+          if (ev.result.kind === "completed" || ev.result.kind === "missing") {
+            rdSendProgress = applyRetryEventToProgressRows(rdSendProgress, ev);
+          }
+        },
+        { signal: retryAbort.signal },
+      );
+    } finally {
+      isRetryingPending = false;
+      retryAbort = null;
+      await reloadPendingSilently("pending_list after single retry");
+    }
+
+    const ev = singleEvent as RdRetryEvent | null;
+    if (!ev) return;
+    const label = entry.code || entry.torrent_id;
+    if (ev.result.kind === "completed") {
+      const links = ev.result.links
+        .map((l) => l.download)
+        .filter((d): d is string => typeof d === "string" && d.trim().length > 0);
+      let msg = `${label} 已完成`;
+      if (links.length > 0) {
+        try {
+          const result = await invoke<CopyRdLinksBulkResult>("copy_rd_links_bulk", { links });
+          msg += `；已複製 ${result.copied} 條 RD 下載連結到剪貼簿`;
+        } catch (e) {
+          msg += `；剪貼簿寫入失敗：${e}`;
+        }
+      }
+      pendingMessage = { kind: "ok", text: msg };
+    } else if (ev.result.kind === "pending") {
+      pendingMessage = {
+        kind: "info",
+        text: `${label} 仍在 RD 處理中（${ev.result.rd_status}，${ev.result.progress.toFixed(0)}%）`,
+      };
+    } else if (ev.result.kind === "missing") {
+      pendingMessage = { kind: "info", text: `${label} 已從 RD 消失（已移除）` };
+    } else {
+      pendingMessage = {
+        kind: "error",
+        text: `${label} 重查失敗：${rdErrorMessage(ev.result.error_code)}（code: ${ev.result.error_code}）`,
+      };
+    }
+  }
+
+  async function clearErrorPending() {
+    if (isRdSending || isRetryingPending) return;
+    const errItems = pendingEntries.filter((e) => e.last_rd_status === "error");
+    if (errItems.length === 0) return;
+
+    let removed = 0;
+    let latest = pendingEntries;
+    for (const item of errItems) {
+      try {
+        latest = await invoke<PendingEntry[]>("pending_remove", { torrentId: item.torrent_id });
+        removed += 1;
+      } catch (e) {
+        pendingEntries = latest;
+        pendingMessage = {
+          kind: "error",
+          text: `清除錯誤項失敗（已移除 ${removed}/${errItems.length}）：${e}`,
+        };
+        return;
+      }
+    }
+    pendingEntries = latest;
+    pendingMessage = {
+      kind: "ok",
+      text: `已清除 ${removed} 筆錯誤項，剩 ${pendingEntries.length} 筆`,
+    };
+  }
+
   async function removePending(torrent_id: string) {
     if (isRdSending || isRetryingPending) return;
     try {
@@ -1286,6 +1577,243 @@
       flash.flash("pending-clear");
     } catch (e) {
       pendingMessage = { kind: "error", text: `清空失敗：${e}` };
+    }
+  }
+
+  // ---- Local Downloads handlers --------------------------------------
+  function upsertDownloadItem(updated: DownloadItem) {
+    const idx = downloadItems.findIndex((it) => it.task_id === updated.task_id);
+    if (idx === -1) {
+      downloadItems = [...downloadItems, updated];
+    } else {
+      downloadItems = downloadItems.map((it) => (it.task_id === updated.task_id ? updated : it));
+    }
+  }
+
+  function syncLocalDownloadSettings(patch: Partial<{ download_dir: string; max_concurrency: number }>) {
+    if (settings) {
+      settings = {
+        ...settings,
+        download: {
+          download_dir: patch.download_dir ?? settings.download?.download_dir ?? "",
+          max_concurrency:
+            patch.max_concurrency ??
+            settings.download?.max_concurrency ??
+            DEFAULT_DOWNLOAD_CONCURRENCY,
+        },
+      };
+    }
+    if (settingsDraft) {
+      settingsDraft = {
+        ...settingsDraft,
+        download: {
+          download_dir: patch.download_dir ?? settingsDraft.download?.download_dir ?? "",
+          max_concurrency:
+            patch.max_concurrency ??
+            settingsDraft.download?.max_concurrency ??
+            DEFAULT_DOWNLOAD_CONCURRENCY,
+        },
+      };
+    }
+  }
+
+  async function pickDownloadDir() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const picked = await invoke<string | null>("download_pick_dir");
+      if (picked) {
+        syncLocalDownloadSettings({ download_dir: picked });
+        downloadStatusMessage = { kind: "ok", text: `已設定下載資料夾：${picked}` };
+      }
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `選擇資料夾失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function openDownloadDir() {
+    try {
+      await invoke("download_open_dir");
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `開啟資料夾失敗：${msg}` };
+      pushToast("error", `開啟資料夾失敗：${msg}`);
+    }
+  }
+
+  async function changeDownloadConcurrency(n: number) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const clamped = await invoke<number>("download_set_concurrency", { maxConcurrency: n });
+      syncLocalDownloadSettings({ max_concurrency: clamped });
+      downloadStatusMessage = { kind: "ok", text: `最大並行下載數已更新為 ${clamped}` };
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `更新並行數失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function startAllDownloads() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_start_all");
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `全部開始失敗：${msg}` };
+      pushToast("error", `全部開始失敗：${msg}`);
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function pauseAllDownloads() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_pause_all");
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `全部暫停失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function retryFailedDownloads() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_retry_failed");
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `重試失敗項失敗：${msg}` };
+      pushToast("error", `重試失敗項失敗：${msg}`);
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function copyAllDownloadLinks() {
+    const links = collectAllDownloadUrls(downloadItems);
+    if (links.length === 0) {
+      pushToast("info", "目前沒有可複製的下載連結");
+      return;
+    }
+    try {
+      const res = await invoke<CopyRdLinksBulkResult>("copy_rd_links_bulk", { links });
+      pushToast("ok", `已複製 ${res.copied} 條下載連結`);
+      flash.flash("dl-copy-all");
+    } catch (e) {
+      pushToast("error", `複製失敗：${errText(e)}`);
+    }
+  }
+
+  async function clearCompletedDownloads() {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_clear_completed");
+      downloadStatusMessage = { kind: "info", text: "已清除已完成紀錄（本機檔案仍保留）" };
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `清除失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function startOneDownload(taskId: string) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const updated = await invoke<DownloadItem>("download_start", { taskId });
+      upsertDownloadItem(updated);
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `啟動下載失敗：${msg}` };
+      pushToast("error", `啟動下載失敗：${msg}`);
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function pauseOneDownload(taskId: string) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const updated = await invoke<DownloadItem>("download_pause", { taskId });
+      upsertDownloadItem(updated);
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `暫停下載失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function cancelOneDownload(taskId: string, deletePart: boolean) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const updated = await invoke<DownloadItem>("download_cancel", { taskId, deletePart });
+      upsertDownloadItem(updated);
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `取消下載失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function retryOneDownload(taskId: string) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      const updated = await invoke<DownloadItem>("download_retry", { taskId });
+      upsertDownloadItem(updated);
+    } catch (e) {
+      const msg = errText(e);
+      downloadStatusMessage = { kind: "error", text: `重試失敗：${msg}` };
+      pushToast("error", `重試失敗：${msg}`);
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function removeOneDownload(taskId: string) {
+    if (downloadBusy) return;
+    downloadBusy = true;
+    downloadStatusMessage = null;
+    try {
+      downloadItems = await invoke<DownloadItem[]>("download_remove", { taskId, deletePart: false });
+    } catch (e) {
+      downloadStatusMessage = { kind: "error", text: `移除任務失敗：${errText(e)}` };
+    } finally {
+      downloadBusy = false;
+    }
+  }
+
+  async function copyOneDownloadLink(taskId: string, url: string) {
+    if (!url || !url.trim()) return;
+    try {
+      const res = await invoke<CopyRdLinksBulkResult>("copy_rd_links_bulk", { links: [url] });
+      if (res.copied > 0) {
+        pushToast("ok", "已複製 1 條下載連結");
+        flash.flash(`dl-link-${taskId}`);
+      }
+    } catch (e) {
+      pushToast("error", `複製失敗：${errText(e)}`);
     }
   }
 
@@ -1958,6 +2486,7 @@
     if (activeNav === "workspace") return "擷取與挑選";
     if (activeNav === "p115") return "115 離線";
     if (activeNav === "rd") return "RD 任務";
+    if (activeNav === "downloads") return "本機下載";
     return "設定";
   });
 </script>
@@ -1970,6 +2499,7 @@
       {workspaceBadge}
       p115Count={ed2kRows.length}
       rdBadge={rdBadgeText}
+      downloadsBadge={downloadsBadgeText}
       onSelect={switchNav}
       onToggleCollapse={() => (sidebarCollapsed = !sidebarCollapsed)}
     />
@@ -2067,17 +2597,49 @@
             {isRetryingPending}
             {pendingMessage}
             flashKeys={flash.keys}
+            downloadCount={downloadItems.length}
             onCancelRdSend={cancelRdSend}
             onCopyRdDownloads={copyRdDownloads}
             onCopyRdRow={copyRdRow}
             onCopyRdSingleLink={copyRdSingleLink}
+            onRetryFailedRd={() => retryFailedRdRows()}
+            onRetryRdRow={(handleId) => retryFailedRdRows([handleId])}
             onRetryAllPending={retryAllPending}
             onCancelRetry={cancelRetry}
             onRefreshPending={refreshPending}
+            onRetrySinglePending={retrySinglePending}
             onRemovePending={removePending}
+            onClearErrorPending={clearErrorPending}
             onClearAllPending={clearAllPending}
             onGoToWorkspace={() => switchNav("workspace")}
             onGoToSettings={() => jumpToSettings("accounts")}
+            onGoToDownloads={() => switchNav("downloads")}
+          />
+        </div>
+
+        <div hidden={activeNav !== "downloads"}>
+          <DownloadsView
+            items={downloadItems}
+            {downloadDir}
+            maxConcurrency={downloadMaxConcurrency}
+            busyAction={downloadBusy}
+            statusMessage={downloadStatusMessage}
+            flashKeys={flash.keys}
+            onPickDir={pickDownloadDir}
+            onOpenDir={openDownloadDir}
+            onChangeConcurrency={changeDownloadConcurrency}
+            onStartAll={startAllDownloads}
+            onPauseAll={pauseAllDownloads}
+            onRetryFailed={retryFailedDownloads}
+            onCopyAllLinks={copyAllDownloadLinks}
+            onClearCompleted={clearCompletedDownloads}
+            onStartOne={startOneDownload}
+            onPauseOne={pauseOneDownload}
+            onCancelOne={cancelOneDownload}
+            onRetryOne={retryOneDownload}
+            onRemoveOne={removeOneDownload}
+            onCopyOneLink={copyOneDownloadLink}
+            onGoToRdTasks={() => switchNav("rd")}
           />
         </div>
 

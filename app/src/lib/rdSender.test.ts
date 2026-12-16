@@ -862,3 +862,155 @@ describe("collectDownloadLinksFromRow", () => {
     expect(collectDownloadLinksFromRow(row({ links: [] }))).toEqual([]);
   });
 });
+
+describe("WP-5 RD concurrency and 429 cooldown", () => {
+  it("sendBatch triggers shared cooldown for subsequent dispatches on rd_rate_limited", async () => {
+    let clockMs = 1000;
+    const sleepCalls: number[] = [];
+    const sleep = vi.fn(async (ms: number) => {
+      sleepCalls.push(ms);
+      clockMs += ms;
+    });
+
+    const fetcher = vi.fn(async (handleId: string) => {
+      if (handleId === "h1") {
+        throw new Error("rd_rate_limited");
+      }
+      return {
+        status: "completed" as const,
+        torrent_id: `t-${handleId}`,
+        name: `Movie-${handleId}`,
+        links: [
+          {
+            original: "m",
+            filename: "f.mp4",
+            download: `https://rd.example/${handleId}`,
+            filesize: 1,
+            streamable: 0,
+          },
+        ],
+      };
+    });
+
+    const items = [
+      { handle_id: "h1", code: "C-1" },
+      { handle_id: "h2", code: "C-2" },
+      { handle_id: "h3", code: "C-3" },
+    ];
+
+    const out = await sendBatch(items, () => {}, {
+      fetcher,
+      concurrency: 2,
+      rateLimitCooldownMs: 1500,
+      sleep,
+      now: () => clockMs,
+    });
+
+    expect(out[0].status).toBe("error");
+    expect(out[0].error_code).toBe("rd_rate_limited");
+    expect(out[1].status).toBe("completed");
+    expect(out[2].status).toBe("completed");
+    expect(sleepCalls).toContain(1500);
+  });
+
+  it("retryPending runs bounded worker pool when concurrency > 1 and respects AbortSignal", async () => {
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const releases: Array<() => void> = [];
+
+    const fetcher = vi.fn(
+      async (id: string): Promise<RdCheckOutcome> => {
+        inFlight += 1;
+        maxInFlight = Math.max(maxInFlight, inFlight);
+        await new Promise<void>((r) => releases.push(r));
+        inFlight -= 1;
+        return { status: "missing", torrent_id: id };
+      },
+    );
+
+    const entries = ["t1", "t2", "t3", "t4", "t5", "t6"].map((torrent_id) => ({
+      torrent_id,
+      code: torrent_id.toUpperCase(),
+      name: `Movie-${torrent_id}`,
+      size_label: "5GB",
+      strategy: "largest",
+      added_at: "2026-05-09T00:00:00Z",
+      last_progress: 0,
+      last_rd_status: "downloading",
+      last_checked_at: "2026-05-09T00:00:00Z",
+    }));
+
+    const events: RdRetryEvent[] = [];
+    const runPromise = retryPending(entries, (ev) => events.push(ev), {
+      fetcher,
+      concurrency: 4,
+    });
+
+    for (let t = 0; t < 20 && releases.length < 4; t++) {
+      await Promise.resolve();
+    }
+    expect(maxInFlight).toBe(4);
+    expect(releases).toHaveLength(4);
+
+    while (releases.length > 0) releases.shift()!();
+    for (let t = 0; t < 20 && releases.length < 2; t++) {
+      await Promise.resolve();
+    }
+    while (releases.length > 0) releases.shift()!();
+
+    await runPromise;
+    expect(events).toHaveLength(6);
+
+    // AbortSignal stops dispatching remaining entries
+    const ctrl = new AbortController();
+    const abortEvents: RdRetryEvent[] = [];
+    const abortFetcher = vi.fn(async (id: string): Promise<RdCheckOutcome> => {
+      ctrl.abort();
+      return { status: "missing", torrent_id: id };
+    });
+    await retryPending(entries, (ev) => abortEvents.push(ev), {
+      fetcher: abortFetcher,
+      concurrency: 2,
+      signal: ctrl.signal,
+    });
+    expect(abortEvents.length).toBeLessThanOrEqual(2);
+    expect(abortFetcher.mock.calls.length).toBeLessThanOrEqual(2);
+  });
+
+  it("sendBatch wakes up immediately from default 429 cooldown sleep when AbortSignal aborts", async () => {
+    const ctrl = new AbortController();
+    const fetcher = vi.fn(async (handleId: string) => {
+      if (handleId === "h1") {
+        setTimeout(() => ctrl.abort(), 15);
+        throw new Error("rd_rate_limited");
+      }
+      return {
+        status: "completed" as const,
+        torrent_id: `t-${handleId}`,
+        name: `Movie-${handleId}`,
+        links: [],
+      };
+    });
+
+    const t0 = performance.now();
+    const out = await sendBatch(
+      [
+        { handle_id: "h1", code: "C-1" },
+        { handle_id: "h2", code: "C-2" },
+      ],
+      () => {},
+      {
+        fetcher,
+        signal: ctrl.signal,
+        concurrency: 1,
+        rateLimitCooldownMs: 30_000,
+      },
+    );
+    const elapsed = performance.now() - t0;
+
+    expect(elapsed).toBeLessThan(1000);
+    expect(out[0].status).toBe("error");
+    expect(out[1].status).toBe("pending");
+    expect(fetcher).toHaveBeenCalledTimes(1);
+  });
+});

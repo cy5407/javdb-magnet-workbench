@@ -132,7 +132,6 @@ magnet:?xt=urn:btih:HASH
 magnet:?xt=urn:btih:LEAKABLE
 magnet:?xt=urn:btih:rd
 magnet:?xt=urn:btih:some
-magnet:?xt=urn:btih:web1
 magnet:?xt=urn:btih:aaaa1111
 MAGNET:?xt=urn:btih:abc
 magnet:?xt=urn:btih:bbbb2222
@@ -155,14 +154,30 @@ Bearer tok-xyz
 magnet:?xt=urn:btih:01234567...
 magnet:?xt=urn:btih:ABCDEF01...
 Bearer floor
-magnet:?xt=urn:btih:web
-magnet:?xt=urn:btih:shared
 magnet:?xt=urn:btih:1
 magnet:?xt=urn:btih:2
 magnet:?xt=urn:btih:3
 magnet:?xt=urn:btih:1234
 magnet:?xt=urn:btih:leak
 _jdb_session=test\n").unwrap()
+cf_clearance=e2e_cf_clearance"
+MAGNET:?xt=urn:btih:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb
+magnet:?xt=urn:btih:1111
+magnet:?xt=urn:btih:AAAA
+magnet:?xt=urn:btih:BBBB
+magnet:?xt=urn:btih:CCCC
+magnet:?xt=urn:btih:DDDD
+magnet:?xt=urn:btih:EEEE
+magnet:?xt=urn:btih:FAKE
+magnet:?xt=urn:btih:REAL
+magnet:?xt=urn:btih:SQ11
+magnet:?xt=urn:btih:SUB1
+magnet:?xt=urn:btih:WRAP1
+magnet:?xt=urn:btih:UP1
+magnet:?xt=urn:btih:ANC1
+Bearer old
+cf_clearance=bench",
+_jdb_session=bench
 # [binary]
 # ONLY what the shipped exe legitimately embeds: the cookies.txt help text
 # from commands.rs::COOKIES_TEMPLATE, as the binary scan decodes it (ASCII,

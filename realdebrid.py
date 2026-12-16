@@ -3,7 +3,10 @@
 文件：https://api.real-debrid.com/
 """
 
+import os
+import queue
 import re
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -27,6 +30,118 @@ class RealDebridError(Exception):
     pass
 
 
+class RealDebridSessionPool:
+    """Thread-safe LIFO pool of reusable `requests.Session` instances for RD."""
+
+    def __init__(self, max_size: int = 16, factory: Optional[Callable[[], requests.Session]] = None):
+        self._max_size = max(1, int(max_size))
+        self._factory = factory or self._default_factory
+        self._pool: queue.LifoQueue = queue.LifoQueue(maxsize=self._max_size)
+        self._lock = threading.Lock()
+        self._generation = 0
+
+    @staticmethod
+    def _default_factory() -> requests.Session:
+        from requests.adapters import HTTPAdapter
+
+        s = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        s.mount("https://", adapter)
+        s.mount("http://", adapter)
+        return s
+
+    def acquire(self) -> tuple[requests.Session, int]:
+        with self._lock:
+            gen = self._generation
+        while True:
+            try:
+                session, item_gen = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            if item_gen == gen:
+                return session, gen
+            self._close_quietly(session)
+        return self._factory(), gen
+
+    def release(self, session: requests.Session, gen: int, *, broken: bool = False) -> None:
+        if broken:
+            self._close_quietly(session)
+            return
+        with self._lock:
+            stale = gen != self._generation
+        if stale:
+            self._close_quietly(session)
+            return
+        try:
+            self._pool.put_nowait((session, gen))
+        except queue.Full:
+            self._close_quietly(session)
+
+    def close_all(self) -> None:
+        with self._lock:
+            self._generation += 1
+        while True:
+            try:
+                session, _gen = self._pool.get_nowait()
+            except queue.Empty:
+                break
+            self._close_quietly(session)
+
+    @staticmethod
+    def _close_quietly(session) -> None:
+        try:
+            headers = getattr(session, "headers", None)
+            if hasattr(headers, "pop"):
+                headers.pop("Authorization", None)
+            close_fn = getattr(session, "close", None)
+            if callable(close_fn):
+                close_fn()
+        except Exception:  # nosec B110
+            pass
+
+
+class _RdRateLimiter:
+    """Thread-safe Token Bucket + global HTTP 429 cooldown for Real-Debrid."""
+
+    def __init__(self, rate_per_sec: float = 2.0, burst: float = 2.0):
+        self._rate = max(0.1, float(rate_per_sec))
+        self._burst = max(1.0, float(burst))
+        self._tokens = self._burst
+        self._last_refill = time.monotonic()
+        self._cooldown_until = 0.0
+        self._lock = threading.Lock()
+
+    def acquire(self, deadline: Optional[float] = None) -> None:
+        while True:
+            with self._lock:
+                now = time.monotonic()
+                if now < self._cooldown_until:
+                    wait_s = self._cooldown_until - now
+                else:
+                    elapsed = max(0.0, now - self._last_refill)
+                    self._tokens = min(self._burst, self._tokens + elapsed * self._rate)
+                    self._last_refill = now
+                    if self._tokens >= 1.0:
+                        self._tokens -= 1.0
+                        return
+                    wait_s = (1.0 - self._tokens) / self._rate
+
+            if deadline is not None:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0 or wait_s > remaining:
+                    raise RealDebridError("HTTP 429: 請求超過時間預算")
+            time.sleep(min(wait_s, 1.0))
+
+    def notify_rate_limited(self, retry_after_secs: float) -> None:
+        cooldown = max(0.0, min(float(retry_after_secs), float(MAX_RETRY_AFTER_SECONDS)))
+        with self._lock:
+            until = time.monotonic() + cooldown
+            if until > self._cooldown_until:
+                self._cooldown_until = until
+            self._last_refill = max(self._last_refill, self._cooldown_until)
+            self._tokens = 0.0
+
+
 class RealDebrid:
     def __init__(
         self,
@@ -34,6 +149,7 @@ class RealDebrid:
         min_size_mb: int = 500,
         deadline: Optional[float] = None,
         session: Optional[requests.Session] = None,
+        rate_limiter: Optional[_RdRateLimiter] = None,
     ):
         if not token:
             raise RealDebridError("RD_API_TOKEN 未設定，請編輯 .env 檔案貼上 token")
@@ -46,6 +162,7 @@ class RealDebrid:
         self.session.headers["Authorization"] = f"Bearer {token}"
         self.min_size_mb = min_size_mb
         self.deadline = deadline
+        self._rate_limiter = rate_limiter
 
     def close(self):
         if not getattr(self, "_shared_session", False):
@@ -55,30 +172,75 @@ class RealDebrid:
         """取得使用者帳號資訊"""
         return self._request("GET", "/user")
 
+    _NETWORK_RETRY_BACKOFFS = (1.0, 2.5)
+
     def _request(self, method: str, path: str, _retry_count: int = 0, deadline: Optional[float] = None, **kwargs):
         dl = deadline if deadline is not None else self.deadline
-        if dl is not None:
-            remaining = dl - time.monotonic()
-            if remaining <= 0:
-                raise RealDebridError("HTTP 429: 請求超過時間預算")
-            http_timeout = min(30.0, max(0.001, remaining))
-        else:
-            http_timeout = 30.0
-
         url = f"{_resolve_rd_api_base()}{path}"
         logger.debug(f"→ {method} {path} {self._redact_log_kwargs(kwargs)}")
 
-        resp = self.session.request(method, url, timeout=http_timeout, allow_redirects=False, **kwargs)
+        resp = None
+        last_net_exc: Optional[requests.RequestException] = None
+        for net_attempt in range(len(self._NETWORK_RETRY_BACKOFFS) + 1):
+            if dl is not None and dl - time.monotonic() <= 0:
+                if last_net_exc is not None:
+                    raise RealDebridError(f"網路連線異常: {type(last_net_exc).__name__}") from last_net_exc
+                raise RealDebridError("HTTP 429: 請求超過時間預算")
+
+            if self._rate_limiter is not None:
+                self._rate_limiter.acquire(deadline=dl)
+
+            if dl is not None:
+                remaining = dl - time.monotonic()
+                if remaining <= 0:
+                    if last_net_exc is not None:
+                        raise RealDebridError(f"網路連線異常: {type(last_net_exc).__name__}") from last_net_exc
+                    raise RealDebridError("HTTP 429: 請求超過時間預算")
+                http_timeout = min(30.0, max(0.001, remaining))
+            else:
+                http_timeout = 30.0
+
+            try:
+                resp = self.session.request(method, url, timeout=http_timeout, allow_redirects=False, **kwargs)
+                break
+            except requests.RequestException as exc:
+                last_net_exc = exc
+                is_transient = isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                if not is_transient or net_attempt >= len(self._NETWORK_RETRY_BACKOFFS):
+                    logger.error("RD 網路連線異常 (%s)", type(exc).__name__)
+                    raise RealDebridError(f"網路連線異常: {type(exc).__name__}") from exc
+                wait_s = self._NETWORK_RETRY_BACKOFFS[net_attempt]
+                if dl is not None:
+                    remaining = dl - time.monotonic()
+                    if remaining <= 0 or wait_s >= remaining:
+                        logger.error("RD 網路連線異常 (%s)，剩餘時間不足以重試", type(exc).__name__)
+                        raise RealDebridError(f"網路連線異常: {type(exc).__name__}") from exc
+                logger.warning(
+                    "RD 網路連線異常 (%s)，等待 %.1fs 後重試（第 %d/%d 次）",
+                    type(exc).__name__,
+                    wait_s,
+                    net_attempt + 1,
+                    len(self._NETWORK_RETRY_BACKOFFS),
+                )
+                if wait_s > 0:
+                    time.sleep(wait_s)
+
+        assert resp is not None
         logger.debug(f"← HTTP {resp.status_code} ({len(resp.content)} bytes)")
 
         if resp.status_code == 429:
+            if self._rate_limiter is not None:
+                self._rate_limiter.notify_rate_limited(self._parse_retry_after(resp))
             return self._retry_after_rate_limit(resp, method, path, _retry_count, kwargs, deadline=dl)
 
         self._raise_for_status(resp)
 
         if resp.status_code == 204 or not resp.content:
             return None
-        result = resp.json()
+        try:
+            result = resp.json()
+        except ValueError as exc:
+            raise RealDebridError("RD API 回傳無效 JSON") from exc
         self._log_torrent_info_summary(result)
         return result
 
@@ -385,11 +547,13 @@ class RealDebrid:
 
             poll_count += 1
             if poll_count == 1:
-                wait_s = 0.8
+                wait_s = 0.4
             elif poll_count == 2:
+                wait_s = 0.8
+            elif poll_count == 3:
                 wait_s = 1.5
             else:
-                wait_s = 3.0
+                wait_s = 2.5
             time.sleep(wait_s)
 
         return self._build_pending_result(

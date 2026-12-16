@@ -1,5 +1,8 @@
 mod commands;
 mod cookie_store;
+pub(crate) mod download_guard;
+pub(crate) mod download_manager;
+pub(crate) mod download_store;
 #[cfg(debug_assertions)]
 pub mod e2e_bridge;
 mod p115_store;
@@ -15,11 +18,27 @@ mod sidecar_manager;
 #[path = "../build_support.rs"]
 mod build_support;
 
-use serde_json::{json, Value};
-use tauri::Manager;
+use std::sync::Arc;
 
+use serde_json::{json, Value};
+use tauri::{Emitter, Manager};
+
+use download_manager::{DownloadEventSink, DownloadManager};
+use download_store::{DownloadProgressEvent, DownloadStateEvent};
 use path_manager::PathManager;
 use sidecar_manager::SidecarManager;
+
+pub(crate) struct TauriEventSink(pub(crate) tauri::AppHandle);
+
+impl DownloadEventSink for TauriEventSink {
+    fn emit_progress(&self, ev: DownloadProgressEvent) {
+        let _ = self.0.emit("download://progress", &ev);
+    }
+
+    fn emit_state(&self, ev: DownloadStateEvent) {
+        let _ = self.0.emit("download://state", &ev);
+    }
+}
 
 // Public only so tests/sidecar_command.rs can reach it. `#[doc(hidden)]` keeps
 // it out of the docs but not out of the Rust API: any crate depending on
@@ -435,8 +454,29 @@ pub fn run() {
                 "log_dir": path_manager.log_dir.to_string_lossy(),
             });
 
+            let data_dir = path_manager.data_dir.clone();
             let app_handle = app.handle().clone();
+            let pending_store = pending::PendingStore::new(path_manager.data_dir.clone());
             app.manage(path_manager);
+            app.manage(pending_store);
+
+            let initial_concurrency = settings::read_settings(
+                app_handle.clone(),
+                app.state::<PathManager>(),
+            )
+            .map(|s| s.download.max_concurrency)
+            .unwrap_or(settings::DEFAULT_DOWNLOAD_CONCURRENCY);
+
+            let download_manager = DownloadManager::new(
+                &data_dir,
+                initial_concurrency,
+                Arc::new(TauriEventSink(app_handle.clone())),
+            )
+            .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
+            tauri::async_runtime::block_on(async {
+                download_manager.spawn_progress_ticker();
+            });
+            app.manage(download_manager);
 
             // Spawn sidecar synchronously during setup so all subsequent
             // Tauri commands can rely on State<SidecarManager> being present.
@@ -477,6 +517,20 @@ pub fn run() {
             commands::pending_list,
             commands::pending_remove,
             commands::pending_clear,
+            commands::download_list,
+            commands::download_enqueue,
+            commands::download_start,
+            commands::download_start_all,
+            commands::download_pause,
+            commands::download_pause_all,
+            commands::download_cancel,
+            commands::download_retry,
+            commands::download_retry_failed,
+            commands::download_remove,
+            commands::download_clear_completed,
+            commands::download_pick_dir,
+            commands::download_open_dir,
+            commands::download_set_concurrency,
             commands::get_legacy_default_dir,
             commands::preview_legacy_import,
             commands::apply_legacy_import,
@@ -500,6 +554,13 @@ pub fn run() {
             commands::p115_add_offline,
             commands::p115_task_list,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                if let Some(dm) = app_handle.try_state::<Arc<DownloadManager>>() {
+                    tauri::async_runtime::block_on(dm.shutdown_all());
+                }
+            }
+        });
 }

@@ -19,6 +19,10 @@ pub const ALLOWED_P115_QR_APPS: [&str; 4] = ["tv", "linux", "mac", "windows"];
 pub const DEFAULT_P115_QR_APP: &str = "tv";
 pub const MAX_P115_WP_PATH_ID_LEN: usize = 32;
 
+pub const DEFAULT_DOWNLOAD_CONCURRENCY: u32 = 2;
+pub const MIN_DOWNLOAD_CONCURRENCY: u32 = 1;
+pub const MAX_DOWNLOAD_CONCURRENCY: u32 = 5;
+
 #[derive(Debug, Serialize, Deserialize, Clone)]
 pub struct UiSettings {
     pub theme: String,
@@ -74,6 +78,29 @@ impl Default for P115Settings {
     }
 }
 
+fn default_download_concurrency() -> u32 {
+    DEFAULT_DOWNLOAD_CONCURRENCY
+}
+
+#[derive(Debug, Serialize, Deserialize, Clone, PartialEq, Eq)]
+pub struct DownloadSettings {
+    /// 下載目標根目錄（絕對路徑）。空字串代表尚未設定。
+    #[serde(default)]
+    pub download_dir: String,
+    /// 最大同時下載數，預設 2，有效範圍 1..=5。
+    #[serde(default = "default_download_concurrency")]
+    pub max_concurrency: u32,
+}
+
+impl Default for DownloadSettings {
+    fn default() -> Self {
+        Self {
+            download_dir: String::new(),
+            max_concurrency: DEFAULT_DOWNLOAD_CONCURRENCY,
+        }
+    }
+}
+
 fn default_version() -> u32 {
     1
 }
@@ -88,6 +115,8 @@ pub struct Settings {
     pub rd: RdSettings,
     #[serde(default)]
     pub p115: P115Settings,
+    #[serde(default)]
+    pub download: DownloadSettings,
 }
 
 impl Default for Settings {
@@ -97,6 +126,7 @@ impl Default for Settings {
             ui: UiSettings::default(),
             rd: RdSettings::default(),
             p115: P115Settings::default(),
+            download: DownloadSettings::default(),
         }
     }
 }
@@ -119,8 +149,18 @@ pub(crate) fn normalize_p115_settings(mut p115: P115Settings) -> P115Settings {
     p115
 }
 
-/// Clamp persisted RD numerics and normalize 115 settings into the ranges
-/// accepted by the backend and sidecar.
+/// Normalize persisted download settings: trim `download_dir` and clamp
+/// `max_concurrency` to `MIN_DOWNLOAD_CONCURRENCY..=MAX_DOWNLOAD_CONCURRENCY`.
+pub(crate) fn normalize_download_settings(mut download: DownloadSettings) -> DownloadSettings {
+    download.download_dir = download.download_dir.trim().to_string();
+    download.max_concurrency = download
+        .max_concurrency
+        .clamp(MIN_DOWNLOAD_CONCURRENCY, MAX_DOWNLOAD_CONCURRENCY);
+    download
+}
+
+/// Clamp persisted RD numerics and normalize 115 / download settings into the
+/// ranges accepted by the backend and sidecar.
 /// The frontend validates too, but legacy import and hand-edited
 /// settings.json bypass it — and an out-of-range value silently breaks
 /// every RD send at `timeout_for` with an unrelated-looking error.
@@ -131,6 +171,7 @@ pub(crate) fn clamp_rd_settings(mut s: Settings) -> Settings {
     );
     s.rd.min_size_mb = s.rd.min_size_mb.min(1_000_000);
     s.p115 = normalize_p115_settings(s.p115);
+    s.download = normalize_download_settings(s.download);
     s
 }
 
@@ -295,6 +336,48 @@ mod tests {
                 "",
                 "bad_wp={bad_wp:?}"
             );
+        }
+    }
+
+    #[test]
+    fn legacy_settings_json_without_download_deserializes_with_defaults() {
+        let legacy = serde_json::json!({
+            "version": 1,
+            "ui": { "theme": "dark", "scale": "1.0" },
+            "rd": {
+                "api_token": "",
+                "file_pick": "smart",
+                "min_size_mb": 500,
+                "cache_wait_seconds": 15
+            },
+            "p115": {
+                "qr_app": "tv",
+                "wp_path_id": ""
+            }
+        });
+        let parsed: Settings = serde_json::from_value(legacy).expect("legacy settings deserialize");
+        assert_eq!(parsed.download.download_dir, "");
+        assert_eq!(parsed.download.max_concurrency, DEFAULT_DOWNLOAD_CONCURRENCY);
+    }
+
+    #[test]
+    fn download_settings_normalize_clamps_concurrency_and_trims_dir() {
+        let mut s_low = Settings::default();
+        s_low.download.max_concurrency = 0;
+        s_low.download.download_dir = "  D:\\Downloads  ".to_string();
+        let norm_low = clamp_rd_settings(s_low);
+        assert_eq!(norm_low.download.max_concurrency, MIN_DOWNLOAD_CONCURRENCY);
+        assert_eq!(norm_low.download.download_dir, "D:\\Downloads");
+
+        let mut s_high = Settings::default();
+        s_high.download.max_concurrency = 99;
+        let norm_high = clamp_rd_settings(s_high);
+        assert_eq!(norm_high.download.max_concurrency, MAX_DOWNLOAD_CONCURRENCY);
+
+        for valid in MIN_DOWNLOAD_CONCURRENCY..=MAX_DOWNLOAD_CONCURRENCY {
+            let mut s = Settings::default();
+            s.download.max_concurrency = valid;
+            assert_eq!(clamp_rd_settings(s).download.max_concurrency, valid);
         }
     }
 }

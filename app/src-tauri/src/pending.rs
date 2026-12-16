@@ -12,11 +12,14 @@
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
 
 use chrono::Utc;
 use serde::{Deserialize, Serialize};
 
 const FILE_NAME: &str = "pending_torrents.json";
+static SAVE_SEQ: AtomicU64 = AtomicU64::new(0);
 
 /// Hard upper bound on pending_torrents.json byte size. A realistic
 /// pending list is dozens of entries × ~400 bytes each; 4 MiB leaves
@@ -110,26 +113,60 @@ pub fn load(data_dir: &Path) -> Result<Vec<PendingEntry>, String> {
         .map_err(|e| format!("parse {}: {e}", path.display()))
 }
 
-/// Write the pending list. Atomic via tmp + rename.
+/// Write the pending list. Atomic via unique `<pid>.<seq>.json.tmp` + rename.
 pub fn save(data_dir: &Path, entries: &[PendingEntry]) -> Result<(), String> {
     fs::create_dir_all(data_dir)
         .map_err(|e| format!("mkdir {}: {e}", data_dir.display()))?;
     let path = pending_path(data_dir);
-    let tmp = path.with_extension("json.tmp");
+    let seq = SAVE_SEQ.fetch_add(1, Ordering::Relaxed);
+    let tmp = data_dir.join(format!(
+        "pending_torrents.{}.{}.json.tmp",
+        std::process::id(),
+        seq
+    ));
     let body = serde_json::to_string_pretty(entries).map_err(|e| format!("serialize: {e}"))?;
     {
         let mut f = fs::File::create(&tmp)
             .map_err(|e| format!("create {}: {e}", tmp.display()))?;
-        f.write_all(body.as_bytes())
-            .map_err(|e| format!("write {}: {e}", tmp.display()))?;
+        if let Err(e) = f.write_all(body.as_bytes()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("write {}: {e}", tmp.display()));
+        }
         f.sync_data().ok();
     }
-    fs::rename(&tmp, &path)
-        .map_err(|e| format!("rename {} -> {}: {e}", tmp.display(), path.display()))?;
+
+    let mut last_err = None;
+    for attempt in 0..4u32 {
+        match fs::rename(&tmp, &path) {
+            Ok(()) => {
+                last_err = None;
+                break;
+            }
+            Err(e) => {
+                let retryable = cfg!(windows)
+                    && matches!(
+                        e.kind(),
+                        std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::AlreadyExists
+                    );
+                if retryable && attempt < 3 {
+                    std::thread::sleep(std::time::Duration::from_millis(5 * (u64::from(attempt) + 1)));
+                    last_err = Some(e);
+                    continue;
+                }
+                last_err = Some(e);
+                break;
+            }
+        }
+    }
+    if let Some(e) = last_err {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("rename {} -> {}: {e}", tmp.display(), path.display()));
+    }
     Ok(())
 }
 
 /// Add an entry; replaces any existing entry with the same torrent_id.
+#[allow(dead_code)]
 pub fn add(data_dir: &Path, entry: PendingEntry) -> Result<Vec<PendingEntry>, String> {
     let mut list = load(data_dir)?;
     list.retain(|e| e.torrent_id != entry.torrent_id);
@@ -140,6 +177,7 @@ pub fn add(data_dir: &Path, entry: PendingEntry) -> Result<Vec<PendingEntry>, St
 
 /// Remove the entry with `torrent_id`. No-op if missing. Returns the list
 /// after removal.
+#[allow(dead_code)]
 pub fn remove(data_dir: &Path, torrent_id: &str) -> Result<Vec<PendingEntry>, String> {
     let mut list = load(data_dir)?;
     list.retain(|e| e.torrent_id != torrent_id);
@@ -147,8 +185,32 @@ pub fn remove(data_dir: &Path, torrent_id: &str) -> Result<Vec<PendingEntry>, St
     Ok(list)
 }
 
+/// Look up the saved JavDB `code` for `torrent_id` without removing the entry.
+pub fn get_code(data_dir: &Path, torrent_id: &str) -> Result<Option<String>, String> {
+    let list = load(data_dir)?;
+    Ok(list
+        .into_iter()
+        .find(|e| e.torrent_id == torrent_id)
+        .map(|e| e.code))
+}
+
+/// Remove the entry with `torrent_id` and return the removed entry if found.
+/// No-op returning `Ok(None)` when missing.
+#[cfg_attr(not(test), allow(dead_code))]
+pub fn remove_returning(data_dir: &Path, torrent_id: &str) -> Result<Option<PendingEntry>, String> {
+    let mut list = load(data_dir)?;
+    let Some(pos) = list.iter().position(|e| e.torrent_id == torrent_id) else {
+        return Ok(None);
+    };
+    let removed = list.remove(pos);
+    list.retain(|e| e.torrent_id != torrent_id);
+    save(data_dir, &list)?;
+    Ok(Some(removed))
+}
+
 /// Update an entry's last-observed status / progress fields and stamp
 /// `last_checked_at`. No-op if `torrent_id` is not in the list.
+#[allow(dead_code)]
 pub fn update_status(
     data_dir: &Path,
     torrent_id: &str,
@@ -166,8 +228,151 @@ pub fn update_status(
 }
 
 /// Clear all entries.
+#[allow(dead_code)]
 pub fn clear(data_dir: &Path) -> Result<(), String> {
     save(data_dir, &[])
+}
+
+/// Thread-safe, in-memory cached store for `pending_torrents.json`.
+///
+/// Serializes all reads/writes through a `Mutex` so concurrent RD commands
+/// never race on read-modify-write or overwrite each other's updates.
+#[derive(Clone)]
+pub struct PendingStore {
+    inner: Arc<PendingStoreInner>,
+}
+
+struct PendingStoreInner {
+    data_dir: PathBuf,
+    cache: Mutex<Option<Vec<PendingEntry>>>,
+}
+
+impl PendingStore {
+    pub fn new(data_dir: PathBuf) -> Self {
+        Self {
+            inner: Arc::new(PendingStoreInner {
+                data_dir,
+                cache: Mutex::new(None),
+            }),
+        }
+    }
+
+    fn lock_cache(&self) -> Result<MutexGuard<'_, Option<Vec<PendingEntry>>>, String> {
+        self.inner
+            .cache
+            .lock()
+            .map_err(|e| format!("pending store lock poisoned: {e}"))
+    }
+
+    fn ensure_loaded<'a>(
+        &self,
+        guard: &'a mut Option<Vec<PendingEntry>>,
+    ) -> Result<&'a mut Vec<PendingEntry>, String> {
+        if guard.is_none() {
+            let loaded = load(&self.inner.data_dir)?;
+            *guard = Some(loaded);
+        }
+        Ok(guard.as_mut().expect("cache populated above"))
+    }
+
+    /// Return the current pending entries, loading from disk on first access.
+    pub fn list(&self) -> Result<Vec<PendingEntry>, String> {
+        let mut guard = self.lock_cache()?;
+        let list = self.ensure_loaded(&mut guard)?;
+        Ok(list.clone())
+    }
+
+    /// Look up the saved JavDB `code` for `torrent_id` without removing the entry.
+    pub fn get_code(&self, torrent_id: &str) -> Result<Option<String>, String> {
+        let mut guard = self.lock_cache()?;
+        let list = self.ensure_loaded(&mut guard)?;
+        Ok(list
+            .iter()
+            .find(|e| e.torrent_id == torrent_id)
+            .map(|e| e.code.clone()))
+    }
+
+    /// Add or replace an entry by `torrent_id` and persist to disk.
+    pub fn add(&self, entry: PendingEntry) -> Result<Vec<PendingEntry>, String> {
+        let mut guard = self.lock_cache()?;
+        let list = self.ensure_loaded(&mut guard)?;
+        let mut next = list.clone();
+        next.retain(|e| e.torrent_id != entry.torrent_id);
+        next.push(entry);
+        save(&self.inner.data_dir, &next)?;
+        *list = next;
+        Ok(list.clone())
+    }
+
+    /// Remove the entry with `torrent_id`. No-op if missing.
+    pub fn remove(&self, torrent_id: &str) -> Result<Vec<PendingEntry>, String> {
+        let mut guard = self.lock_cache()?;
+        let list = self.ensure_loaded(&mut guard)?;
+        if !list.iter().any(|e| e.torrent_id == torrent_id) {
+            return Ok(list.clone());
+        }
+        let mut next = list.clone();
+        next.retain(|e| e.torrent_id != torrent_id);
+        save(&self.inner.data_dir, &next)?;
+        *list = next;
+        Ok(list.clone())
+    }
+
+    /// Update an entry's last-observed status / progress fields and stamp
+    /// `last_checked_at`. No-op if `torrent_id` is not in the list.
+    pub fn update_status(
+        &self,
+        torrent_id: &str,
+        rd_status: &str,
+        progress: f64,
+    ) -> Result<Vec<PendingEntry>, String> {
+        let mut guard = self.lock_cache()?;
+        let list = self.ensure_loaded(&mut guard)?;
+        let Some(idx) = list.iter().position(|e| e.torrent_id == torrent_id) else {
+            return Ok(list.clone());
+        };
+        let mut next = list.clone();
+        next[idx].last_rd_status = rd_status.to_string();
+        next[idx].last_progress = progress;
+        next[idx].last_checked_at = Some(Utc::now().to_rfc3339());
+        save(&self.inner.data_dir, &next)?;
+        *list = next;
+        Ok(list.clone())
+    }
+
+    /// Clear all entries and persist an empty list.
+    pub fn clear(&self) -> Result<(), String> {
+        let mut guard = self.lock_cache()?;
+        save(&self.inner.data_dir, &[])?;
+        *guard = Some(Vec::new());
+        Ok(())
+    }
+
+    /// Force a fresh read from disk, replacing the in-memory cache.
+    #[allow(dead_code)]
+    pub fn reload(&self) -> Result<Vec<PendingEntry>, String> {
+        let mut guard = self.lock_cache()?;
+        let fresh = load(&self.inner.data_dir)?;
+        *guard = Some(fresh.clone());
+        Ok(fresh)
+    }
+
+    /// Atomically inspect the current entries, compute an optional replacement
+    /// list under the store's `Mutex`, persist it to disk, and update the
+    /// in-memory cache in the same critical section.
+    pub fn modify_and_save<F, T>(&self, f: F) -> Result<T, String>
+    where
+        F: FnOnce(&[PendingEntry]) -> Result<(Option<Vec<PendingEntry>>, T), String>,
+    {
+        let mut guard = self.lock_cache()?;
+        let list = self.ensure_loaded(&mut guard)?;
+        let (maybe_next, out) = f(list)?;
+        if let Some(next) = maybe_next {
+            save(&self.inner.data_dir, &next)?;
+            *list = next;
+        }
+        Ok(out)
+    }
 }
 
 #[cfg(test)]
@@ -322,5 +527,142 @@ mod tests {
         save(&nested, &[sample("A")]).unwrap();
         assert!(pending_path(&nested).exists());
         assert!(!pending_path(&nested).with_extension("json.tmp").exists());
+        let has_tmp = fs::read_dir(&nested)
+            .unwrap()
+            .filter_map(Result::ok)
+            .any(|e| e.file_name().to_string_lossy().ends_with(".tmp"));
+        assert!(!has_tmp, "save left behind a .tmp file");
+    }
+
+    #[test]
+    fn concurrent_store_adds_and_updates_never_lose_entries() {
+        let d = temp_dir();
+        let store = std::sync::Arc::new(PendingStore::new(d.clone()));
+        let mut handles = Vec::new();
+
+        for t in 0..16usize {
+            let s = std::sync::Arc::clone(&store);
+            handles.push(std::thread::spawn(move || {
+                let keep_id = format!("T{t:02}-keep");
+                let temp_id = format!("T{t:02}-temp");
+                s.add(sample(&keep_id)).unwrap();
+                s.add(sample(&temp_id)).unwrap();
+                s.update_status(&keep_id, "downloading", (t as f64) * 5.0)
+                    .unwrap();
+                let _ = s.list().unwrap();
+                s.remove(&temp_id).unwrap();
+            }));
+        }
+
+        for h in handles {
+            h.join().expect("worker thread panicked");
+        }
+
+        let final_list = store.list().unwrap();
+        assert_eq!(final_list.len(), 16, "expected 16 entries, got {}", final_list.len());
+        for t in 0..16usize {
+            let keep_id = format!("T{t:02}-keep");
+            let entry = final_list
+                .iter()
+                .find(|e| e.torrent_id == keep_id)
+                .unwrap_or_else(|| panic!("missing {keep_id}"));
+            assert_eq!(entry.last_rd_status, "downloading");
+            assert!((entry.last_progress - (t as f64) * 5.0).abs() < 1e-6);
+            assert!(entry.last_checked_at.is_some());
+        }
+
+        let disk_list = load(&d).unwrap();
+        assert_eq!(disk_list.len(), 16);
+
+        let leftover_tmp: Vec<String> = fs::read_dir(&d)
+            .unwrap()
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .filter(|name| name.contains(".tmp"))
+            .collect();
+        assert!(
+            leftover_tmp.is_empty(),
+            "leftover .tmp files found: {leftover_tmp:?}"
+        );
+    }
+
+    #[test]
+    fn store_reload_picks_up_external_changes() {
+        let d = temp_dir();
+        let store = PendingStore::new(d.clone());
+        store.add(sample("A")).unwrap();
+        assert_eq!(store.list().unwrap().len(), 1);
+
+        // Simulate an external writer (e.g. legacy import) updating disk directly.
+        save(&d, &[sample("A"), sample("EXT")]).unwrap();
+        // Cached view still has 1 until reload() is called.
+        assert_eq!(store.list().unwrap().len(), 1);
+
+        let reloaded = store.reload().unwrap();
+        assert_eq!(reloaded.len(), 2);
+        assert!(reloaded.iter().any(|e| e.torrent_id == "EXT"));
+        assert_eq!(store.list().unwrap().len(), 2);
+    }
+
+    #[test]
+    fn modify_and_save_updates_cache_and_disk_atomically() {
+        let d = temp_dir();
+        let store = PendingStore::new(d.clone());
+        store.add(sample("A")).unwrap();
+
+        let count = store
+            .modify_and_save(|existing| {
+                let mut next = existing.to_vec();
+                next.push(sample("B"));
+                let len = next.len();
+                Ok((Some(next), len))
+            })
+            .unwrap();
+        assert_eq!(count, 2);
+        assert_eq!(store.list().unwrap().len(), 2);
+        assert_eq!(load(&d).unwrap().len(), 2);
+
+        // An error from the closure must leave both cache and disk untouched.
+        let err = store
+            .modify_and_save(|_| Err::<(Option<Vec<PendingEntry>>, ()), String>("boom".into()))
+            .unwrap_err();
+        assert_eq!(err, "boom");
+        assert_eq!(store.list().unwrap().len(), 2);
+        assert_eq!(load(&d).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn remove_returning_returns_removed_entry_or_none() {
+        let d = temp_dir();
+        let mut a = sample("A");
+        a.code = "CODE-A".to_string();
+        let mut b = sample("B");
+        b.code = "CODE-B".to_string();
+        add(&d, a).unwrap();
+        add(&d, b).unwrap();
+
+        let missing = remove_returning(&d, "MISSING").unwrap();
+        assert!(missing.is_none());
+        assert_eq!(load(&d).unwrap().len(), 2);
+
+        let removed = remove_returning(&d, "A").unwrap().expect("entry A returned");
+        assert_eq!(removed.torrent_id, "A");
+        assert_eq!(removed.code, "CODE-A");
+
+        let remaining = load(&d).unwrap();
+        assert_eq!(remaining.len(), 1);
+        assert_eq!(remaining[0].torrent_id, "B");
+    }
+
+    #[test]
+    fn get_code_reads_without_removing() {
+        let d = temp_dir();
+        let mut a = sample("A");
+        a.code = "CODE-A".to_string();
+        add(&d, a).unwrap();
+
+        assert_eq!(get_code(&d, "A").unwrap(), Some("CODE-A".to_string()));
+        assert_eq!(get_code(&d, "MISSING").unwrap(), None);
+        assert_eq!(load(&d).unwrap().len(), 1);
     }
 }

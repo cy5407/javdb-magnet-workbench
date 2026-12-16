@@ -642,9 +642,9 @@ class ProcessMagnet(unittest.TestCase):
         self.assertIn("沒有可選的檔案", str(cm.exception))
         dele.assert_called_once_with("T-5")
 
-    def test_poll_backoff_schedule_is_0_8_then_1_5_then_3_0(self):
-        # Four non-terminal polls then downloaded: the waits between polls must
-        # follow the 0.8 / 1.5 / 3.0 schedule and stay at 3.0 afterwards.
+    def test_poll_backoff_schedule_is_0_4_then_0_8_then_1_5_then_2_5(self):
+        # Five non-terminal polls then downloaded: the waits between polls must
+        # follow the 0.4 / 0.8 / 1.5 / 2.5 schedule and stay at 2.5 afterwards.
         info_dl = {"status": "downloading", "filename": "p", "progress": 10}
         info_done = {"status": "downloaded", "filename": "p",
                      "links": [], "progress": 100}
@@ -656,10 +656,10 @@ class ProcessMagnet(unittest.TestCase):
             clk.sleep(secs)
 
         with mock.patch("realdebrid.time.time", new=clk.time),              mock.patch("realdebrid.time.sleep", new=_sleep),              mock.patch.object(self.rd, "add_magnet", return_value="T-8"),              mock.patch.object(self.rd, "torrent_info",
-                               side_effect=[info_dl] * 4 + [info_done]):
+                               side_effect=[info_dl] * 5 + [info_done]):
             out = self.rd.process_magnet(self.SAMPLE_MAGNET, cache_wait=100)
         self.assertEqual(out["status"], "completed")
-        self.assertEqual(waits, [0.8, 1.5, 3.0, 3.0])
+        self.assertEqual(waits, [0.4, 0.8, 1.5, 2.5, 2.5])
 
     def test_timeout_returns_pending(self):
         # Loop enters once (status=downloading), sleeps once → clock jumps
@@ -776,6 +776,158 @@ class DeadlineAndRetryAfterBounds(unittest.TestCase):
         with mock.patch.object(self.rd.session, "close") as mock_close:
             self.rd.close()
             mock_close.assert_called_once()
+
+
+class RealDebridPoolAndRateLimiterTests(unittest.TestCase):
+    def test_rd_session_pool_generation_evicts_stale_sessions_on_token_change(self):
+        from realdebrid import RealDebridSessionPool
+
+        created = []
+
+        def factory():
+            s = mock.MagicMock()
+            s.headers = {"Authorization": "Bearer old"}
+            created.append(s)
+            return s
+
+        pool = RealDebridSessionPool(max_size=4, factory=factory)
+        s1, g1 = pool.acquire()
+        pool.release(s1, g1)
+
+        s2, g2 = pool.acquire()
+        self.assertIs(s2, s1)
+        self.assertEqual(len(created), 1)
+
+        # Token change closes all queued sessions and bumps generation
+        pool.close_all()
+        s2.close.assert_not_called()  # still in flight
+        pool.release(s2, g2)  # stale generation -> closed & Authorization cleared
+        s2.close.assert_called_once()
+        self.assertNotIn("Authorization", s2.headers)
+
+        s3, g3 = pool.acquire()
+        self.assertIsNot(s3, s2)
+        pool.release(s3, g3)
+        pool.close_all()
+        s3.close.assert_called_once()
+        self.assertNotIn("Authorization", s3.headers)
+
+    def test_rd_rate_limiter_429_propagates_global_cooldown(self):
+        import threading
+        from realdebrid import _RdRateLimiter
+
+        limiter = _RdRateLimiter(rate_per_sec=100.0, burst=10)
+        limiter.notify_rate_limited(0.25)
+
+        t0 = time.monotonic()
+        errors = []
+
+        def worker():
+            try:
+                limiter.acquire()
+            except Exception as e:
+                errors.append(e)
+
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        elapsed = time.monotonic() - t0
+        self.assertEqual(errors, [])
+        self.assertGreaterEqual(elapsed, 0.18)
+
+    def test_rd_rate_limiter_does_not_burst_after_cooldown(self):
+        from realdebrid import _RdRateLimiter
+
+        limiter = _RdRateLimiter(rate_per_sec=10.0, burst=8)
+        limiter.notify_rate_limited(0.15)
+        time.sleep(0.16)
+
+        t0 = time.monotonic()
+        for _ in range(3):
+            limiter.acquire()
+        elapsed = time.monotonic() - t0
+        # At 10 req/s with 0 tokens after cooldown, 3 acquires need ~0.3s (must not burst all 3 at 0ms).
+        self.assertGreaterEqual(elapsed, 0.18)
+
+    def test_rd_rate_limiter_default_rate_and_burst(self):
+        from realdebrid import _RdRateLimiter
+
+        limiter = _RdRateLimiter()
+        self.assertEqual(limiter._rate, 2.0)
+        self.assertEqual(limiter._burst, 2.0)
+
+    def test_request_retries_transient_connection_error_and_succeeds(self):
+        import requests as req_lib
+
+        rd = RealDebrid("tok")
+        ok_resp = mock.MagicMock()
+        ok_resp.status_code = 200
+        ok_resp.ok = True
+        ok_resp.content = b'{"username": "u"}'
+        ok_resp.json.return_value = {"username": "u"}
+
+        with mock.patch("realdebrid.time.sleep") as mock_sleep, \
+             mock.patch.object(
+                 rd.session,
+                 "request",
+                 side_effect=[req_lib.ConnectionError("reset"), ok_resp],
+             ) as mock_req:
+            out = rd._request("GET", "/user")
+
+        self.assertEqual(out, {"username": "u"})
+        self.assertEqual(mock_req.call_count, 2)
+        mock_sleep.assert_called_once()
+
+    def test_request_converts_exhausted_connection_error_to_realdebrid_error(self):
+        import requests as req_lib
+
+        rd = RealDebrid("tok")
+        with mock.patch("realdebrid.time.sleep"), \
+             mock.patch.object(
+                 rd.session,
+                 "request",
+                 side_effect=req_lib.ConnectionError("reset"),
+             ) as mock_req:
+            with self.assertRaises(RealDebridError) as cm:
+                rd._request("GET", "/user")
+
+        self.assertIn("網路連線異常", str(cm.exception))
+        self.assertIn("ConnectionError", str(cm.exception))
+        self.assertEqual(mock_req.call_count, 3)
+
+    def test_request_converts_invalid_json_to_realdebrid_error(self):
+        rd = RealDebrid("tok")
+        bad_resp = mock.MagicMock()
+        bad_resp.status_code = 200
+        bad_resp.ok = True
+        bad_resp.content = b"<html>502 Bad Gateway</html>"
+        bad_resp.json.side_effect = ValueError("Expecting value")
+
+        with mock.patch.object(rd.session, "request", return_value=bad_resp):
+            with self.assertRaises(RealDebridError) as cm:
+                rd._request("GET", "/user")
+
+        self.assertIn("無效 JSON", str(cm.exception))
+
+    def test_request_does_not_sleep_or_misclassify_when_deadline_below_backoff(self):
+        import requests as req_lib
+
+        rd = RealDebrid("tok")
+        deadline = time.monotonic() + 0.2
+        with mock.patch("realdebrid.time.sleep") as mock_sleep, \
+             mock.patch.object(
+                 rd.session,
+                 "request",
+                 side_effect=req_lib.ConnectionError("reset"),
+             ):
+            with self.assertRaises(RealDebridError) as cm:
+                rd._request("GET", "/user", deadline=deadline)
+
+        mock_sleep.assert_not_called()
+        self.assertIn("網路連線異常", str(cm.exception))
+        self.assertNotIn("429", str(cm.exception))
 
 
 if __name__ == "__main__":

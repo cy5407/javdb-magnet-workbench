@@ -329,7 +329,7 @@ impl SidecarManager {
         // JSON lines, and resolve each waiting `oneshot` by `request_id`.
         let reader_inner = Arc::clone(&inner);
         tauri::async_runtime::spawn(async move {
-            let mut buffer: Vec<u8> = Vec::new();
+            let mut buffer: Vec<u8> = Vec::with_capacity(64 * 1024);
             while let Some(event) = rx.recv().await {
                 match event {
                     CommandEvent::Stdout(bytes) => {
