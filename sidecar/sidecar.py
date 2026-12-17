@@ -1166,9 +1166,15 @@ _RD_LIMITER_LOCK = threading.Lock()
 
 
 def _get_rd_rate_limiter():
-    """Return process-wide RD rate limiter, or None when using loopback test override."""
-    if os.environ.get("JAVDB_TEST_RD_API_BASE", "").strip():
-        return None
+    """Return the process-wide RD rate limiter, or None only when JAVDB_TEST_RD_API_BASE is a valid loopback override (same predicate as realdebrid._resolve_rd_api_base)."""
+    override = os.environ.get("JAVDB_TEST_RD_API_BASE", "").strip()
+    if override:
+        try:
+            from realdebrid import _is_loopback_http_url
+        except ImportError:
+            return None
+        if _is_loopback_http_url(override):
+            return None
     global _RD_RATE_LIMITER
     if _RD_RATE_LIMITER is None:
         with _RD_LIMITER_LOCK:

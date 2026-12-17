@@ -25,7 +25,9 @@ ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from realdebrid import RealDebrid, RealDebridError  # noqa: E402
+import requests as req_lib
+
+from realdebrid import RealDebrid, RealDebridError, _RdRateLimiter  # noqa: E402
 
 
 def _resp(status: int, *, json_body=None, headers=None, content: bytes = b"{}") -> mock.MagicMock:
@@ -928,6 +930,105 @@ class RealDebridPoolAndRateLimiterTests(unittest.TestCase):
         mock_sleep.assert_not_called()
         self.assertIn("網路連線異常", str(cm.exception))
         self.assertNotIn("429", str(cm.exception))
+
+
+class NetworkRetryIdempotency(unittest.TestCase):
+    def setUp(self):
+        self.rd = RealDebrid("tok")
+
+    def test_post_read_timeout_is_not_retried(self):
+        with mock.patch("realdebrid.time.sleep") as mock_sleep, \
+             mock.patch.object(self.rd.session, "request", side_effect=req_lib.ReadTimeout("t")) as mock_req:
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd._request("POST", "/torrents/addMagnet", data={"magnet": "m"})
+        self.assertIn("網路連線異常", str(cm.exception))
+        self.assertIn("ReadTimeout", str(cm.exception))
+        self.assertEqual(mock_req.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_post_connection_error_is_not_retried(self):
+        with mock.patch("realdebrid.time.sleep") as mock_sleep, \
+             mock.patch.object(self.rd.session, "request", side_effect=req_lib.ConnectionError("reset")) as mock_req:
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd._request("POST", "/torrents/addMagnet", data={"magnet": "m"})
+        self.assertIn("網路連線異常", str(cm.exception))
+        self.assertIn("ConnectionError", str(cm.exception))
+        self.assertEqual(mock_req.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_add_magnet_read_timeout_sends_exactly_once(self):
+        with mock.patch("realdebrid.time.sleep") as mock_sleep, \
+             mock.patch.object(self.rd.session, "request", side_effect=req_lib.ReadTimeout("t")) as mock_req:
+            with self.assertRaises(RealDebridError):
+                self.rd.add_magnet("magnet:?xt=urn:btih:AAAA")
+        self.assertEqual(mock_req.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_unrestrict_link_connection_error_sends_exactly_once(self):
+        with mock.patch("realdebrid.time.sleep") as mock_sleep, \
+             mock.patch.object(self.rd.session, "request", side_effect=req_lib.ConnectionError("reset")) as mock_req:
+            with self.assertRaises(RealDebridError):
+                self.rd.unrestrict_link("https://x")
+        self.assertEqual(mock_req.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_post_connect_timeout_is_retried_and_succeeds(self):
+        ok_resp = _resp(200, json_body={"id": "T1"}, content=b'{"id":"T1"}')
+        with mock.patch("realdebrid.time.sleep"), \
+             mock.patch.object(self.rd.session, "request", side_effect=[req_lib.ConnectTimeout("c"), ok_resp]) as mock_req:
+            out = self.rd._request("POST", "/torrents/addMagnet", data={"magnet": "m"})
+        self.assertEqual(out, {"id": "T1"})
+        self.assertEqual(mock_req.call_count, 2)
+
+    def test_lowercase_post_method_is_not_retried(self):
+        with mock.patch("realdebrid.time.sleep") as mock_sleep, \
+             mock.patch.object(self.rd.session, "request", side_effect=req_lib.ReadTimeout("t")) as mock_req:
+            with self.assertRaises(RealDebridError):
+                self.rd._request("post", "/torrents/addMagnet", data={"magnet": "m"})
+        self.assertEqual(mock_req.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_get_read_timeout_is_still_retried(self):
+        ok_resp = _resp(200, json_body={"username": "u"}, content=b'{"username":"u"}')
+        with mock.patch("realdebrid.time.sleep"), \
+             mock.patch.object(self.rd.session, "request", side_effect=[req_lib.ReadTimeout("t"), ok_resp]) as mock_req:
+            out = self.rd._request("GET", "/user")
+        self.assertEqual(out, {"username": "u"})
+        self.assertEqual(mock_req.call_count, 2)
+
+    def test_delete_connection_error_is_still_retried(self):
+        ok_204 = _resp(204, content=b"")
+        with mock.patch("realdebrid.time.sleep"), \
+             mock.patch.object(self.rd.session, "request", side_effect=[req_lib.ConnectionError("reset"), ok_204]) as mock_req:
+            out = self.rd._request("DELETE", "/torrents/delete/x")
+        self.assertIsNone(out)
+        self.assertEqual(mock_req.call_count, 2)
+
+    def test_limiter_budget_exhaustion_after_network_error_keeps_network_classification(self):
+        limiter = _RdRateLimiter(rate_per_sec=0.1, burst=1)
+        rd = RealDebrid("tok", rate_limiter=limiter)
+        deadline = time.monotonic() + 5.0
+        conn_err = req_lib.ConnectionError("reset")
+        with mock.patch("realdebrid.time.sleep"), \
+             mock.patch.object(rd.session, "request", side_effect=conn_err) as mock_req:
+            with self.assertRaises(RealDebridError) as cm:
+                rd._request("GET", "/user", deadline=deadline)
+        self.assertIn("ConnectionError", str(cm.exception))
+        self.assertNotIn("429", str(cm.exception))
+        self.assertIs(cm.exception.__cause__, conn_err)
+        self.assertEqual(mock_req.call_count, 1)
+
+    def test_limiter_budget_exhaustion_without_network_error_still_reports_429(self):
+        limiter = _RdRateLimiter(rate_per_sec=0.1, burst=1)
+        limiter.acquire()
+        rd = RealDebrid("tok", rate_limiter=limiter)
+        deadline = time.monotonic() + 1.0
+        with mock.patch("realdebrid.time.sleep"), \
+             mock.patch.object(rd.session, "request") as mock_req:
+            with self.assertRaises(RealDebridError) as cm:
+                rd._request("GET", "/user", deadline=deadline)
+        self.assertEqual(str(cm.exception), "HTTP 429: 請求超過時間預算")
+        self.assertEqual(mock_req.call_count, 0)
 
 
 if __name__ == "__main__":

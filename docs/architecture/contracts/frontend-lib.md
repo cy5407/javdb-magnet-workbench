@@ -124,24 +124,24 @@ the Rust side serializes via `serde` with default field naming.
 
 ### 2.1 UI-side primitives
 
-#### `type Theme = "light" | "dark"` *(types.ts:10)*
+#### `type Theme = "light" | "dark"` *(types.ts:14)*
 String literal union; the only legal values for the `data-theme` HTML attribute. Mirrored by
 the Rust `Settings::ui.theme` field.
 
-#### `interface PathInfo` *(types.ts:12-15)*
+#### `interface PathInfo` *(types.ts:16-15)*
 - `data_dir: string` — absolute path the sidecar writes its JSON state files into.
 - `log_dir: string` — absolute path of the rolling log directory.
 
 Mirrors the Rust `PathInfo` struct ([settings.rs:97](app/src-tauri/src/settings.rs:97)) returned by the
 `get_paths` invoke (called from App.svelte).
 
-#### `interface UiSettings` *(types.ts:17-20)*
+#### `interface UiSettings` *(types.ts:21-20)*
 - `theme: Theme`
 - `scale: string` — either the literal `"auto"` or a decimal 0.5–3.0 (rendered to CSS `zoom`).
 
 Mirrors Rust `UiSettings`.
 
-#### `interface RdSettings` *(types.ts:22-27)*
+#### `interface RdSettings` *(types.ts:26-27)*
 - `api_token: string` — legacy field kept for schema compatibility; Rust `without_secrets`
   ([settings.rs:87](app/src-tauri/src/settings.rs:87)) blanks it to `""` on both `read_settings`
   and `write_settings`. The real token lives in the OS credential store (written via
@@ -151,14 +151,14 @@ Mirrors Rust `UiSettings`.
 
 Mirrors Rust `RdSettings`. Validation rules: see [settingsValidation.ts](app/src/lib/settingsValidation.ts).
 
-#### `type P115QrApp = "tv" | "linux" | "mac" | "windows"` *(types.ts:29)*
+#### `type P115QrApp = "tv" | "linux" | "mac" | "windows"` *(types.ts:33)*
 Allowed 115 QR login terminal slots; mirrors Rust `ALLOWED_P115_QR_APPS` and Python `ALLOWED_P115_QR_APPS`.
 
-#### `interface P115Settings` *(types.ts:31-34)*
+#### `interface P115Settings` *(types.ts:35-34)*
 - `qr_app: P115QrApp`
 - `wp_path_id: string`
 
-#### `interface Settings` *(types.ts:36-41)*
+#### `interface Settings` *(types.ts:40-41)*
 - `version: number`
 - `ui: UiSettings`
 - `rd: RdSettings`
@@ -170,14 +170,14 @@ Mirrors Rust `Settings` (the same shape `read_settings` returns and `write_setti
 
 ### 2.2 Magnet payloads from the sidecar
 
-#### `interface MagnetRow` *(types.ts:35-42)*
+#### `interface MagnetRow` *(types.ts:48-42)*
 - `handle_id: string` — sidecar-assigned opaque key. The frontend never sees the full magnet
   URI; this id is the only handle for "send to RD" / "copy magnet".
 - `name: string`, `size: string` (e.g. `"5.67GB, 5個文件"`), `tags: string[]`, `date: string`.
 - `magnet_redacted: string` — display-only string with the btih portion truncated
   (sidecar `redact_magnet`: `magnet:?xt=urn:btih:<first 8 hex>...`).
 
-#### `interface FetchResult` *(types.ts:44-51)*
+#### `interface FetchResult` *(types.ts:57-51)*
 - `engine: string` (e.g. `"curl_cffi"`)
 - `url: string` — the JavDB URL.
 - `code: string` — JavDB code (e.g. `"SNOS-192"`).
@@ -189,7 +189,7 @@ Produced by `fetch_javdb`. There is no Rust struct for it: the Rust command retu
 response's `result` object as an untyped `serde_json::Value` passthrough, so this interface mirrors
 the sidecar's `cmd_fetch_javdb` payload directly.
 
-#### `interface ScrapedGroup` *(types.ts:128-135)*
+#### `interface ScrapedGroup` *(types.ts:146-135)*
 - `url: string`
 - `status: "pending" | "fetching" | "ok" | "error"`
 - `result: FetchResult | null`
@@ -201,17 +201,17 @@ practice* but stored independently so a future retry affordance can replace `err
 
 ### 2.3 Other backend payloads
 
-#### `interface PingResponse` *(types.ts:53-57)*
+#### `interface PingResponse` *(types.ts:66-57)*
 - `ok: boolean`, `request_id: string`, `uptime_seconds: number`. Returned by the `sidecar_ping`
   invoke, which passes the sidecar's raw `ping` envelope through as a `Value`.
 
-#### `interface CopyBulkResult` *(types.ts:59-62)*
+#### `interface CopyBulkResult` *(types.ts:72-62)*
 - `copied: number`, `unknown: number`. Returned by `copy_magnets_bulk`.
 
-#### `interface CopyRdLinksBulkResult` *(types.ts:65-67)*
+#### `interface CopyRdLinksBulkResult` *(types.ts:78-67)*
 - `copied: number`. Returned by `copy_rd_links_bulk`.
 
-#### `interface LegacyImportPreview` *(types.ts:77-89)*
+#### `interface LegacyImportPreview` *(types.ts:90-89)*
 M7a-lite. Returned by `preview_legacy_import`. Reports only counts, key NAMES, and source
 paths — never the actual env values or token. Fields:
 - `source_dir: string`, `source_dir_valid: boolean`
@@ -222,28 +222,28 @@ paths — never the actual env values or token. Fields:
 - `pending_count: number`
 - `warnings: string[]`
 
-#### `interface CookiesStatus` *(types.ts:103-109)*
+#### `interface CookiesStatus` *(types.ts:116-109)*
 M7b. JavDB cookies file health: `present`, `path`, `modified_iso` (or `null`), `size_bytes`, and
 `storage: "none" | "file" | "keyring"` (M9+: nothing configured / legacy plaintext `cookies.txt`
 pending migration / OS credential store). The cookie BODY is never returned — Rust reads only
 `metadata()`. Returned by `get_cookies_status`, `migrate_cookies_now`, `save_cookies` and
 `clear_cookies`.
 
-#### `interface LegacyImportReport` *(types.ts:111-119)*
+#### `interface LegacyImportReport` *(types.ts:129-119)*
 Returned by `apply_legacy_import`. Reports what happened (`env_imported`, `rd_token_imported`,
 `cookies_imported`, `pending_imported`, `pending_skipped`), the `sources` (list of paths read
 from), and any `warnings`.
 
 ### 2.4 Filter / sort / grouping
 
-#### `type GroupPick = "all" | "largest" | "smallest" | "fewest_files" | "rd_ready"` *(types.ts:142)*
+#### `type GroupPick = "all" | "largest" | "smallest" | "fewest_files" | "rd_ready"` *(types.ts:160)*
 Strategy for the "keep N per group" filter step. Semantics implemented in `applyGroupPick`.
 `"rd_ready"` keeps the row most likely to be sitting in Real-Debrid's cache already — a local
 heuristic (re-upload-site prefix, HD, earliest upload), never an RD lookup; see §3.4
 `pickRdCandidate`. It is **not** the default: `defaultFilterState()` still returns `"all"` so
 existing users see no behavior change until they pick it from the 每組只留 select.
 
-#### `interface FilterState` *(types.ts:144-152)*
+#### `interface FilterState` *(types.ts:162-152)*
 - `keyword: string`
 - `hd_only: boolean`
 - `min_size_gb: number | null` — null OR 0 means no lower bound.
@@ -251,7 +251,7 @@ existing users see no behavior change until they pick it from the 每組只留 s
   see [magnetUtils.ts:96](app/src/lib/magnetUtils.ts:96)).
 - `group_pick: GroupPick`
 
-#### `defaultFilterState(): FilterState` *(types.ts:154-160)*
+#### `defaultFilterState(): FilterState` *(types.ts:172-160)*
 **Runtime export.** Arrow-function factory returning the initial filter state.
 
 - Params: none.
@@ -269,9 +269,9 @@ existing users see no behavior change until they pick it from the 每組只留 s
 - `magnetUtils.test.ts` (imported at line 16; spread into the `filterRows` / `processGroupRows`
   fixtures).
 
-#### `type SortColumn = "size" | "tags" | "date" | "name"` *(types.ts:162)*
+#### `type SortColumn = "size" | "tags" | "date" | "name"` *(types.ts:180)*
 
-#### `type SortDirection = "asc" | "desc"` *(types.ts:163)*
+#### `type SortDirection = "asc" | "desc"` *(types.ts:181)*
 
 > App holds sort state as two independent reactive vars (`sortColumn: SortColumn | null`,
 > `sortDirection: SortDirection`) rather than a combined struct, so there is no exported
@@ -279,18 +279,18 @@ existing users see no behavior change until they pick it from the 每組只留 s
 
 ### 2.5 Real-Debrid types
 
-#### `interface RdUserInfo` *(types.ts:169-174)*
+#### `interface RdUserInfo` *(types.ts:187-174)*
 RD account snapshot: `username`, `type` ("premium"/"free"), `expiration`, `points`. Returned
 by `rd_test_token` / `rd_check_user`.
 
-#### `interface RdLink` *(types.ts:176-183)*
+#### `interface RdLink` *(types.ts:194-183)*
 - `original: string` — RD-side URL for the file.
 - `download: string` — direct download URL.
 - `filename: string`, `filesize: number`, `streamable: number` (0/1).
 - `error?: string` — per-link failure note; Rust omits it when `None`
   (`skip_serializing_if`).
 
-#### `type RdSendOutcome` *(types.ts:186-199)*
+#### `type RdSendOutcome` *(types.ts:204-199)*
 Discriminated union on `status`. Result of `rd_send_magnet`.
 - `{ status: "completed"; torrent_id; name; links: RdLink[] }`
 - `{ status: "pending"; torrent_id; name; rd_status: string; progress: number }`
@@ -298,18 +298,18 @@ Discriminated union on `status`. Result of `rd_send_magnet`.
 Errors come back as thrown strings (Rust `String` codes) — see §3.6 `rdErrorMessage` for the
 known catalogue.
 
-#### `type RdCheckOutcome` *(types.ts:202-219)*
+#### `type RdCheckOutcome` *(types.ts:220-219)*
 Discriminated union on `status`. Result of `rd_check_pending`.
 - `{ status: "completed"; torrent_id; name; links: RdLink[] }`
 - `{ status: "pending"; torrent_id; name; rd_status; progress }`
 - `{ status: "missing"; torrent_id }` — RD no longer has the torrent.
 
-#### `interface PendingEntry` *(types.ts:222-232)*
+#### `interface PendingEntry` *(types.ts:240-232)*
 Persisted on disk (`pending_torrents.json`). Mirrors Rust `PendingEntry`.
 - `torrent_id`, `code`, `name`, `size_label`, `strategy`, `added_at`, `last_progress`,
   `last_rd_status`, `last_checked_at: string | null`.
 
-#### `interface RdSendProgress` *(types.ts:235-252)*
+#### `interface RdSendProgress` *(types.ts:253-252)*
 Per-row state in the UI's "send to RD" progress panel.
 - `handle_id`, `code`, `size_label?: string` (display-only)
 - `status: "pending" | "sending" | "completed" | "in_pending" | "error"`
@@ -446,7 +446,7 @@ way — `rdPriority.ts` never imports back from here (§1.2).
 
 ---
 
-#### `matchesNormalizedKeyword(row: MagnetRow, needle: string): boolean` *(magnetUtils.ts:54)* — private
+#### `matchesNormalizedKeyword(row: MagnetRow, needle: string): boolean` *(magnetUtils.ts:74)* — private
 
 **Purpose**: Case-insensitive substring check across `name`/`size`/`date`/`tags` given an
 already-lowercased, non-empty `needle`. Shared by `matchesKeyword` and `filterRows` so batch
@@ -458,7 +458,7 @@ filtering lowers `filter.keyword` once outside the `.filter` callback.
 
 ---
 
-#### `matchesKeyword(row: MagnetRow, keyword: string): boolean` *(magnetUtils.ts:65)*
+#### `matchesKeyword(row: MagnetRow, keyword: string): boolean` *(magnetUtils.ts:79)*
 
 **Purpose**: Case-insensitive substring search across `name`/`size`/`date`/`tags`.
 
@@ -479,7 +479,7 @@ filtering lowers `filter.keyword` once outside the `.filter` callback.
 
 ---
 
-#### `isHd(row: MagnetRow): boolean` *(magnetUtils.ts:78)*
+#### `isHd(row: MagnetRow): boolean` *(magnetUtils.ts:92)*
 
 **Purpose**: True if the row is HD by **tag OR by filename** — the JavDB `"高清"` tag (or
 lowercase `"hd"`) **or** a resolution token (`2160p?` / `1080p?` / `4k` / `uhd`) in `row.name`.
@@ -509,7 +509,7 @@ lowercase `"hd"`) **or** a resolution token (`2160p?` / `1080p?` / `4k` / `uhd`)
 
 ---
 
-#### `filterRows(rows: MagnetRow[], filter: FilterState): MagnetRow[]` *(magnetUtils.ts:86)*
+#### `filterRows(rows: MagnetRow[], filter: FilterState): MagnetRow[]` *(magnetUtils.ts:100)*
 
 **Purpose**: Apply non-grouping filters (keyword + hd_only + size range). Precomputes
 lowercased `needle` and parses `row.size` at most once per row when size bounds are active.
@@ -537,7 +537,7 @@ it used to drop. Deliberate; no other branch changed.
 
 ---
 
-#### `pickRdReadyRow(rows: MagnetRow[]): RdCandidate | null` *(magnetUtils.ts:154)*
+#### `pickRdReadyRow(rows: MagnetRow[]): RdCandidate | null` *(magnetUtils.ts:168)*
 
 **Purpose**: The group's best Real-Debrid-cache bet, with the tier that justified it. Thin
 binding of `rdPriority.pickRdCandidate` to this module's size parser.
@@ -571,7 +571,7 @@ that module stays a leaf — importing `parseSizeGb` from this file would close 
 
 ---
 
-#### `pickByScore<S>(rows, scoreOf, isBetter): MagnetRow[]` *(magnetUtils.ts:128)* — private
+#### `pickByScore<S>(rows, scoreOf, isBetter): MagnetRow[]` *(magnetUtils.ts:142)* — private
 
 **Purpose**: Single-best pick via a pre-extracted score, shared by the three size-based `applyGroupPick`
 strategies so each row's score is computed once.
@@ -590,7 +590,7 @@ strategies so each row's score is computed once.
 
 ---
 
-#### `applyGroupPick(rows: MagnetRow[], pick: GroupPick): MagnetRow[]` *(magnetUtils.ts:158)*
+#### `applyGroupPick(rows: MagnetRow[], pick: GroupPick): MagnetRow[]` *(magnetUtils.ts:175)*
 
 **Purpose**: After per-row filtering, collapse a group down to a single representative based
 on the user's strategy.
@@ -624,7 +624,7 @@ on the user's strategy.
 
 ---
 
-#### `sortRows(rows, column, direction): MagnetRow[]` *(magnetUtils.ts:194)*
+#### `sortRows(rows, column, direction): MagnetRow[]` *(magnetUtils.ts:211)*
 
 **Purpose**: Sort by one of `size`/`tags`/`date`/`name`. Stable (WebView2 Array.sort is
 stable per ES2019).
@@ -653,7 +653,7 @@ removed (M9 Phase 3) — it was dead code that shared the name-compare branch an
 
 ---
 
-#### `processGroupRows(group, filter, sortColumn, sortDirection): MagnetRow[]` *(magnetUtils.ts:232)*
+#### `processGroupRows(group, filter, sortColumn, sortDirection): MagnetRow[]` *(magnetUtils.ts:249)*
 
 **Purpose**: Compose `filterRows → applyGroupPick → sortRows` for one `ScrapedGroup`.
 
@@ -683,7 +683,7 @@ manual rows: no narrowing happens there to justify one.
 
 ---
 
-#### `dedupeByHandleId<T extends { handle_id: string }>(rows: T[]): T[]` *(magnetUtils.ts:257)*
+#### `dedupeByHandleId<T extends { handle_id: string }>(rows: T[]): T[]` *(magnetUtils.ts:274)*
 
 **Purpose**: Order-preserving dedupe by `handle_id`. Second-line defense before clipboard
 write / RD send.
@@ -759,7 +759,7 @@ Private type:
 
 ---
 
-#### `hasCachePrefix(row: MagnetRow): boolean` *(rdPriority.ts:71)*
+#### `hasCachePrefix(row: MagnetRow): boolean` *(rdPriority.ts:106)*
 
 **Purpose**: True when the release name contains one of `RD_CACHE_PREFIXES` anywhere.
 
@@ -781,7 +781,7 @@ Private type:
 
 ---
 
-#### `hasHdResolution(name: string): boolean` *(rdPriority.ts:77)*
+#### `hasHdResolution(name: string): boolean` *(rdPriority.ts:111)*
 
 **Purpose**: True when the release NAME advertises 1080p / 2160p / 4K / UHD.
 
@@ -805,7 +805,7 @@ Private type:
 
 ---
 
-#### `isHdRow(row: MagnetRow): boolean` *(rdPriority.ts:87)*
+#### `isHdRow(row: MagnetRow): boolean` *(rdPriority.ts:121)*
 
 **Purpose**: The single definition of "HD" for the whole frontend: tag **OR** filename.
 
@@ -832,7 +832,7 @@ the per-group candidate pick and the filter can never disagree. The filename hal
 
 ---
 
-#### `rdDateKey(row: MagnetRow): string` *(rdPriority.ts:95)*
+#### `rdDateKey(row: MagnetRow): string` *(rdPriority.ts:126)*
 
 **Purpose**: Sortable upload-date key with missing dates pushed to the END of the ordering.
 
@@ -857,7 +857,7 @@ win "earliest upload" in every group. `rdPriority.test.ts` guards it explicitly.
 
 ---
 
-#### `classifyRow(row: MagnetRow): RdRowClass` *(rdPriority.ts:100)*
+#### `classifyRow(row: MagnetRow): RdRowClass` *(rdPriority.ts:130)*
 
 **Purpose**: Per-row likelihood class — what the badge shows and what the pre-send summary
 counts.
@@ -891,7 +891,7 @@ be a fake signal. `summarizeRdLikelihood` therefore files it under `unrated`, no
 
 ---
 
-#### `rdBadge(cls: RdRowClass): { text: string; title: string } | null` *(rdPriority.ts:114)*
+#### `rdBadge(cls: RdRowClass): { text: string; title: string } | null` *(rdPriority.ts:135)*
 
 **Purpose**: Badge label + tooltip for a class, or nothing when the class carries no signal.
 
@@ -915,7 +915,7 @@ be a fake signal. `summarizeRdLikelihood` therefore files it under `unrated`, no
 
 ---
 
-#### `isBetterEarliest(cur, curDateKey, best, bestDateKey, tieBreak): boolean` *(rdPriority.ts:131)* — private
+#### `isBetterEarliest(cur, curDateKey, best, bestDateKey, tieBreak): boolean` *(rdPriority.ts:152)* — private
 
 **Purpose**: Compare two rows by upload-date key (earliest first), breaking exact date ties with `tieBreak`.
 
@@ -932,7 +932,7 @@ be a fake signal. `summarizeRdLikelihood` therefore files it under `unrated`, no
 
 ---
 
-#### `pickRdCandidate(rows: MagnetRow[], tieBreak?: RdTieBreak): RdCandidate | null` *(rdPriority.ts:150)*
+#### `pickRdCandidate(rows: MagnetRow[], tieBreak?: RdTieBreak): RdCandidate | null` *(rdPriority.ts:171)*
 
 **Purpose**: The group's single most-likely-cached row, plus the tier that justified it.
 
@@ -962,7 +962,7 @@ be a fake signal. `summarizeRdLikelihood` therefore files it under `unrated`, no
 
 ---
 
-#### `summarizeRdLikelihood(classes: RdRowClass[]): { high, low, unrated }` *(rdPriority.ts:221)*
+#### `summarizeRdLikelihood(classes: RdRowClass[]): { high, low, unrated }` *(rdPriority.ts:243)*
 
 **Purpose**: Bucket counts for the pre-send summary panel.
 
@@ -1096,7 +1096,7 @@ Type alias for the test-injectable sleep function.
 
 ---
 
-#### `parseBatchWithFilter(raw: string, predicate: (line: string) => boolean): string[]` *(scraper.ts:222)* — private
+#### `parseBatchWithFilter(raw: string, predicate: (line: string) => boolean): string[]` *(scraper.ts:250)* — private
 
 Shared body of the two textarea parsers: split on `/\r?\n/`, trim, drop blanks and `#`-prefixed
 comment lines, keep lines satisfying `predicate`, order-preserving dedupe via `Set`. Falsy `raw` →
@@ -1104,7 +1104,7 @@ comment lines, keep lines satisfying `predicate`, order-preserving dedupe via `S
 
 ---
 
-#### `parseUrlBatch(raw: string): string[]` *(scraper.ts:246)*
+#### `parseUrlBatch(raw: string): string[]` *(scraper.ts:275)*
 
 **Purpose**: Normalize a multi-line textarea into a deduped, trimmed list of HTTPS `javdb.com` (or `*.javdb.com`) URLs.
 
@@ -1127,7 +1127,7 @@ comment lines, keep lines satisfying `predicate`, order-preserving dedupe via `S
 
 ---
 
-#### `parseMagnetBatch(raw: string): string[]` *(scraper.ts:256)*
+#### `parseMagnetBatch(raw: string): string[]` *(scraper.ts:285)*
 
 **Purpose**: Normalize a "paste magnets directly" textarea into a deduped list of `magnet:` URIs.
 
@@ -1175,7 +1175,7 @@ newer 擷取 or a clear) can never write into the current `groups`.
 
 ---
 
-#### `resolveScrapeOptions(opts: ScrapeOptions, sleepSignal?: AbortSignal): ResolvedScrapeOptions` *(scraper.ts:278)* — private
+#### `resolveScrapeOptions(opts: ScrapeOptions, sleepSignal?: AbortSignal): ResolvedScrapeOptions` *(scraper.ts:307)* — private
 
 Fills defaults (`createRealSleep(sleepSignal ?? opts.signal)`, `defaultFetcher`, `[3000, 6000]`,
 `[10000, 15000]`, `concurrency: 1`, `maxRetries: 1`, `cfBlockTripThreshold: 3`, `defaultNow`) and
@@ -1185,7 +1185,7 @@ private, all-required shape.
 
 ---
 
-#### `fetchGroupWithRetry(group, resolved, breaker, gate?): Promise<boolean>` *(scraper.ts:479)* — private
+#### `fetchGroupWithRetry(group, resolved, breaker, gate?): Promise<boolean>` *(scraper.ts:530)* — private
 
 **Purpose**: Try one URL with up to `resolved.maxRetries` retries after rate-limit errors (and
 without retrying HTTP 403 Cloudflare blocks). Mutates `group` in place (`status` / `result` / `error`).
@@ -1204,7 +1204,7 @@ without retrying HTTP 403 Cloudflare blocks). Mutates `group` in place (`status`
 
 ---
 
-#### `scrapeBatch(urls, onProgress, opts?): Promise<ScrapedGroup[]>` *(scraper.ts:581)*
+#### `scrapeBatch(urls, onProgress, opts?): Promise<ScrapedGroup[]>` *(scraper.ts:632)*
 
 **Purpose**: Drive the JavDB batch scrape sequentially (`concurrency <= 1` or `urls.length <= 1`)
 or via the `AdaptiveConcurrencyGate` worker pool (`concurrency >= 2`).
@@ -1272,7 +1272,7 @@ Module-level private wrappers:
 
 ---
 
-#### `collectDownloadLinksFromRow(row: RdSendProgress): string[]` *(rdSender.ts:63)*
+#### `collectDownloadLinksFromRow(row: RdSendProgress): string[]` *(rdSender.ts:73)*
 
 **Purpose**: The RD direct-download URLs that should land on the clipboard for one progress row.
 
@@ -1290,7 +1290,7 @@ Module-level private wrappers:
 
 ---
 
-#### `sortCompletedRowsByCompletionTime<T extends { completed_at?: string }>(rows, missingCompletedAtFallback): T[]` *(rdSender.ts:77)*
+#### `sortCompletedRowsByCompletionTime<T extends { completed_at?: string }>(rows, missingCompletedAtFallback): T[]` *(rdSender.ts:87)*
 
 **Purpose**: Stable ascending sort by `completed_at`. Short-circuits to `rows.slice()` when `rows.length <= 1`.
 
@@ -1309,7 +1309,7 @@ Module-level private wrappers:
 
 ---
 
-#### `buildRdDisplayRows(rows: RdSendProgress[]): RdSendProgress[]` *(rdSender.ts:104)*
+#### `buildRdDisplayRows(rows: RdSendProgress[]): RdSendProgress[]` *(rdSender.ts:114)*
 
 **Purpose**: Display ordering for the RD progress table.
 
@@ -1328,7 +1328,7 @@ Module-level private wrappers:
 
 ---
 
-#### `formatCompletedAt(iso: string | undefined): string` *(rdSender.ts:123)*
+#### `formatCompletedAt(iso: string | undefined): string` *(rdSender.ts:133)*
 
 **Purpose**: Render `completed_at` for the progress table in the LOCAL time zone.
 
@@ -1343,7 +1343,7 @@ Module-level private wrappers:
 
 ---
 
-#### `sendBatch(items, onProgress, opts?): Promise<RdSendProgress[]>` *(rdSender.ts:150)*
+#### `sendBatch(items, onProgress, opts?): Promise<RdSendProgress[]>` *(rdSender.ts:175)*
 
 **Purpose**: Send a list of magnet handles to Real-Debrid. Update each row to
 `sending` → (`completed` | `in_pending` | `error`) and emit progress between awaits.
@@ -1396,7 +1396,7 @@ Module-level private wrappers:
 
 ---
 
-#### `retryPending(entries, onProgress, opts?): Promise<void>` *(rdSender.ts:312)*
+#### `retryPending(entries, onProgress, opts?): Promise<void>` *(rdSender.ts:351)*
 
 **Purpose**: Re-poll a list of persisted `PendingEntry` rows. Emit one event per entry with
 the latest outcome — caller is responsible for rebuilding any in-memory list via a separate
@@ -1435,7 +1435,7 @@ the latest outcome — caller is responsible for rebuilding any in-memory list v
 
 ---
 
-#### `applyRetryEventToProgressRows(rows, ev, completedAt?): RdSendProgress[]` *(rdSender.ts:270)*
+#### `applyRetryEventToProgressRows(rows, ev, completedAt?): RdSendProgress[]` *(rdSender.ts:309)*
 
 **Purpose**: Reconcile one `RdRetryEvent` into the "send to RD" progress rows so a row that was
 `in_pending` flips to its final state without a manual refresh.
@@ -1463,7 +1463,7 @@ the latest outcome — caller is responsible for rebuilding any in-memory list v
 
 ---
 
-#### `rdErrorMessage(code: string): string` *(rdSender.ts:359)*
+#### `rdErrorMessage(code: string): string` *(rdSender.ts:418)*
 
 **Purpose**: Map a Rust-side RD error code to a Traditional Chinese user-facing message. Pure;
 unknown codes fall through to a generic `「（其他錯誤：${code}）」` so support can still see
@@ -1549,7 +1549,7 @@ Module-level constants:
 
 ---
 
-#### `validateMinSizeMb(value: number): string | null` *(settingsValidation.ts:37)*
+#### `validateMinSizeMb(value: number): string | null` *(settingsValidation.ts:45)*
 
 **Purpose**: Integer check for `rd.min_size_mb` within `[0, MAX_MIN_SIZE_MB]` (1,000,000 — the
 same ceiling as Rust `clamp_rd_settings` and sidecar `MAX_RD_MIN_SIZE_MB`), so the UI reports an
@@ -1566,7 +1566,7 @@ out-of-range value instead of letting the backend clamp it silently.
 
 ---
 
-#### `validateCacheWaitSeconds(value: number): string | null` *(settingsValidation.ts:54)*
+#### `validateCacheWaitSeconds(value: number): string | null` *(settingsValidation.ts:62)*
 
 **Purpose**: Integer in `[5, 300]` check for `rd.cache_wait_seconds`.
 
@@ -1583,7 +1583,7 @@ timeout for `rd_send_magnet` is `cache_wait + 90s`, and Rust rejects a value out
 
 ---
 
-#### `validateScale(value: string): string | null` *(settingsValidation.ts:63)*
+#### `validateScale(value: string): string | null` *(settingsValidation.ts:71)*
 
 **Purpose**: Validate `ui.scale` — must be `"auto"` (literal) OR a decimal in `[0.5, 3.0]`.
 
@@ -1601,7 +1601,7 @@ timeout for `rd_send_magnet` is `cache_wait + 90s`, and Rust rejects a value out
 
 ---
 
-#### `validateFilePick(value: string): string | null` *(settingsValidation.ts:80)*
+#### `validateFilePick(value: string): string | null` *(settingsValidation.ts:88)*
 
 **Purpose**: Membership check against `FILE_PICK_VALUES`.
 
@@ -1614,7 +1614,7 @@ from the tuple).
 
 ---
 
-#### `validateTheme(value: string): string | null` *(settingsValidation.ts:88)*
+#### `validateTheme(value: string): string | null` *(settingsValidation.ts:96)*
 
 **Purpose**: Membership check against `THEME_VALUES`.
 
@@ -1626,17 +1626,17 @@ from the tuple).
 
 ---
 
-#### `validateP115QrApp(value: string): string | null` *(settingsValidation.ts:101)*
+#### `validateP115QrApp(value: string): string | null` *(settingsValidation.ts:104)*
 
 **Purpose**: Membership check against `P115_QR_APP_VALUES` (`tv` / `linux` / `mac` / `windows`).
 
-#### `validateP115WpPathId(value: string): string | null` *(settingsValidation.ts:109)*
+#### `validateP115WpPathId(value: string): string | null` *(settingsValidation.ts:112)*
 
 **Purpose**: Validate `p115.wp_path_id` — must be `""` or pure ASCII digits up to `MAX_P115_WP_PATH_ID_LEN` (`32`). Used both in `validateSettingsDraft` and directly in `App.svelte` (`p115WpPathIdError` derived + `saveP115DefaultWpPathId` / `sendSelectedToP115`).
 
 ---
 
-#### `validateSettingsDraft(draft: Settings): Record<string, string>` *(settingsValidation.ts:132)*
+#### `validateSettingsDraft(draft: Settings): Record<string, string>` *(settingsValidation.ts:136)*
 
 **Purpose**: Aggregate every per-field validator into a `field-id → error-message` map. Empty
 map means the draft is valid.

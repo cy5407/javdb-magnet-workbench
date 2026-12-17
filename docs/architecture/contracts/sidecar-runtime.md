@@ -152,7 +152,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 | `_RD_TOKEN_MAX_LEN` | `255` | KEEP IN SYNC with Rust `secret_store::RD_TOKEN_MAX_LEN`. |
 | `_JAVDB_ALLOWED_HOST` | `"javdb.com"` | Host allowlist root for `fetch_javdb`. |
 
-### `redact_magnet(uri: str) -> str` ([sidecar.py:109](../../../sidecar/sidecar.py#L109))
+### `redact_magnet(uri: str) -> str` ([sidecar.py:114](../../../sidecar/sidecar.py#L114))
 
 **Purpose**: Return a non-secret magnet display string.
 
@@ -166,7 +166,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: `_process_scraped_magnets` (via `cmd_fetch_javdb`), `cmd_register_magnets`.
 
-### `extract_magnet_dn(uri: str) -> str` ([sidecar.py:140](../../../sidecar/sidecar.py#L140))
+### `extract_magnet_dn(uri: str) -> str` ([sidecar.py:145](../../../sidecar/sidecar.py#L145))
 
 **Purpose**: Extract URL-decoded `dn=` display name from a magnet.
 
@@ -180,7 +180,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: `cmd_register_magnets`.
 
-### `parse_cookie_string(s: str) -> dict[str, str]` ([sidecar.py:171](../../../sidecar/sidecar.py#L171))
+### `parse_cookie_string(s: str) -> dict[str, str]` ([sidecar.py:176](../../../sidecar/sidecar.py#L176))
 
 **Purpose**: Parse a raw browser cookie header into a dict.
 
@@ -194,7 +194,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: `cmd_handshake`, `cmd_set_cookies`.
 
-### `DaemonState.__init__(self)` ([sidecar.py:205](../../../sidecar/sidecar.py#L205))
+### `DaemonState.__init__(self)` ([sidecar.py:210](../../../sidecar/sidecar.py#L210))
 
 **Purpose**: Initialize per-process mutable state.
 
@@ -206,7 +206,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: `run_daemon` when no test state is injected.
 
-### `_ok(req: dict, extra: dict | None = None) -> dict` ([sidecar.py:252](../../../sidecar/sidecar.py#L252))
+### `_ok(req: dict, extra: dict | None = None) -> dict` ([sidecar.py:262](../../../sidecar/sidecar.py#L262))
 
 **Purpose**: Build a success response with request correlation.
 
@@ -218,7 +218,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: all successful handlers, including `cmd_shutdown`.
 
-### `_err(req: dict, code: str, message: str, internal: str = "") -> dict` ([sidecar.py:259](../../../sidecar/sidecar.py#L259))
+### `_err(req: dict, code: str, message: str, internal: str = "") -> dict` ([sidecar.py:269](../../../sidecar/sidecar.py#L269))
 
 **Purpose**: Build a stable error envelope.
 
@@ -230,7 +230,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: validation failures, command failures, and `dispatch` exception boundary.
 
-### `_magnet_dedupe_key(full: str) -> str` ([sidecar.py:369](../../../sidecar/sidecar.py#L369))
+### `_magnet_dedupe_key(full: str) -> str` ([sidecar.py:423](../../../sidecar/sidecar.py#L423))
 
 **Purpose**: Normalize magnets so equivalent BTIH links reuse one handle.
 
@@ -244,7 +244,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: `_intern_magnet`, `cmd_forget_magnets`.
 
-### `_intern_magnet(state: DaemonState, full: str) -> tuple[str, bool]` ([sidecar.py:404](../../../sidecar/sidecar.py#L404))
+### `_intern_magnet(state: DaemonState, full: str) -> tuple[str, bool]` ([sidecar.py:458](../../../sidecar/sidecar.py#L458))
 
 **Purpose**: Allocate or reuse a stable per-process magnet handle.
 
@@ -258,7 +258,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: `_process_scraped_magnets` (via `cmd_fetch_javdb`), `cmd_register_magnets`.
 
-### `_is_javdb_host(host: str) -> bool` ([sidecar.py:425](../../../sidecar/sidecar.py#L425))
+### `_is_javdb_host(host: str) -> bool` ([sidecar.py:479](../../../sidecar/sidecar.py#L479))
 
 **Purpose**: Host allowlist for `fetch_javdb` (F-01): true iff `host` (lower-cased) is `javdb.com` or ends with `.javdb.com`.
 
@@ -266,19 +266,19 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: `_validate_javdb_url`.
 
-### `_validate_batch_id(batch_id) -> tuple[str, str] | None` ([sidecar.py:550](../../../sidecar/sidecar.py#L550))
+### `_validate_batch_id(batch_id) -> tuple[str, str] | None` ([sidecar.py:605](../../../sidecar/sidecar.py#L605))
 
 **Purpose**: Return `("bad_request", "batch_id must be a non-empty bounded string")` unless `batch_id` is a non-empty `str` of at most `MAX_SCRAPE_BATCH_ID_LEN` (128) characters; `None` when valid.
 
 **Called by**: `cmd_fetch_javdb`.
 
-### `_validate_javdb_url(url) -> tuple[str, str] | None` ([sidecar.py:556](../../../sidecar/sidecar.py#L556))
+### `_validate_javdb_url(url) -> tuple[str, str] | None` ([sidecar.py:611](../../../sidecar/sidecar.py#L611))
 
 **Purpose**: URL gate for `fetch_javdb`. Errors (all `bad_request`): `url must start with https://` (non-string or not `https://`), `url is not a valid URL` (`urlparse` `ValueError`), `url host not allowed` (`_is_javdb_host` false). `None` when valid.
 
 **Called by**: `cmd_fetch_javdb`.
 
-### `_process_scraped_magnets(state, magnets_in) -> list[dict]` ([sidecar.py:576](../../../sidecar/sidecar.py#L576))
+### `_process_scraped_magnets(state, magnets_in) -> list[dict]` ([sidecar.py:631](../../../sidecar/sidecar.py#L631))
 
 **Purpose**: Bound, validate and intern the rows returned by `fetch_magnets`.
 
@@ -291,7 +291,7 @@ Rust never sends `cancel` or `shutdown` today (`SidecarManager` only kills the c
 
 **Called by**: `cmd_fetch_javdb`.
 
-### `_btih8(uri: str) -> str` ([sidecar.py:119](../../../sidecar/sidecar.py#L119))
+### `_btih8(uri: str) -> str` ([sidecar.py:124](../../../sidecar/sidecar.py#L124))
 
 **Purpose**: First 8 hex chars of a magnet's BTIH, lower-cased — the join key for the outcome log.
 
@@ -307,7 +307,7 @@ the same joining power without turning a passing gate into a permanent false ala
 
 **Called by**: `cmd_rd_send_magnet`.
 
-### `_elapsed_ms(started: float) -> int` ([sidecar.py:135](../../../sidecar/sidecar.py#L135))
+### `_elapsed_ms(started: float) -> int` ([sidecar.py:140](../../../sidecar/sidecar.py#L140))
 
 **Purpose**: Milliseconds since a `time.monotonic()` mark, floored at 0.
 
@@ -319,7 +319,7 @@ coexist in one send.)
 
 **Called by**: `cmd_rd_send_magnet`, `cmd_rd_check_pending`.
 
-### `_record_group_meta(state, code, rows, batch_id=None) -> None` ([sidecar.py:454](../../../sidecar/sidecar.py#L454))
+### `_record_group_meta(state, code, rows, batch_id=None) -> None` ([sidecar.py:508](../../../sidecar/sidecar.py#L508))
 
 **Purpose**: Store each fetched row's raw fields plus its 1-based rank inside that fetch.
 
@@ -343,7 +343,7 @@ written. See [`python-legacy.md` §3](python-legacy.md#3-rd_outcome_logpy).
 
 **Called by**: `cmd_fetch_javdb`.
 
-### `_begin_scrape_meta_batch(state, batch_id) -> None` ([sidecar.py:527](../../../sidecar/sidecar.py#L527))
+### `_begin_scrape_meta_batch(state, batch_id) -> None` ([sidecar.py:582](../../../sidecar/sidecar.py#L582))
 
 **Purpose**: Reconcile sidecar metadata when the frontend replaces all visible web groups.
 
@@ -356,14 +356,14 @@ written. See [`python-legacy.md` §3](python-legacy.md#3-rd_outcome_logpy).
 
 **Called by**: `cmd_fetch_javdb`.
 
-### `_parse_decimal_int(value) -> int | None` ([sidecar.py:930](../../../sidecar/sidecar.py#L930))
+### `_parse_decimal_int(value) -> int | None` ([sidecar.py:1099](../../../sidecar/sidecar.py#L1099))
 
 **Purpose**: Parse JSON integer or strict ASCII decimal-string settings (optional single minus,
 no whitespace) without throwing. Booleans, malformed text, and Unicode-only digits return `None`.
 
 **Called by**: `_normalize_runtime_settings`, `_coerce_int_setting`.
 
-### `_normalize_runtime_settings(settings) -> dict` ([sidecar.py:949](../../../sidecar/sidecar.py#L949))
+### `_normalize_runtime_settings(settings) -> dict` ([sidecar.py:1118](../../../sidecar/sidecar.py#L1118))
 
 **Purpose**: Copy persisted settings and enforce the sidecar's RD numeric bounds.
 
@@ -378,7 +378,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 ## 4. Command Handlers
 
-### `cmd_hello(state: DaemonState, req: dict) -> dict` ([sidecar.py:271](../../../sidecar/sidecar.py#L271))
+### `cmd_hello(state: DaemonState, req: dict) -> dict` ([sidecar.py:281](../../../sidecar/sidecar.py#L281))
 
 **Purpose**: Protocol-version negotiation.
 
@@ -392,7 +392,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: `dispatch` for `cmd="hello"`; Rust calls it during `SidecarManager::spawn_and_handshake`.
 
-### `cmd_handshake(state: DaemonState, req: dict) -> dict` ([sidecar.py:309](../../../sidecar/sidecar.py#L309))
+### `cmd_handshake(state: DaemonState, req: dict) -> dict` ([sidecar.py:346](../../../sidecar/sidecar.py#L346))
 
 **Purpose**: Load startup cookies, token, settings, and paths into sidecar memory.
 
@@ -421,7 +421,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `SidecarManager::spawn_and_handshake` immediately after `hello`.
 
-### `cmd_ping(state: DaemonState, req: dict) -> dict` ([sidecar.py:361](../../../sidecar/sidecar.py#L361))
+### `cmd_ping(state: DaemonState, req: dict) -> dict` ([sidecar.py:415](../../../sidecar/sidecar.py#L415))
 
 **Purpose**: Liveness and uptime check.
 
@@ -435,7 +435,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `commands::sidecar_ping`.
 
-### `cmd_fetch_javdb(state: DaemonState, req: dict) -> dict` ([sidecar.py:604](../../../sidecar/sidecar.py#L604))
+### `cmd_fetch_javdb(state: DaemonState, req: dict) -> dict` ([sidecar.py:659](../../../sidecar/sidecar.py#L659))
 
 **Purpose**: Scrape one JavDB URL and intern returned magnets.
 
@@ -457,7 +457,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `commands::fetch_javdb`.
 
-### `cmd_resolve_magnet(state: DaemonState, req: dict) -> dict` ([sidecar.py:691](../../../sidecar/sidecar.py#L691))
+### `cmd_resolve_magnet(state: DaemonState, req: dict) -> dict` ([sidecar.py:837](../../../sidecar/sidecar.py#L837))
 
 **Purpose**: Convert one handle back to the full magnet for clipboard/RD use.
 
@@ -471,7 +471,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `commands::copy_magnet`.
 
-### `cmd_resolve_magnets(state: DaemonState, req: dict) -> dict` ([sidecar.py:702](../../../sidecar/sidecar.py#L702))
+### `cmd_resolve_magnets(state: DaemonState, req: dict) -> dict` ([sidecar.py:848](../../../sidecar/sidecar.py#L848))
 
 **Purpose**: Batch-resolve handles for bulk clipboard writes.
 
@@ -485,7 +485,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `commands::copy_magnets_bulk`.
 
-### `cmd_forget_magnets(state: DaemonState, req: dict) -> dict` ([sidecar.py:720](../../../sidecar/sidecar.py#L720))
+### `cmd_forget_magnets(state: DaemonState, req: dict) -> dict` ([sidecar.py:866](../../../sidecar/sidecar.py#L866))
 
 **Purpose**: Clear all or specified in-memory magnet handles.
 
@@ -499,7 +499,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `commands::forget_magnets`.
 
-### `cmd_register_magnets(state: DaemonState, req: dict) -> dict` ([sidecar.py:754](../../../sidecar/sidecar.py#L754))
+### `cmd_register_magnets(state: DaemonState, req: dict) -> dict` ([sidecar.py:900](../../../sidecar/sidecar.py#L900))
 
 **Purpose**: Register user-pasted magnets without scraping JavDB.
 
@@ -513,7 +513,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `commands::register_magnets`.
 
-### `cmd_update_settings(state: DaemonState, req: dict) -> dict` ([sidecar.py:821](../../../sidecar/sidecar.py#L821))
+### `cmd_update_settings(state: DaemonState, req: dict) -> dict` ([sidecar.py:967](../../../sidecar/sidecar.py#L967))
 
 **Purpose**: Refresh in-memory settings after Rust persists settings.
 
@@ -528,7 +528,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `commands::update_sidecar_settings`.
 
-### `cmd_set_cookies(state: DaemonState, req: dict) -> dict` ([sidecar.py:830](../../../sidecar/sidecar.py#L830))
+### `cmd_set_cookies(state: DaemonState, req: dict) -> dict` ([sidecar.py:976](../../../sidecar/sidecar.py#L976))
 
 **Purpose**: Replace `state.cookies` at runtime so refreshing an expired `cf_clearance` does not require restarting the app.
 
@@ -544,7 +544,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Called by**: Rust `commands::push_cookies_to_sidecar`, used by `save_cookies`, `migrate_cookies_now`, and `clear_cookies` (sends `""`).
 
-### `cmd_cancel(state: DaemonState, req: dict) -> dict` ([sidecar.py:866](../../../sidecar/sidecar.py#L866))
+### `cmd_cancel(state: DaemonState, req: dict) -> dict` ([sidecar.py:1035](../../../sidecar/sidecar.py#L1035))
 
 **Purpose**: Protocol-level acknowledgement for future cancellation support.
 
@@ -556,17 +556,17 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 **Calls**: `_ok`.
 
-**Important behavior**: It does not interrupt in-flight JavDB/RD work; `run_daemon` drains all in-flight `_CONCURRENT_COMMANDS` futures (`fetch_javdb`, `rd_send_magnet`, `rd_check_pending`) before dispatching barrier commands like `cancel`.
+**Important behavior**: It does not interrupt in-flight JavDB/RD work; `run_daemon` drains all in-flight `_CONCURRENT_COMMANDS` futures (`fetch_javdb`, `fetch_sehuatang`, `rd_send_magnet`, `rd_check_pending`) before dispatching barrier commands like `cancel`.
 
-### `cmd_shutdown(state: DaemonState, req: dict) -> dict` ([sidecar.py:1828](../../../sidecar/sidecar.py#L1828))
+### `cmd_shutdown(state: DaemonState, req: dict) -> dict` ([sidecar.py:2007](../../../sidecar/sidecar.py#L2007))
 
 **Purpose**: Release the RD session/pool, 115 session, and JavDB session pool before the loop exits.
 
 **Contract**:
 - Returns: success.
-- Side effects: `_close_rd_session(state)` (clears/closes `state.rd_session` and calls `state.rd_pool.close_all()`), `_close_p115_session(state)` (pops `Cookie`, closes `state.p115_session`, clears `state.p115_sign_cache`), and `_close_javdb_pool(state)` (`close_all()`). The loop exit itself happens in `run_daemon`, which checks `cmd == "shutdown"` before dispatch and returns after emitting the response.
+- Side effects: `_close_rd_session(state)` (clears/closes `state.rd_session` and calls `state.rd_pool.close_all()`), `_close_p115_session(state)` (pops `Cookie`, closes `state.p115_session`, clears `state.p115_sign_cache`), `_close_javdb_pool(state)` (`close_all()`), and `_close_sehuatang_pool(state)` (`close_all()`). The loop exit itself happens in `run_daemon`, which checks `cmd == "shutdown"` before dispatch and returns after emitting the response.
 
-**Calls**: `_close_rd_session`, `_close_p115_session`, `_close_javdb_pool`, `_ok`.
+**Calls**: `_close_rd_session`, `_close_p115_session`, `_close_javdb_pool`, `_close_sehuatang_pool`, `_ok`.
 
 ---
 
@@ -574,7 +574,7 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L887)): `rd_token_invalid`, `rd_premium_required`, `rd_rate_limited`, `rd_api_error`, `rd_no_token` (message `RD token not configured`), `rd_magnet_error`, `rd_download_failed`, `rd_internal`. `rd_no_token` and `rd_internal` are emitted directly by handlers; the rest come from `_classify_rd_error`. `cmd_rd_user` additionally emits the literal code `rd_token_format_invalid` (no constant; same string as Rust `secret_store::RD_TOKEN_FORMAT_ERR`) for a malformed `token` override.
 
-### `_classify_rd_error(message: str) -> str` ([sidecar.py:899](../../../sidecar/sidecar.py#L899))
+### `_classify_rd_error(message: str) -> str` ([sidecar.py:1068](../../../sidecar/sidecar.py#L1068))
 
 **Purpose**: Map `RealDebridError` text into stable frontend-localizable codes.
 
@@ -586,33 +586,39 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: `cmd_rd_user`, `cmd_rd_send_magnet`, `cmd_rd_check_pending`.
 
-### `_rd_settings(state: DaemonState) -> dict` ([sidecar.py:915](../../../sidecar/sidecar.py#L915))
+### `_rd_settings(state: DaemonState) -> dict` ([sidecar.py:1084](../../../sidecar/sidecar.py#L1084))
 
 **Purpose**: Return `state.settings["rd"]` when it is a dict, else `{}` — so a truthy non-dict `rd` cannot turn every RD command into an opaque `internal` envelope.
 
 **Called by**: `_rd_client`, `_resolve_strategy`, `_resolve_int_setting`.
 
-### `_rd_client(state: DaemonState, token_override: str | None = None, min_size_mb: int | None = None, deadline: float | None = None, session=None)` ([sidecar.py:1020](../../../sidecar/sidecar.py#L1020))
+### `_get_rd_rate_limiter()` ([sidecar.py:1168](../../../sidecar/sidecar.py#L1168))
+
+**Purpose**: Return the process-wide `_RdRateLimiter`, or `None` only when `JAVDB_TEST_RD_API_BASE` is set and `realdebrid._is_loopback_http_url(override)` is `True` (non-loopback overrides remain rate-limited).
+
+---
+
+### `_rd_client(state: DaemonState, token_override: str | None = None, min_size_mb: int | None = None, deadline: float | None = None, session=None)` ([sidecar.py:1190](../../../sidecar/sidecar.py#L1190))
 
 **Purpose**: Build a `RealDebrid` client from state or a token override, reusing a pooled or shared session.
 
 **Contract**:
 - Params: daemon `state`, optional token override, optional minimum size (default: `rd.min_size_mb` ≥ 0 from settings, else `500`), optional `time.monotonic()` deadline forwarded to `RealDebrid`, optional caller-supplied `session` (e.g., acquired from `state.rd_pool`).
 - Returns: `RealDebrid` instance.
-- Side effects: imports `realdebrid` lazily. When `session is None` and `token_override is None` with a stored `state.rd_token`, lazily creates `state.rd_session` (`requests.Session`). Calls `_get_rd_rate_limiter()` (returning the process-wide `_RdRateLimiter`, or `None` when `JAVDB_TEST_RD_API_BASE` is set) and passes `rate_limiter` + `session` to `RealDebrid(...)`; if `RealDebrid(...)` raises `TypeError` (e.g. a minimal test fake), retries without `rate_limiter`/`session` and attaches `client.session` / `Authorization` / `_shared_session = True` directly.
+- Side effects: imports `realdebrid` lazily. When `session is None` and `token_override is None` with a stored `state.rd_token`, lazily creates `state.rd_session` (`requests.Session`). Calls `_get_rd_rate_limiter()` (returning the process-wide `_RdRateLimiter`, or `None` only when `JAVDB_TEST_RD_API_BASE` passes `realdebrid._is_loopback_http_url(override)`) and passes `rate_limiter` + `session` to `RealDebrid(...)`; if `RealDebrid(...)` raises `TypeError` (e.g. a minimal test fake), retries without `rate_limiter`/`session` and attaches `client.session` / `Authorization` / `_shared_session = True` directly.
 - Errors: raises `RealDebridError("RD_API_TOKEN not configured")` if no token is available.
 
 **Calls**: `_get_rd_rate_limiter`, `RealDebrid(...)`.
 
 **Called by**: `cmd_rd_user`, `cmd_rd_send_magnet`, `cmd_rd_check_pending`.
 
-### `_close_javdb_pool(state: DaemonState) -> None` ([sidecar.py:1348](../../../sidecar/sidecar.py#L1348))
+### `_close_javdb_pool(state: DaemonState) -> None` ([sidecar.py:1650](../../../sidecar/sidecar.py#L1650))
 
 **Purpose**: Close all idle sessions and advance the pool generation so in-flight sessions are closed on release rather than returned to a stale pool.
 
 **Called by**: `cmd_handshake` (cookie change), `cmd_set_cookies`, `cmd_shutdown`, `run_daemon` (`finally`).
 
-### `_close_rd_session(state: DaemonState) -> None` ([sidecar.py:1489](../../../sidecar/sidecar.py#L1489))
+### `_close_rd_session(state: DaemonState) -> None` ([sidecar.py:1668](../../../sidecar/sidecar.py#L1668))
 
 **Purpose**: Tear down the legacy shared RD session and all pooled RD sessions so neither `Authorization` headers nor keep-alive sockets outlive the credential they were built for.
 
@@ -626,7 +632,7 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: `cmd_handshake` (token changed), `cmd_rd_set_token` (clear, or token changed), `cmd_shutdown`, `run_daemon` (`finally`).
 
-### `_resolve_strategy(state: DaemonState, override: str | None) -> str` ([sidecar.py:1033](../../../sidecar/sidecar.py#L1033))
+### `_resolve_strategy(state: DaemonState, override: str | None) -> str` ([sidecar.py:1238](../../../sidecar/sidecar.py#L1238))
 
 **Purpose**: Resolve RD file-pick strategy.
 
@@ -638,13 +644,13 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: `cmd_rd_send_magnet`, `cmd_rd_check_pending`.
 
-### `_coerce_int_setting(value, *, min_value: int) -> int | None` ([sidecar.py:1041](../../../sidecar/sidecar.py#L1041))
+### `_coerce_int_setting(value, *, min_value: int) -> int | None` ([sidecar.py:1246](../../../sidecar/sidecar.py#L1246))
 
 **Purpose**: `_parse_decimal_int(value)` if it is `>= min_value`, else `None`.
 
 **Called by**: `_rd_client`, `_resolve_int_setting`.
 
-### `_resolve_int_setting(state: DaemonState, key: str, override, default: int, *, min_value: int = 1) -> int` ([sidecar.py:1046](../../../sidecar/sidecar.py#L1046))
+### `_resolve_int_setting(state: DaemonState, key: str, override, default: int, *, min_value: int = 1) -> int` ([sidecar.py:1251](../../../sidecar/sidecar.py#L1251))
 
 **Purpose**: Resolve integer settings from request override, then `settings.rd[key]`, then default.
 
@@ -656,7 +662,7 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: `cmd_rd_send_magnet` (`cache_wait_seconds` with `min_value=1`, `min_size_mb` with `min_value=0`).
 
-### `cmd_rd_user(state: DaemonState, req: dict) -> dict` ([sidecar.py:1064](../../../sidecar/sidecar.py#L1064))
+### `cmd_rd_user(state: DaemonState, req: dict) -> dict` ([sidecar.py:1269](../../../sidecar/sidecar.py#L1269))
 
 **Purpose**: Validate a candidate or stored RD token and return account metadata.
 
@@ -671,13 +677,13 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: Rust `commands::rd_test_token` (sends `token`), `commands::rd_check_user` (no body).
 
-### `_is_valid_rd_token(token: str) -> bool` ([sidecar.py:1108](../../../sidecar/sidecar.py#L1108))
+### `_is_valid_rd_token(token: str) -> bool` ([sidecar.py:1355](../../../sidecar/sidecar.py#L1355))
 
 **Purpose**: Token shape rule (F-04): `0 < len <= 255` and every char ASCII alphanumeric. **KEEP IN SYNC** with Rust `secret_store::is_valid_rd_token` — both sides must accept exactly the same strings.
 
 **Called by**: `cmd_handshake`, `cmd_rd_user`, `cmd_rd_set_token`.
 
-### `cmd_rd_set_token(state: DaemonState, req: dict) -> dict` ([sidecar.py:1129](../../../sidecar/sidecar.py#L1129))
+### `cmd_rd_set_token(state: DaemonState, req: dict) -> dict` ([sidecar.py:1376](../../../sidecar/sidecar.py#L1376))
 
 **Purpose**: Update the in-memory RD token after Rust saves or clears it.
 
@@ -692,7 +698,7 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: Rust `commands::rd_save_token`, `commands::rd_clear_token`, and `commands::import_rd_token` (`apply_legacy_import`'s `.env` token step).
 
-### `cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict` ([sidecar.py:1159](../../../sidecar/sidecar.py#L1159))
+### `cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict` ([sidecar.py:1406](../../../sidecar/sidecar.py#L1406))
 
 **Purpose**: Add one known magnet handle to RD and attempt file selection/cache wait.
 
@@ -710,7 +716,7 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: Rust `commands::rd_send_magnet` (which persists the pending entry via `PendingStore::add`).
 
-### `cmd_rd_check_pending(state: DaemonState, req: dict) -> dict` ([sidecar.py:1276](../../../sidecar/sidecar.py#L1276))
+### `cmd_rd_check_pending(state: DaemonState, req: dict) -> dict` ([sidecar.py:1546](../../../sidecar/sidecar.py#L1546))
 
 **Purpose**: Poll one saved RD torrent id.
 
@@ -755,7 +761,7 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 ## 6. Dispatch And Loop
 
-### `dispatch(state: DaemonState, req: dict) -> dict` ([sidecar.py:1717](../../../sidecar/sidecar.py#L1717))
+### `dispatch(state: DaemonState, req: dict) -> dict` ([sidecar.py:2046](../../../sidecar/sidecar.py#L2046))
 
 **Purpose**: Route one parsed request to a handler.
 
@@ -769,7 +775,7 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: `run_daemon`.
 
-### `_emit(stdout: IO[str], obj: dict) -> None` ([sidecar.py:1737](../../../sidecar/sidecar.py#L1737))
+### `_emit(stdout: IO[str], obj: dict) -> None` ([sidecar.py:2066](../../../sidecar/sidecar.py#L2066))
 
 **Purpose**: Serialize and flush one response line.
 
@@ -792,17 +798,17 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 - Returns: `None` after the loop exits cleanly — either on stdin EOF or after acknowledging `shutdown`. The CLI entry maps this to exit code 0; there is no other terminal state.
 - Concurrency & causal ordering:
   - Allocates a shared `state.javdb_pool = JavDBSessionPool(max_size=_MAX_SIDECAR_WORKERS)` (`_MAX_SIDECAR_WORKERS = 24`) when `state.javdb_pool is None`, reused by `cmd_fetch_javdb` (and invalidated on `set_cookies`, cookie change in `handshake`, `shutdown`, or EOF; HTTP 403 / exceptions also evict that individual session), plus a physically isolated `state.sehuatang_pool = JavDBSessionPool(max_size=_MAX_SIDECAR_WORKERS)` for `cmd_fetch_sehuatang`.
-  - Commands in `_CONCURRENT_COMMANDS` (`{"fetch_javdb", "fetch_sehuatang", "rd_send_magnet", "rd_check_pending"}`) are dispatched across two isolated `ThreadPoolExecutor`s: `javdb_executor` (`max_workers = _MAX_JAVDB_WORKERS = 24`) for `fetch_javdb` and `fetch_sehuatang` (each using its own physically isolated `javdb_pool` / `sehuatang_pool`), and `rd_executor` (`max_workers = _MAX_RD_WORKERS = 12`) for `rd_send_magnet` and `rd_check_pending`, preventing RD `cache_wait` waits from head-of-line blocking scrapes. JSONL replies are emitted under `emit_lock`. `state.lock` (`threading.RLock`) guards shared state snapshots/mutations inside concurrent handlers (never held across network I/O).
+  - Commands in `_CONCURRENT_COMMANDS` (`{"fetch_javdb", "fetch_sehuatang", "rd_send_magnet", "rd_check_pending"}`) are dispatched across two isolated `ThreadPoolExecutor`s: `javdb_executor` (`max_workers = _MAX_JAVDB_WORKERS = 24`) for `fetch_javdb` and `fetch_sehuatang` (each using its own physically isolated `javdb_pool` / `sehuatang_pool`), and `rd_executor` (`max_workers = _MAX_RD_WORKERS = 12`) for `rd_send_magnet` and `rd_check_pending`, preventing RD `cache_wait` waits from head-of-line blocking scrapes across the two executors (note: non-concurrent barrier commands — including `copy_magnet`, `resolve_magnet`, `forget_magnets`, and `register_magnets` — drain both executors and pause stdin reading while waiting). JSONL replies are emitted under `emit_lock`. `state.lock` (`threading.RLock`) guards shared state snapshots/mutations inside concurrent handlers (never held across network I/O).
   - All other commands (state-mutating / barrier commands such as `handshake`, `rd_set_token`, `set_cookies`, `forget_magnets`, `register_magnets`, `update_settings`, `ping`, `cancel`, `shutdown`, and invalid JSON lines) call `_drain_in_flight()` to wait for **both** pools to drain before executing synchronously, strictly preserving causal ordering.
 - Side effects: reads stdin forever, writes stdout responses, mutates daemon state through handlers.
-  On any exit from the loop (EOF, `shutdown`, or a propagating error) a `finally` drains in-flight workers, shuts down both executors, and runs `_close_rd_session(state)` + `_close_javdb_pool(state)` + `_close_p115_session(state)`. Rust normally ends the sidecar with `child.kill()` (`sidecar_manager.rs`), which skips this; it matters when stdin closes because the parent died without killing the child.
+  On any exit from the loop (EOF, `shutdown`, or a propagating error) a `finally` drains in-flight workers, shuts down both executors, and runs `_close_rd_session(state)` + `_close_p115_session(state)` + `_close_javdb_pool(state)` + `_close_sehuatang_pool(state)`. Rust normally ends the sidecar with `child.kill()` (`sidecar_manager.rs`), which skips this; it matters when stdin closes because the parent died without killing the child.
 - Errors: blank lines are skipped; invalid JSON (`invalid JSON line`) and non-object requests (`request must be a JSON object`) drain in-flight work and become `bad_request` envelopes with `request_id: null`; worker `BrokenPipeError` sets `pipe_broken`; stream I/O errors may propagate.
 
-**Calls**: `DaemonState`, `JavDBSessionPool`, `RealDebridSessionPool`, `ThreadPoolExecutor`, `json.loads`, `dispatch`, `_emit`, `_close_rd_session`, `_close_javdb_pool`, `_close_p115_session`.
+**Calls**: `DaemonState`, `JavDBSessionPool`, `RealDebridSessionPool`, `ThreadPoolExecutor`, `json.loads`, `dispatch`, `_emit`, `_close_rd_session`, `_close_p115_session`, `_close_javdb_pool`, `_close_sehuatang_pool`.
 
 **Called by**: `main`.
 
-### `main(argv: list[str]) -> int` ([sidecar.py:1848](../../../sidecar/sidecar.py#L1848))
+### `main(argv: list[str]) -> int` ([sidecar.py:2193](../../../sidecar/sidecar.py#L2193))
 
 **Purpose**: CLI entry; parse flags, initialize logging, run daemon.
 

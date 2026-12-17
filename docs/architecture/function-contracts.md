@@ -429,11 +429,12 @@ Frontend (app/src/):
 
 Sidecar (PyInstaller bundle, runtime):
   sidecar/sidecar.py ─→ {app_logging::setup_logging (in main),
-                         realdebrid::{RealDebrid, RealDebridError} (lazy local import),
+                         realdebrid::{RealDebrid, RealDebridError, RealDebridSessionPool,
+                                      _RdRateLimiter, _is_loopback_http_url} (lazy local import),
                          p115,
                          rd_outcome_log,
-                         javdb_scraper::{create_session, fetch_magnets,
-                                         parse_size_gb}}
+                         javdb_scraper::{JavDBSessionPool, create_session,
+                                         fetch_magnets, parse_size_gb}}
   realdebrid.py, p115.py ─→ app_logging::get_logger
   ↑ M9 Phase 5-A: javdb_scraper.py provides the four pure HTTP/parse helpers
     extracted from the retired javdb_magnet_gui.py. The sidecar bundle no
@@ -477,8 +478,8 @@ Refactor-relevant oddities consolidated by layer.
 ### Sidecar runtime (`sidecar-runtime.md`)
 
 - ~~**`cmd_forget_magnets` ignores `handle_ids`**~~ **RESOLVED M9 Phase 0-B**: updated `cmd_forget_magnets` in `sidecar.py` to support optional `handle_ids` subset deletion, reverse index cleanup, and element type validation. [`sidecar.py:720`](../../sidecar/sidecar.py#L720)
-- **`cmd_cancel` is an acknowledgement only** — it cannot interrupt in-flight JavDB or RD work because `run_daemon` (dual-pool concurrent daemon loop with `javdb_executor` and `rd_executor`) drains all in-flight `_CONCURRENT_COMMANDS` futures via `_drain_in_flight()` before dispatching barrier commands like `cancel`. User-visible cancellation is batch-boundary cancellation in JS (`AbortSignal`), not Python-level cancellation; no Rust caller sends `cancel` at all. [`sidecar.py:871`](../../sidecar/sidecar.py#L871)
-- **`main` accepts `--daemon` but always runs daemon mode** — harmless now, but the CLI shape implies a mode switch that no longer exists. [`sidecar.py:1848`](../../sidecar/sidecar.py#L1848)
+- **`cmd_cancel` is an acknowledgement only** — it cannot interrupt in-flight JavDB or RD work because `run_daemon` (dual-pool concurrent daemon loop with `javdb_executor` and `rd_executor`) drains all in-flight `_CONCURRENT_COMMANDS` futures via `_drain_in_flight()` before dispatching barrier commands like `cancel`. User-visible cancellation is batch-boundary cancellation in JS (`AbortSignal`), not Python-level cancellation; no Rust caller sends `cancel` at all. [`sidecar.py:1035`](../../sidecar/sidecar.py#L1035)
+- **`main` accepts `--daemon` but always runs daemon mode** — harmless now, but the CLI shape implies a mode switch that no longer exists. [`sidecar.py:2193`](../../sidecar/sidecar.py#L2193)
 
 ### Sidecar build/driver (`sidecar.md`)
 

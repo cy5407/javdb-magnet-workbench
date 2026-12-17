@@ -9,6 +9,7 @@ import importlib.util
 import inspect
 import io
 import json
+import os
 import sys
 import unittest
 from pathlib import Path
@@ -3003,6 +3004,42 @@ class SehuatangProtocolTests(unittest.TestCase):
             })
         self.assertTrue(r2["ok"])
         self.assertNotIn(hid, state.magnet_meta)
+
+
+class RdRateLimiterOverrideGate(unittest.TestCase):
+    def test_valid_loopback_override_disables_limiter(self):
+        for url in ("http://127.0.0.1:8765/rest/1.0", "http://localhost:8765/rest/1.0"):
+            with self.subTest(url=url):
+                with mock.patch.object(sd, "_RD_RATE_LIMITER", None), \
+                     mock.patch.dict(os.environ, {"JAVDB_TEST_RD_API_BASE": url}):
+                    self.assertIsNone(sd._get_rd_rate_limiter())
+
+    def test_non_loopback_override_keeps_limiter(self):
+        from realdebrid import _RdRateLimiter
+        bad_urls = (
+            "https://api.real-debrid.com/rest/1.0",
+            "http://evil.example:80/rest/1.0",
+            "http://127.0.0.1/rest/1.0",
+            "http://user:pw@127.0.0.1:1/x",
+            "http://127.0.0.1:8765/a/../b",
+        )
+        for url in bad_urls:
+            with self.subTest(url=url):
+                with mock.patch.object(sd, "_RD_RATE_LIMITER", None), \
+                     mock.patch.dict(os.environ, {"JAVDB_TEST_RD_API_BASE": url}):
+                    self.assertIsInstance(sd._get_rd_rate_limiter(), _RdRateLimiter)
+
+    def test_unset_or_blank_override_keeps_limiter(self):
+        from realdebrid import _RdRateLimiter
+        with mock.patch.object(sd, "_RD_RATE_LIMITER", None), \
+             mock.patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("JAVDB_TEST_RD_API_BASE", None)
+            self.assertIsInstance(sd._get_rd_rate_limiter(), _RdRateLimiter)
+        for blank in ("", "   "):
+            with self.subTest(blank=repr(blank)):
+                with mock.patch.object(sd, "_RD_RATE_LIMITER", None), \
+                     mock.patch.dict(os.environ, {"JAVDB_TEST_RD_API_BASE": blank}):
+                    self.assertIsInstance(sd._get_rd_rate_limiter(), _RdRateLimiter)
 
 
 if __name__ == "__main__":
