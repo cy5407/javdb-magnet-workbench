@@ -173,6 +173,7 @@ class RealDebrid:
         return self._request("GET", "/user")
 
     _NETWORK_RETRY_BACKOFFS = (1.0, 2.5)
+    _IDEMPOTENT_RETRY_METHODS = frozenset({"GET", "DELETE"})
 
     def _request(self, method: str, path: str, _retry_count: int = 0, deadline: Optional[float] = None, **kwargs):
         dl = deadline if deadline is not None else self.deadline
@@ -188,7 +189,12 @@ class RealDebrid:
                 raise RealDebridError("HTTP 429: 請求超過時間預算")
 
             if self._rate_limiter is not None:
-                self._rate_limiter.acquire(deadline=dl)
+                try:
+                    self._rate_limiter.acquire(deadline=dl)
+                except RealDebridError:
+                    if last_net_exc is not None:
+                        raise RealDebridError(f"網路連線異常: {type(last_net_exc).__name__}") from last_net_exc
+                    raise
 
             if dl is not None:
                 remaining = dl - time.monotonic()
@@ -206,6 +212,11 @@ class RealDebrid:
             except requests.RequestException as exc:
                 last_net_exc = exc
                 is_transient = isinstance(exc, (requests.ConnectionError, requests.Timeout))
+                if is_transient and method.upper() not in self._IDEMPOTENT_RETRY_METHODS:
+                    # Non-idempotent request (e.g. POST /torrents/addMagnet): RD may already have
+                    # processed it (ReadTimeout / RemoteDisconnected). Only a ConnectTimeout proves
+                    # the request never left, so only that is safe to resend.
+                    is_transient = isinstance(exc, requests.ConnectTimeout)
                 if not is_transient or net_attempt >= len(self._NETWORK_RETRY_BACKOFFS):
                     logger.error("RD 網路連線異常 (%s)", type(exc).__name__)
                     raise RealDebridError(f"網路連線異常: {type(exc).__name__}") from exc

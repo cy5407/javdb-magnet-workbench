@@ -682,6 +682,242 @@ describe("RD progress table completion time and pending retry", () => {
       expect(screen.queryByText(/已清除 1 筆錯誤項/)).not.toBeNull();
     });
   });
+
+  const rdQueueSection = () => heading("Real-Debrid 任務佇列")!.closest("section")!;
+  const statusBadges = (label: string) =>
+    progressRows().filter((r) => within(r).queryByText(label) !== null).length;
+
+  it("retryFailedRdRows resets retried rows to 待送出 and keeps the done counter at settled rows while in flight", async () => {
+    let failSecond = true;
+    handlers.rd_send_magnet = async (args) => {
+      const { handleId } = args as { handleId: string };
+      if (handleId === "h-2" && failSecond) {
+        throw new Error("rd_api_error");
+      }
+      return { status: "completed", links: ["https://dl.example/ok"] };
+    };
+    render(App);
+    await registerTwo();
+    await fireEvent.click(screen.getByRole("button", { name: /送至 RD/ }));
+    await clickNav(RD_NAV);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "重試失敗項（1）" })).not.toBeNull();
+    });
+
+    failSecond = false;
+    let resolveRetry!: (val: unknown) => void;
+    let retryCalls = 0;
+    handlers.rd_send_magnet = async () => {
+      retryCalls += 1;
+      return new Promise((resolve) => {
+        resolveRetry = resolve;
+      });
+    };
+
+    await fireEvent.click(screen.getByRole("button", { name: "重試失敗項（1）" }));
+    await waitFor(() => {
+      expect(retryCalls).toBe(1);
+    });
+
+    expect(within(rdQueueSection()).getByText("1/2")).not.toBeNull();
+    expect(within(rdQueueSection()).queryByText("2/2")).toBeNull();
+    expect(within(rdQueueSection()).queryByText(/✗ 錯誤/)).toBeNull();
+
+    resolveRetry({ status: "completed", links: ["https://dl.example/ok2"] });
+    await waitFor(() => {
+      expect(within(rdQueueSection()).getByText("2/2")).not.toBeNull();
+      expect(within(rdQueueSection()).queryByText(/✓ 完成 2/)).not.toBeNull();
+    });
+  });
+
+  it("retryFailedRdRows with more than 6 failed rows queues the overflow as 待送出 and restores unstarted rows to 失敗 on cancel", async () => {
+    const eightItems = Array.from({ length: 8 }, (_, i) => ({
+      handle_id: `h-${i + 1}`,
+      magnet_redacted: `magnet:?dn=M${i + 1}…`,
+      name: `CODE-00${i + 1}`,
+      deduped: false,
+    }));
+    handlers.register_magnets = async () => ({ registered: eightItems, invalid: [] });
+
+    let sendCalls = 0;
+    handlers.rd_send_magnet = async () => {
+      sendCalls += 1;
+      throw new Error("rd_api_error");
+    };
+
+    render(App);
+    await quickPaste(eightItems.map((_, i) => `magnet:?dn=M${i + 1}`).join("\n"));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /送至 RD/ })).not.toBeNull();
+    });
+    await fireEvent.click(screen.getByRole("button", { name: /送至 RD/ }));
+    await clickNav(RD_NAV);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "重試失敗項（8）" })).not.toBeNull();
+    });
+
+    const resolvers: Array<(val: unknown) => void> = [];
+    handlers.rd_send_magnet = async () => {
+      sendCalls += 1;
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    };
+
+    await fireEvent.click(screen.getByRole("button", { name: "重試失敗項（8）" }));
+    await waitFor(() => {
+      expect(resolvers.length).toBe(6);
+    });
+
+    expect(statusBadges("送出中…")).toBe(6);
+    expect(statusBadges("待送出")).toBe(2);
+    expect(statusBadges("失敗")).toBe(0);
+    expect(within(rdQueueSection()).getByText("0/8")).not.toBeNull();
+
+    await fireEvent.click(within(rdQueueSection()).getByRole("button", { name: "取消" }));
+    for (const r of resolvers) {
+      r({ status: "completed", links: [] });
+    }
+
+    await waitFor(() => {
+      expect(statusBadges("已完成")).toBe(6);
+      expect(statusBadges("失敗")).toBe(2);
+      expect(screen.queryByRole("button", { name: "重試失敗項（2）" })).not.toBeNull();
+      expect(sendCalls).toBe(14);
+      expect(within(rdQueueSection()).getByText("8/8")).not.toBeNull();
+    });
+  });
+
+  it("clearErrorPending locks every pending action until the sequential pending_remove loop finishes", async () => {
+    let entries: PendingEntry[] = [
+      { ...pending("t-1", "AAA-001"), last_rd_status: "downloading" },
+      { ...pending("t-2", "BBB-002"), last_rd_status: "error" },
+      { ...pending("t-3", "CCC-003"), last_rd_status: "error" },
+    ];
+    handlers.pending_list = async () => entries;
+
+    const removedIds: string[] = [];
+    const resolvers: Array<(val: unknown) => void> = [];
+    handlers.pending_remove = async (args) => {
+      const { torrentId } = args as { torrentId: string };
+      removedIds.push(torrentId);
+      return new Promise((resolve) => {
+        resolvers.push(resolve);
+      });
+    };
+
+    render(App);
+    await clickNav(RD_NAV);
+    await fireEvent.click(screen.getByRole("tab", { name: /待處理佇列/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "清除錯誤項（2）" })).not.toBeNull();
+    });
+
+    const clearBtn = screen.getByRole("button", { name: "清除錯誤項（2）" }) as HTMLButtonElement;
+    await fireEvent.click(clearBtn);
+    await waitFor(() => {
+      expect(removedIds.length).toBe(1);
+    });
+
+    expect(clearBtn.disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "重讀本機紀錄" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "全部清空" }) as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByRole("button", { name: "全部重試（查 RD）" }) as HTMLButtonElement).disabled).toBe(true);
+    for (const btn of screen.getAllByRole("button", { name: "重查" })) {
+      expect((btn as HTMLButtonElement).disabled).toBe(true);
+    }
+    for (const btn of screen.getAllByRole("button", { name: "移除" })) {
+      expect((btn as HTMLButtonElement).disabled).toBe(true);
+    }
+
+    await fireEvent.click(clearBtn);
+    await act(async () => {});
+    expect(removedIds.length).toBe(1);
+
+    entries = [entries[0], entries[2]];
+    resolvers[0](entries);
+    await waitFor(() => {
+      expect(removedIds.length).toBe(2);
+    });
+
+    entries = [entries[0]];
+    resolvers[1](entries);
+    await waitFor(() => {
+      expect(screen.queryByText(/已清除 2 筆錯誤項/)).not.toBeNull();
+      expect((screen.getByRole("button", { name: "重讀本機紀錄" }) as HTMLButtonElement).disabled).toBe(false);
+    });
+    expect(removedIds).toEqual(["t-2", "t-3"]);
+  });
+
+  it("clearErrorPending in flight also disables 送至 RD on the workspace", async () => {
+    handlers.pending_list = async () => [
+      { ...pending("t-2", "BBB-002"), last_rd_status: "error" },
+    ];
+    let resolveRemove!: (val: unknown) => void;
+    handlers.pending_remove = async () =>
+      new Promise((resolve) => {
+        resolveRemove = resolve;
+      });
+
+    render(App);
+    await pasteOneMagnet();
+    await clickNav(RD_NAV);
+    await fireEvent.click(screen.getByRole("tab", { name: /待處理佇列/ }));
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "清除錯誤項（1）" })).not.toBeNull();
+    });
+    await fireEvent.click(screen.getByRole("button", { name: "清除錯誤項（1）" }));
+
+    await clickNav(WORKSPACE_NAV);
+    const sendBtn = within(bulkBar()).getByRole("button", { name: /送至 RD/ }) as HTMLButtonElement;
+    expect(sendBtn.disabled).toBe(true);
+
+    resolveRemove([]);
+    await waitFor(() => {
+      expect(sendBtn.disabled).toBe(false);
+    });
+  });
+
+  it("top 重試失敗項 count excludes unknown_handle rows", async () => {
+    handlers.rd_send_magnet = async (args) => {
+      const { handleId } = args as { handleId: string };
+      if (handleId === "h-1") {
+        throw new Error("unknown_handle");
+      }
+      throw new Error("rd_api_error");
+    };
+
+    render(App);
+    await registerTwo();
+    await fireEvent.click(screen.getByRole("button", { name: /送至 RD/ }));
+    await clickNav(RD_NAV);
+
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "重試失敗項（1）" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "重試失敗項（2）" })).toBeNull();
+      expect(within(rdQueueSection()).queryByText(/✗ 錯誤 2/)).not.toBeNull();
+    });
+  });
+
+  it("hides top 重試失敗項 when every failed row is unknown_handle", async () => {
+    handlers.rd_send_magnet = async () => {
+      throw new Error("unknown_handle");
+    };
+
+    render(App);
+    await registerTwo();
+    await fireEvent.click(screen.getByRole("button", { name: /送至 RD/ }));
+    await clickNav(RD_NAV);
+
+    await waitFor(() => {
+      expect(within(rdQueueSection()).queryByText(/✗ 錯誤 2/)).not.toBeNull();
+    });
+    expect(screen.queryByRole("button", { name: /重試失敗項/ })).toBeNull();
+  });
 });
 
 describe("clearing JavDB cookies from Settings -> 帳號與憑證", () => {

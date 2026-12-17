@@ -306,7 +306,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ### `class _RdRateLimiter`  *([realdebrid.py:103](../../../realdebrid.py#L103))*
 
-**Purpose**: Process-wide thread-safe Token Bucket (`rate = 2.0 req/s`, `burst = 2.0`) with global 429 cooldown (`notify_rate_limited(retry_after_secs)` advances `_last_refill = max(_last_refill, _cooldown_until)` so cooldown expiry does not immediately refill burst tokens). Bypassed when `JAVDB_TEST_RD_API_BASE` loopback override is active or when a test injects a custom session/limiter.
+**Purpose**: Process-wide thread-safe Token Bucket (`rate = 2.0 req/s`, `burst = 2.0`) with global 429 cooldown (`notify_rate_limited(retry_after_secs)` advances `_last_refill = max(_last_refill, _cooldown_until)` so cooldown expiry does not immediately refill burst tokens). Bypassed only when `JAVDB_TEST_RD_API_BASE` passes `realdebrid._is_loopback_http_url` (non-loopback overrides remain rate-limited) or when a test injects a custom session/limiter.
 
 ---
 
@@ -331,9 +331,9 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `_request(self, method, path, _retry_count=0, deadline=None, **kwargs)`  *([realdebrid.py:58](../../../realdebrid.py#L58))*
+#### `_request(self, method, path, _retry_count=0, deadline=None, **kwargs)`  *([realdebrid.py:178](../../../realdebrid.py#L178))*
 
-**Purpose**: Single chokepoint for every RD HTTP call. Adds deadline-aware timeout（`min(30s, remaining budget)`，deadline 由 sidecar 以 `time.monotonic()` 設定並貫穿整個 command；未設定 deadline 時固定 30s）, 429 handling（單次 Retry-After 退避受 `MAX_RETRY_AFTER_SECONDS = 10` 與剩餘預算夾制）, status mapping, JSON decode, and debug logging with redaction.
+**Purpose**: Single chokepoint for every RD HTTP call. Adds deadline-aware timeout（`min(30s, remaining budget)`，deadline 由 sidecar 以 `time.monotonic()` 設定並貫穿整個 command；未設定 deadline 時固定 30s）, 429 handling（單次 Retry-After 退避受 `MAX_RETRY_AFTER_SECONDS = 10` 與剩餘預算夾制）, transient network retry (`_IDEMPOTENT_RETRY_METHODS = frozenset({"GET", "DELETE"})`; non-idempotent methods like `POST` only retry on `requests.ConnectTimeout`), status mapping, JSON decode, and debug logging with redaction.
 
 **Contract**:
 - Params:
@@ -345,7 +345,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 - Returns: parsed JSON object/list, or `None` on 204 or empty body.
 - Side effects: network. Logs at DEBUG via `_redact_log_kwargs`: `data["magnet"]` → `<redacted>`, `Authorization` / `Proxy-Authorization` / `Cookie` headers → `<redacted>`, other values truncated to 80 chars. `torrent_info`-shaped responses get a one-line status summary.
 - Raises:
-  - `RealDebridError("HTTP 429: 請求超過時間預算")` when the deadline is already exhausted (before sending, or before a 429 retry).
+  - `RealDebridError("HTTP 429: 請求超過時間預算")` when the deadline is already exhausted before sending, before a 429 retry, or when `_rate_limiter.acquire` exhausts its budget (unless `last_net_exc` is set from a prior network retry, in which case it raises `RealDebridError("網路連線異常: <ExcType>")`).
   - `RealDebridError("API token 無效或已過期")` on 401.
   - `RealDebridError("帳號權限不足（需要 Premium 會員）")` on 403.
   - `RealDebridError("HTTP {code}: unexpected redirect")` on 3xx.
@@ -363,19 +363,19 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `_retry_after_rate_limit(self, resp, method, path, retry_count, kwargs, deadline=None)`  *([realdebrid.py:121](../../../realdebrid.py#L121))*
+#### `_retry_after_rate_limit(self, resp, method, path, retry_count, kwargs, deadline=None)`  *([realdebrid.py:294](../../../realdebrid.py#L294))*
 
 **Purpose**: 429 back-off: after 3 retries raise `HTTP 429: 請求頻率過高，請稍後再試`; else wait `min(Retry-After, 10)` further capped by the remaining deadline (raise `HTTP 429: 請求超過時間預算` if none left), then re-enter `_request` with `retry_count + 1`.
 
 **Calls**: `_parse_retry_after`, `time.sleep`, `_request`.
 
-#### `_raise_for_status(resp)`  *([realdebrid.py:142](../../../realdebrid.py#L142), staticmethod)*
+#### `_raise_for_status(resp)`  *([realdebrid.py:315](../../../realdebrid.py#L315), staticmethod)*
 
 **Purpose**: Map non-2xx responses to the `RealDebridError` messages listed under `_request`.
 
 ---
 
-#### `_parse_retry_after(resp) -> float`  *([realdebrid.py:181](../../../realdebrid.py#L181), staticmethod)*
+#### `_parse_retry_after(resp) -> float`  *([realdebrid.py:354](../../../realdebrid.py#L354), staticmethod)*
 
 **Purpose**: Read `Retry-After` header; default 5.0s.
 
@@ -390,15 +390,15 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `close(self)`  *([realdebrid.py:50](../../../realdebrid.py#L50))*
+#### `close(self)`  *([realdebrid.py:167](../../../realdebrid.py#L167))*
 
 **Purpose**: Close the underlying `requests.Session` — unless it is shared (`_shared_session`), in which case the owner closes it.
 
-#### `user(self) -> dict`  *([realdebrid.py:54](../../../realdebrid.py#L54))*
+#### `user(self) -> dict`  *([realdebrid.py:171](../../../realdebrid.py#L171))*
 
 **Purpose**: Public method to retrieve account metadata via `GET /user`. Used by sidecar `cmd_rd_user`.
 
-#### `add_magnet(self, magnet: str) -> str`  *([realdebrid.py:192](../../../realdebrid.py#L192))*
+#### `add_magnet(self, magnet: str) -> str`  *([realdebrid.py:365](../../../realdebrid.py#L365))*
 
 **Purpose**: POST `/torrents/addMagnet` → return torrent id.
 
@@ -411,7 +411,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `torrent_info(self, torrent_id: str) -> dict`  *([realdebrid.py:199](../../../realdebrid.py#L199))*
+#### `torrent_info(self, torrent_id: str) -> dict`  *([realdebrid.py:372](../../../realdebrid.py#L372))*
 
 **Purpose**: GET `/torrents/info/{id}`.
 
@@ -421,7 +421,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `select_files(self, torrent_id, file_ids="all")`  *([realdebrid.py:202](../../../realdebrid.py#L202))*
+#### `select_files(self, torrent_id, file_ids="all")`  *([realdebrid.py:375](../../../realdebrid.py#L375))*
 
 **Purpose**: POST `/torrents/selectFiles/{id}` with comma-joined ids (or literal `"all"`).
 
@@ -435,7 +435,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `delete_torrent(self, torrent_id)`  *([realdebrid.py:206](../../../realdebrid.py#L206))*
+#### `delete_torrent(self, torrent_id)`  *([realdebrid.py:379](../../../realdebrid.py#L379))*
 
 **Purpose**: DELETE `/torrents/delete/{id}`; swallows errors.
 
@@ -445,7 +445,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `unrestrict_link(self, link: str) -> dict`  *([realdebrid.py:212](../../../realdebrid.py#L212))*
+#### `unrestrict_link(self, link: str) -> dict`  *([realdebrid.py:385](../../../realdebrid.py#L385))*
 
 **Purpose**: POST `/unrestrict/link` — converts a hoster link into a direct download URL.
 
@@ -455,7 +455,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `_extract_code(magnet: str) -> str | None`  *([realdebrid.py:216](../../../realdebrid.py#L216), staticmethod)*
+#### `_extract_code(magnet: str) -> str | None`  *([realdebrid.py:389](../../../realdebrid.py#L389), staticmethod)*
 
 **Purpose**: Pull JAV product code (e.g. `SNOS-192`, `IPZZ-851`) from the `dn=` parameter of a magnet URI.
 
@@ -474,7 +474,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `_filename_matches_code(filename, code) -> bool`  *([realdebrid.py:235](../../../realdebrid.py#L235), staticmethod)*
+#### `_filename_matches_code(filename, code) -> bool`  *([realdebrid.py:408](../../../realdebrid.py#L408), staticmethod)*
 
 **Purpose**: Tolerant containment check — case-insensitive, `_`/`-` interchangeable, separator-optional.
 
@@ -489,7 +489,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `pick_files(self, files, strategy="smart", magnet="") -> list[int]`  *([realdebrid.py:244](../../../realdebrid.py#L244))*
+#### `pick_files(self, files, strategy="smart", magnet="") -> list[int]`  *([realdebrid.py:417](../../../realdebrid.py#L417))*
 
 **Purpose**: Decide which files inside a torrent to download.
 
@@ -521,7 +521,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `process_magnet(self, magnet, strategy="smart", cache_wait=15, progress=None, observer=None) -> dict`  *([realdebrid.py:311](../../../realdebrid.py#L311))*
+#### `process_magnet(self, magnet, strategy="smart", cache_wait=15, progress=None, observer=None) -> dict`  *([realdebrid.py:484](../../../realdebrid.py#L484))*
 
 **Purpose**: End-to-end flow: add magnet → poll until `waiting_files_selection` → call `pick_files`+`select_files` → poll until the `cache_wait` budget (wall clock, `time.time()`) is exhausted. If RD returns `downloaded`, collect unrestricted links. Otherwise, leave the torrent on RD and return `pending`.
 
@@ -555,7 +555,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `check_torrent(self, torrent_id, strategy="smart", magnet="") -> dict`  *([realdebrid.py:468](../../../realdebrid.py#L468))*
+#### `check_torrent(self, torrent_id, strategy="smart", magnet="") -> dict`  *([realdebrid.py:643](../../../realdebrid.py#L643))*
 
 **Purpose**: Re-poll a previously-pending torrent. If still `waiting_files_selection`, auto-pick & re-select.
 
@@ -586,7 +586,7 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `_collect_links(self, info: dict) -> list[dict]`  *([realdebrid.py:515](../../../realdebrid.py#L515))*
+#### `_collect_links(self, info: dict) -> list[dict]`  *([realdebrid.py:690](../../../realdebrid.py#L690))*
 
 **Purpose**: Unrestrict every link on a completed torrent and aggregate results (one row per file).
 
@@ -615,7 +615,7 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 - No other globals. No file paths.
 - **Note**: `sys.stdout.reconfigure(...)` is NOT in this file (it's in `sidecar/sidecar.py` as a daemon-boundary responsibility).
 
-### `create_session() -> tuple[Session, str]`  *([javdb_scraper.py:40](../../../javdb_scraper.py#L40))*
+### `create_session() -> tuple[Session, str]`  *([javdb_scraper.py:43](../../../javdb_scraper.py#L43))*
 
 **Purpose**: Build an HTTP session with browser-impersonating headers, plus a label identifying which engine is in use.
 
@@ -629,7 +629,7 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 
 **Called by**: [`sidecar.py::cmd_fetch_javdb`](../../../sidecar/sidecar.py), `JavDBSessionPool`.
 
-### `parse_size_gb(size_str: str) -> float`  *([javdb_scraper.py:141](../../../javdb_scraper.py#L141))*
+### `parse_size_gb(size_str: str) -> float`  *([javdb_scraper.py:144](../../../javdb_scraper.py#L144))*
 
 **Purpose**: Parse `"5.67GB, 5個文件"` → `5.67`. Falls back through `MB / 1024`. Returns `0.0` on no-match.
 
@@ -637,7 +637,7 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 
 **Called by**: `sidecar/sidecar.py::_record_group_meta` (size rank for the outcome log); tests.
 
-### `parse_file_count(size_str: str) -> int`  *([javdb_scraper.py:152](../../../javdb_scraper.py#L152))*
+### `parse_file_count(size_str: str) -> int`  *([javdb_scraper.py:155](../../../javdb_scraper.py#L155))*
 
 **Purpose**: Parse `"5.67GB, 5個文件"` → `5`. Returns sentinel `999` on no-match (used as "many files; deprioritize").
 
@@ -647,11 +647,11 @@ Pure JavDB scraping core: HTTP session creation, magnet panel parsing, and the t
 
 Thread-safe, generation-tracked session pool (`max_size: int = 24` default) for HTTP/2 keep-alive reuse in `sidecar/sidecar.py`.
 
-### `_decode_html_response(resp) -> str`  *([javdb_scraper.py:870](../../../javdb_scraper.py#L870))*
+### `_decode_html_response(resp) -> str`  *([javdb_scraper.py:856](../../../javdb_scraper.py#L856))*
 
 **Purpose**: Decode HTTP response bytes directly without invoking `charset-normalizer` heuristics on `resp.text`. Reads `resp.content` (`bytes`/`bytearray`), respects explicit `Content-Type` `charset=` if present (invalid/missing falls back to `utf-8` with `errors="replace"`), and falls back to `resp.text` only when a test mock lacks `bytes` `content`.
 
-### `fetch_magnets(url: str, session, cookies: dict) -> dict`  *([javdb_scraper.py:877](../../../javdb_scraper.py#L877))*
+### `fetch_magnets(url: str, session, cookies: dict) -> dict`  *([javdb_scraper.py:889](../../../javdb_scraper.py#L889))*
 
 **Purpose**: Fetch a JavDB video page and parse the magnet panel + title + JAV code.
 
@@ -661,7 +661,7 @@ Thread-safe, generation-tracked session pool (`max_size: int = 24` default) for 
 - Side effects: **network** GET (`cookies=cookies`, timeout 30s, `allow_redirects=False`); no file I/O. Logging on `javdb_scraper`: success → `INFO "fetch <url> -> HTTP 200 code=<code> magnets=<n> (<s>s)"`; non-200 → `WARNING "fetch <url> -> HTTP <status> location=<Location header, max 200 chars> (<s>s)"`; exception from `session.get` → `WARNING "fetch <url> -> <ExceptionType> (<s>s)"` then re-raise. Never logs cookies, request headers, response body, or exception messages.
 - Raises: lets `requests`/`curl_cffi` exceptions propagate. The sidecar's `cmd_fetch_javdb` catches them in its own `try` and returns `network` / `fetch failed: <ExceptionType>`.
 
-**Calls**: `session.get`, `_parse_retry_after_header`, `_decode_html_response`, `parse_javdb_html` (sectioned fast-path skipping middle DOM between `title`/`code` and `#magnets-content` while ignoring comments/`<script>`/`<style>`, tuple-based `attrs` lookup without per-tag `dict(attrs)` allocation, and automatic fallback to full-document `_JavDBHTMLParser` on non-standard/truncated layouts; no `BeautifulSoup` dependency).
+**Calls**: `session.get`, `_parse_retry_after_header`, `_decode_html_response`, `parse_javdb_html` (sectioned fast-path skipping middle DOM between `title`/`code` and `#magnets-content` while ignoring comments/`<script>`/`<style>`, tuple-based `attrs` lookup without per-tag `dict(attrs)` allocation, `data-id` look-behind and `magnet-name` count guards; returns `None` when the locator cannot prove a quoted `id="magnets-content"`, falling back to full-document `_JavDBHTMLParser` whenever `"magnets-content"` still appears in the page; no `BeautifulSoup` dependency).
 
 **Called by**: [`sidecar.py::cmd_fetch_javdb`](../../../sidecar/sidecar.py) (alongside `JavDBSessionPool` for thread-safe HTTP/2 keep-alive session reuse).
 
@@ -820,7 +820,7 @@ The retired GUI's "settings → save" flow (`SettingsDialog.save` → `write_env
 | `realdebrid.py` | Sidecar's `rd_*` commands call `RealDebrid.user` / `process_magnet` / `check_torrent` (which use `pick_files` internally). 401/403 mapping inherited; 429 retry is now capped (`MAX_RETRY_AFTER_SECONDS`, 3 retries) and every request is bounded by the sidecar's `time.monotonic()` deadline. |
 | `javdb_scraper.py` | `cmd_fetch_javdb` uses `JavDBSessionPool` / `create_session` + `fetch_magnets`; `_record_group_meta` uses `parse_size_gb`; `tests/test_core_logic.py` exercises `parse_size_gb` + `parse_file_count`. M9 Phase 5-A; replaced the import from `javdb_magnet_gui`. |
 
-PyInstaller hidden-imports for the live sidecar build are exactly: `curl_cffi`, `curl_cffi.requests`, `javdb_scraper`, `realdebrid`, `p115`, `app_logging`, `rd_outcome_log` (plus `--collect-all curl_cffi`, and `--exclude-module chardet`). No `javdb_magnet_gui`, no `tkinter`.
+PyInstaller hidden-imports for the live sidecar build are exactly 8 modules: `curl_cffi`, `curl_cffi.requests`, `javdb_scraper`, `sehuatang_scraper`, `realdebrid`, `p115`, `app_logging`, `rd_outcome_log` (plus `--collect-all curl_cffi`, and `--exclude-module chardet`). No `javdb_magnet_gui`, no `tkinter`.
 
 ### Replaced by other layers (no longer Python-side)
 
@@ -868,17 +868,17 @@ Pure HTTP + Discuz HTML parser for `sehuatang.org` threads, physically isolated 
 - Creates an isolated HTTP session configured with `Referer: https://www.sehuatang.org/` and Chrome 124 headers.
 - Uses `curl_cffi.requests.Session(impersonate="chrome124")` if available (returning `(session, "curl_cffi")`), else falls back to `requests.Session()` (returning `(session, "requests")`).
 
-### `parse_sehuatang_html(html_text: str) -> dict`  *([sehuatang_scraper.py:430](../../../sehuatang_scraper.py#L430))*
+### `parse_sehuatang_html(html_text: str) -> dict`  *([sehuatang_scraper.py:460](../../../sehuatang_scraper.py#L460))*
 
 - Parses Discuz thread HTML via `_SehuatangHTMLParser`.
 - Extracts `title` (from `#thread_subject` or `<title>` minus Discuz suffix, fallback `"未知"`), `date` (from `normalize_discuz_date`), `magnets` (prioritizing `blockcode` → `anchor` → `text` inside first `td.t_f`, deduplicated by BTIH), `code` (from `title` or first `dn`), `has_thread_dom`, and `raw_title`.
 
-### `is_sehuatang_challenge_page(html_text: str, parsed: dict) -> bool`  *([sehuatang_scraper.py:507](../../../sehuatang_scraper.py#L507))*
+### `is_sehuatang_challenge_page(html_text: str, parsed: dict) -> bool`  *([sehuatang_scraper.py:531](../../../sehuatang_scraper.py#L531))*
 
 - Returns `False` if `parsed["magnets"]` is non-empty or `parsed["has_thread_dom"]` is `True`.
 - Otherwise returns `True` if `raw_title` matches `_CHALLENGE_TITLES` / `_CHALLENGE_TITLE_SUBSTRS`, `html_text` contains `_CHALLENGE_HTML_MARKERS`, or stripped `html_text` length `< 2000`.
 
-### `fetch_sehuatang_magnets(url: str, session, cookies: dict) -> dict`  *([sehuatang_scraper.py:547](../../../sehuatang_scraper.py#L547))*
+### `fetch_sehuatang_magnets(url: str, session, cookies: dict) -> dict`  *([sehuatang_scraper.py:571](../../../sehuatang_scraper.py#L571))*
 
 - Resolves transport URL via `_resolve_sehuatang_transport_url(url)` (honors `JAVDB_TEST_SEHUATANG_BASE` env var **only** when it is a loopback HTTP URL).
 - Calls `session.get(transport_url, cookies=cookies, timeout=30, allow_redirects=False)`.

@@ -11,6 +11,7 @@
     python -m unittest discover -s tests -v
 """
 
+import importlib.util
 import re
 import sys
 import unittest
@@ -22,12 +23,18 @@ if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
 from javdb_scraper import (  # noqa: E402
-    _JavDBHTMLParser,
     parse_file_count,
     parse_javdb_html,
     parse_size_gb,
 )
 from realdebrid import RealDebrid  # noqa: E402
+
+_oracle_spec = importlib.util.spec_from_file_location(
+    "javdb_parser_4fd9997_oracle",
+    ROOT / "tests" / "_javdb_parser_4fd9997_oracle.py",
+)
+_legacy_oracle = importlib.util.module_from_spec(_oracle_spec)
+_oracle_spec.loader.exec_module(_legacy_oracle)
 
 
 def make_rd(min_size_mb: int = 500) -> RealDebrid:
@@ -340,19 +347,8 @@ class TestCiDependencySync(unittest.TestCase):
 
 
 def _full_scan_reference(html_text: str) -> tuple[str, str, list[dict]]:
-    """Reference single-pass full-HTML parse without section-jumping."""
-    from javdb_scraper import _ParseDone
-
-    parser = _JavDBHTMLParser()
-    try:
-        parser.feed(html_text)
-        parser.close()
-        parser.finish()
-    except _ParseDone:
-        pass
-    title = parser.title if parser.title is not None else "未知"
-    code = parser.code or ""
-    return title, code, parser.magnets
+    """Independent reference: the frozen 4fd9997 parser (tests/_javdb_parser_4fd9997_oracle.py)."""
+    return _legacy_oracle.parse_javdb_html(html_text)
 
 
 class ParseJavDBHtmlParityTests(unittest.TestCase):

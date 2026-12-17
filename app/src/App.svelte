@@ -208,6 +208,7 @@
   let sendPlanOpen = $state(false);
   let pendingEntries = $state<PendingEntry[]>([]);
   let isRetryingPending = $state(false);
+  let isMutatingPending = $state(false);
   let lastBatchStartAt = $state(new Date().toISOString());
   let retryAbort: AbortController | null = null;
   let pendingMessage = $state<{ kind: "ok" | "info" | "error"; text: string } | null>(null);
@@ -793,7 +794,7 @@
   }
 
   async function clearResults() {
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
     if (isScraping) {
       scrapeAbort?.abort();
     }
@@ -1166,7 +1167,7 @@
   }
 
   async function sendSelectedToRd() {
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
     if (!rdHasToken) {
       pushToast("error", "請先設定 RD Token", {
         label: "前往設定",
@@ -1187,7 +1188,7 @@
 
   async function confirmSend(scope: "all" | "high") {
     if (!sendPlanOpen) return;
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
     if (!rdHasToken) {
       sendPlanOpen = false;
       pushToast("error", "請先設定 RD Token", {
@@ -1274,7 +1275,7 @@
   }
 
   async function retryFailedRdRows(targetHandleIds?: string[]) {
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
     if (!rdHasToken) {
       pushToast("error", "請先至設定頁設定 Real-Debrid Token");
       return;
@@ -1295,12 +1296,30 @@
     for (let i = 0; i < rdSendProgress.length; i++) {
       indexByHandle.set(rdSendProgress[i].handle_id, i);
     }
+    // Original error rows, restored for any slot the batch never starts (cancel).
+    const prevByHandle = new Map<string, RdSendProgress>(retryRows.map((r) => [r.handle_id, r]));
 
     const items: RdSendItem[] = retryRows.map((r) => ({
       handle_id: r.handle_id,
       code: r.code,
       size_label: r.size_label,
     }));
+
+    // Reset retried slots to "pending" BEFORE the first counter so rdSendDone only
+    // counts truly settled rows and queued rows (> concurrency) stop showing 失敗.
+    rdSendProgress = rdSendProgress.map(
+      (r): RdSendProgress =>
+        prevByHandle.has(r.handle_id)
+          ? {
+              handle_id: r.handle_id,
+              code: r.code,
+              size_label: r.size_label,
+              status: "pending",
+              links: [],
+              error_code: null,
+            }
+          : r,
+    );
 
     lastBatchStartAt = new Date().toISOString();
     isRdSending = true;
@@ -1333,6 +1352,19 @@
         },
       );
     } finally {
+      // Slots still "pending" were never started (cancelled): put the original error
+      // row back so they remain retryable. In-flight rows always emit a terminal event.
+      let restored = false;
+      const next = rdSendProgress.map((r): RdSendProgress => {
+        const prev = prevByHandle.get(r.handle_id);
+        if (prev && r.status === "pending") {
+          restored = true;
+          return prev;
+        }
+        return r;
+      });
+      if (restored) rdSendProgress = next;
+      rdSendDone = { done: countSettledRdRows(), total: rdSendProgress.length };
       isRdSending = false;
       isCancelingSend = false;
       rdSendAbort = null;
@@ -1388,7 +1420,8 @@
   }
 
   async function refreshPending() {
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
+    isMutatingPending = true;
     try {
       pendingEntries = await invoke<PendingEntry[]>("pending_list");
       pendingMessage = {
@@ -1398,11 +1431,13 @@
       flash.flash("pending-refresh");
     } catch (e) {
       pendingMessage = { kind: "error", text: `讀取待處理清單失敗：${e}` };
+    } finally {
+      isMutatingPending = false;
     }
   }
 
   async function retryAllPending() {
-    if (isRdSending || isRetryingPending || pendingEntries.length === 0) return;
+    if (isRdSending || isRetryingPending || isMutatingPending || pendingEntries.length === 0) return;
     lastBatchStartAt = new Date().toISOString();
     isRetryingPending = true;
     retryAbort = new AbortController();
@@ -1488,7 +1523,7 @@
   }
 
   async function retrySinglePending(entry: PendingEntry) {
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
     lastBatchStartAt = new Date().toISOString();
     isRetryingPending = true;
     retryAbort = new AbortController();
@@ -1545,44 +1580,53 @@
   }
 
   async function clearErrorPending() {
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
     const errItems = pendingEntries.filter((e) => e.last_rd_status === "error");
     if (errItems.length === 0) return;
 
-    let removed = 0;
-    let latest = pendingEntries;
-    for (const item of errItems) {
-      try {
-        latest = await invoke<PendingEntry[]>("pending_remove", { torrentId: item.torrent_id });
-        removed += 1;
-      } catch (e) {
-        pendingEntries = latest;
-        pendingMessage = {
-          kind: "error",
-          text: `清除錯誤項失敗（已移除 ${removed}/${errItems.length}）：${e}`,
-        };
-        return;
+    isMutatingPending = true;
+    try {
+      let removed = 0;
+      let latest = pendingEntries;
+      for (const item of errItems) {
+        try {
+          latest = await invoke<PendingEntry[]>("pending_remove", { torrentId: item.torrent_id });
+          removed += 1;
+        } catch (e) {
+          pendingEntries = latest;
+          pendingMessage = {
+            kind: "error",
+            text: `清除錯誤項失敗（已移除 ${removed}/${errItems.length}）：${e}`,
+          };
+          return;
+        }
       }
+      pendingEntries = latest;
+      pendingMessage = {
+        kind: "ok",
+        text: `已清除 ${removed} 筆錯誤項，剩 ${pendingEntries.length} 筆`,
+      };
+    } finally {
+      isMutatingPending = false;
     }
-    pendingEntries = latest;
-    pendingMessage = {
-      kind: "ok",
-      text: `已清除 ${removed} 筆錯誤項，剩 ${pendingEntries.length} 筆`,
-    };
   }
 
   async function removePending(torrent_id: string) {
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
+    isMutatingPending = true;
     try {
       pendingEntries = await invoke<PendingEntry[]>("pending_remove", { torrentId: torrent_id });
       pendingMessage = { kind: "ok", text: `已移除 1 筆，剩 ${pendingEntries.length} 筆` };
     } catch (e) {
       pendingMessage = { kind: "error", text: `移除失敗：${e}` };
+    } finally {
+      isMutatingPending = false;
     }
   }
 
   async function clearAllPending() {
-    if (isRdSending || isRetryingPending) return;
+    if (isRdSending || isRetryingPending || isMutatingPending) return;
+    isMutatingPending = true;
     try {
       await invoke("pending_clear");
       pendingEntries = [];
@@ -1590,6 +1634,8 @@
       flash.flash("pending-clear");
     } catch (e) {
       pendingMessage = { kind: "error", text: `清空失敗：${e}` };
+    } finally {
+      isMutatingPending = false;
     }
   }
 
@@ -2556,6 +2602,7 @@
     let completed = 0;
     let pending = 0;
     let error = 0;
+    let retryableError = 0;
     let downloadLinks = 0;
     for (const r of rdSendProgress) {
       if (r.status === "completed") {
@@ -2567,13 +2614,17 @@
         pending += 1;
       } else if (r.status === "error") {
         error += 1;
+        if (r.error_code !== "unknown_handle") {
+          retryableError += 1;
+        }
       }
     }
-    return { completed, pending, error, downloadLinks };
+    return { completed, pending, error, retryableError, downloadLinks };
   });
   let rdCompletedCount = $derived(rdProgressStats.completed);
   let rdPendingCount = $derived(rdProgressStats.pending);
   let rdErrorCount = $derived(rdProgressStats.error);
+  let rdRetryableErrorCount = $derived(rdProgressStats.retryableError);
   let rdDownloadLinkCount = $derived(rdProgressStats.downloadLinks);
   let rdDisplayRows = $derived(buildRdDisplayRows(rdSendProgress));
 
@@ -2650,7 +2701,7 @@
             {rowClassByHandle}
             {rdHasToken}
             {isRdSending}
-            {isRetryingPending}
+            isRetryingPending={isRetryingPending || isMutatingPending}
             {sendPlanOpen}
             {sendButtonLabel}
             {rdSendTriage}
@@ -2695,10 +2746,12 @@
             {rdCompletedCount}
             {rdPendingCount}
             {rdErrorCount}
+            {rdRetryableErrorCount}
             {rdDownloadLinkCount}
             {rdDisplayRows}
             {pendingEntries}
             {isRetryingPending}
+            {isMutatingPending}
             {pendingMessage}
             flashKeys={flash.keys}
             downloadCount={downloadItems.length}

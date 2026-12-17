@@ -826,12 +826,20 @@ pub async fn rd_check_pending(
     Ok(outcome)
 }
 
+/// Blocking body of `pending_list`: always re-read `pending_torrents.json` through
+/// the store (under its Mutex, 4 MiB cap enforced by `pending::load`) so the UI's
+/// 「重讀本機紀錄」 sees external edits. On a read/parse/size error the cached list is
+/// left untouched and the error is returned.
+pub(crate) fn pending_list_blocking(store: &PendingStore) -> Result<Vec<PendingEntry>, String> {
+    store.reload()
+}
+
 #[tauri::command]
 pub async fn pending_list(
     pending_store: State<'_, PendingStore>,
 ) -> Result<Vec<PendingEntry>, String> {
     let store = pending_store.inner().clone();
-    tauri::async_runtime::spawn_blocking(move || store.list())
+    tauri::async_runtime::spawn_blocking(move || pending_list_blocking(&store))
         .await
         .map_err(|e| format!("pending list task failed: {e}"))?
 }
@@ -2986,6 +2994,95 @@ mod tests_task_contracts {
         assert_eq!(ensure_ok(&json!({ "ok": "true" })).unwrap_err(), "unknown");
         assert_eq!(str_field(&json!({ "a": 42 }), "a"), "");
         assert_eq!(str_field(&json!({ "a": "ok" }), "a"), "ok");
+    }
+
+    fn sample_pending(id: &str) -> crate::pending::PendingEntry {
+        crate::pending::PendingEntry::new(
+            id.to_string(),
+            "SNOS-192".to_string(),
+            "name".to_string(),
+            "5.67GB, 5個文件".to_string(),
+            "smart".to_string(),
+        )
+    }
+
+    #[test]
+    fn pending_list_blocking_rereads_disk_after_external_write() {
+        let dir = temp_dir("pending-list-reread");
+        let store = PendingStore::new(dir.clone());
+        store.add(sample_pending("A")).unwrap();
+
+        crate::pending::save(&dir, &[sample_pending("A"), sample_pending("EXT")]).unwrap();
+
+        let entries = pending_list_blocking(&store).unwrap();
+        assert_eq!(entries.len(), 2);
+        assert!(entries.iter().any(|e| e.torrent_id == "EXT"));
+    }
+
+    #[test]
+    fn pending_list_blocking_then_add_does_not_resurrect_externally_removed_entry() {
+        let dir = temp_dir("pending-list-no-resurrect");
+        let store = PendingStore::new(dir.clone());
+        store.add(sample_pending("A")).unwrap();
+        store.add(sample_pending("B")).unwrap();
+
+        crate::pending::save(&dir, &[sample_pending("A")]).unwrap();
+
+        let listed = pending_list_blocking(&store).unwrap();
+        assert_eq!(listed.len(), 1);
+        assert_eq!(listed[0].torrent_id, "A");
+
+        store.add(sample_pending("C")).unwrap();
+
+        let on_disk = crate::pending::load(&dir).unwrap();
+        let ids: std::collections::HashSet<String> =
+            on_disk.into_iter().map(|e| e.torrent_id).collect();
+        assert_eq!(
+            ids,
+            std::collections::HashSet::from(["A".to_string(), "C".to_string()])
+        );
+    }
+
+    #[test]
+    fn pending_list_blocking_propagates_oversized_error() {
+        let dir = temp_dir("pending-list-oversized");
+        let store = PendingStore::new(dir.clone());
+        let oversized = vec![b' '; 4 * 1024 * 1024 + 1024];
+        std::fs::write(dir.join("pending_torrents.json"), oversized).unwrap();
+
+        let err = pending_list_blocking(&store).expect_err("oversized file must fail");
+        assert!(err.contains("exceeds max size"), "unexpected error: {err}");
+    }
+
+    #[test]
+    fn pending_list_blocking_concurrent_with_adds_never_loses_entries() {
+        use std::sync::Arc;
+        use std::thread;
+
+        let dir = temp_dir("pending-list-concurrent");
+        let store = Arc::new(PendingStore::new(dir.clone()));
+
+        let mut handles = Vec::new();
+        for i in 0..8 {
+            let s = Arc::clone(&store);
+            handles.push(thread::spawn(move || {
+                s.add(sample_pending(&format!("T{i}"))).unwrap();
+            }));
+        }
+        for _ in 0..8 {
+            let s = Arc::clone(&store);
+            handles.push(thread::spawn(move || {
+                for _ in 0..10 {
+                    let _ = pending_list_blocking(&s).unwrap();
+                }
+            }));
+        }
+        for h in handles {
+            h.join().unwrap();
+        }
+
+        assert_eq!(crate::pending::load(&dir).unwrap().len(), 8);
+        assert_eq!(pending_list_blocking(&store).unwrap().len(), 8);
     }
 }
 

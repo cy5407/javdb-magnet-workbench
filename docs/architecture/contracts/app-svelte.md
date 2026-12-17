@@ -139,6 +139,7 @@ Indirect `invoke` calls also happen inside the lib modules — `scrapeBatch` (`f
 | `rdCompletedCount` | `rdProgressStats.completed` | [1941](../../../app/src/App.svelte#L1941) |
 | `rdPendingCount` | `rdProgressStats.pending` | [1942](../../../app/src/App.svelte#L1942) |
 | `rdErrorCount` | `rdProgressStats.error` | [1943](../../../app/src/App.svelte#L1943) |
+| `rdRetryableErrorCount` | `rdProgressStats.retryableError` (excludes `unknown_handle`) | [2627](../../../app/src/App.svelte#L2627) |
 | `rdDownloadLinkCount` | `rdProgressStats.downloadLinks` | [1944](../../../app/src/App.svelte#L1944) |
 | `rdDisplayRows` | `rdSendProgress` via `buildRdDisplayRows` (display-only order; `rdSendProgress` itself is never reordered) | [1945](../../../app/src/App.svelte#L1945) |
 | `workspaceBadge` / `rdBadgeText` / `headerTitle` | `selectableMagnets`/`selectedMagnets`, `rdSendDone`/`pendingEntries`, `activeNav` | [1947–1961](../../../app/src/App.svelte#L1947) |
@@ -223,7 +224,7 @@ them.
 |---|---|---|---|---|
 | `rdSendProgress` | `RdSendProgress[]` | `[]` | `runSendBatch`, `sendBatch` callback (slot replace), `retryAllPending` (via `applyRetryEventToProgressRows`) | `rdProgressStats` (derived counts), `rdDisplayRows`, `copyRdDownloads`, markup gate [2707](../../../app/src/App.svelte#L2707) |
 | `rdSendDone` | `{done,total}` | `{0,0}` | `runSendBatch`, `sendBatch` callback | markup [1739](../../../app/src/App.svelte#L1739), [2711](../../../app/src/App.svelte#L2711) |
-| `isRdSending` | `boolean` | `false` | `runSendBatch` (set/finally) | disabled gates, guards in `sendSelectedToRd` / `confirmSend` / `clearResults` / `refreshPending` / `retryAllPending` / `removePending` / `clearAllPending` |
+| `isRdSending` | `boolean` | `false` | `runSendBatch` (set/finally) | disabled gates, guards in `sendSelectedToRd` / `confirmSend` / `clearResults` / `retryFailedRdRows` / `refreshPending` / `retryAllPending` / `retrySinglePending` / `clearErrorPending` / `removePending` / `clearAllPending` |
 | `isCancelingSend` | `boolean` | `false` | `cancelRdSend` (set), `runSendBatch` finally (clear) | 取消 button [2719](../../../app/src/App.svelte#L2719) |
 | `rdSendAbort` (plain `let`) | `AbortController \| null` | `null` | `runSendBatch` | `cancelRdSend` |
 | `lastBatchStartAt` | `string` (ISO) | `new Date().toISOString()` | `runSendBatch`, `retryAllPending` | `copyRdDownloads` (completion ordering) |
@@ -244,6 +245,7 @@ longer exists.
 |---|---|---|---|---|
 | `pendingEntries` | `PendingEntry[]` | `[]` | `reloadPendingSilently` (`onMount`, `runSendBatch` finally, `retryAllPending` finally, `applyLegacyImportConfirmed`), `refreshPending`, `removePending`, `clearAllPending` | `retryAllPending` (input), tab badge [1739](../../../app/src/App.svelte#L1739), markup gate [2840](../../../app/src/App.svelte#L2840) |
 | `isRetryingPending` | `boolean` | `false` | `retryAllPending` (set/finally) | disabled gates and reentry guards (same set as `isRdSending`) |
+| `isMutatingPending` | `boolean` | `false` | `refreshPending` / `clearErrorPending` / `removePending` / `clearAllPending` (set/finally) | reentry guards in 10 functions (`clearResults`, `sendSelectedToRd`, `confirmSend`, `retryFailedRdRows`, `refreshPending`, `retryAllPending`, `retrySinglePending`, `clearErrorPending`, `removePending`, `clearAllPending`); `RdTasksView` 8 buttons; `JavdbWorkspace` (`isRetryingPending \|\| isMutatingPending`) |
 | `retryAbort` (plain `let`) | `AbortController \| null` | `null` | `retryAllPending` | `cancelRetry` |
 | `pendingMessage` | `{kind, text} \| null` | `null` | `refreshPending`, `retryAllPending`, `removePending`, `clearAllPending` | markup [2849](../../../app/src/App.svelte#L2849) |
 
@@ -304,7 +306,7 @@ DevTools again, so a stray click must not be enough.
 
 ### 3.1 UI helpers — theme, scale, shared loaders
 
-#### `applyTheme(t: Theme): void`  *(App.svelte:[196](../../../app/src/App.svelte#L196))*
+#### `applyTheme(t: Theme): void`  *(App.svelte:[327](../../../app/src/App.svelte#L327))*
 
 **Purpose**: Set `document.documentElement.dataset.theme` so CSS variables switch.
 
@@ -318,7 +320,7 @@ DevTools again, so a stray click must not be enough.
 
 ---
 
-#### `applyScale(raw: string): void`  *(App.svelte:[206](../../../app/src/App.svelte#L206))*
+#### `applyScale(raw: string): void`  *(App.svelte:[331](../../../app/src/App.svelte#L331))*
 
 **Purpose**: Translate `settings.ui.scale` ("auto" | "0.5".."3.0") into a `--ui-scale` CSS var + root `font-size`.
 
@@ -333,7 +335,7 @@ DevTools again, so a stray click must not be enough.
 
 ---
 
-#### `loadAndApplySettings(): Promise<Settings>`  *(App.svelte:[216](../../../app/src/App.svelte#L216))*
+#### `loadAndApplySettings(): Promise<Settings>`  *(App.svelte:[357](../../../app/src/App.svelte#L357))*
 
 **Purpose**: Single "read settings from disk and apply" path shared by boot, save and legacy import.
 
@@ -345,7 +347,7 @@ DevTools again, so a stray click must not be enough.
 
 ---
 
-#### `reloadPendingSilently(context = "pending_list"): Promise<void>`  *(App.svelte:[225](../../../app/src/App.svelte#L225))*
+#### `reloadPendingSilently(context = "pending_list"): Promise<void>`  *(App.svelte:[380](../../../app/src/App.svelte#L380))*
 
 **Purpose**: Refresh `pendingEntries` from disk without touching `pendingMessage`.
 
@@ -383,7 +385,7 @@ DevTools again, so a stray click must not be enough.
 
 ### 3.3 Theme / sidecar quick handlers
 
-#### `toggleTheme(): Promise<void>`  *(App.svelte:[275](../../../app/src/App.svelte#L275))*
+#### `toggleTheme(): Promise<void>`  *(App.svelte:[471](../../../app/src/App.svelte#L471))*
 
 **Purpose**: Flip light/dark, persist via `write_settings`.
 
@@ -399,7 +401,7 @@ DevTools again, so a stray click must not be enough.
 
 ---
 
-#### `pingSidecar(): Promise<void>`  *(App.svelte:[314](../../../app/src/App.svelte#L314))*
+#### `pingSidecar(): Promise<void>`  *(App.svelte:[510](../../../app/src/App.svelte#L510))*
 
 **Purpose**: Health-check sidecar; show uptime + request_id.
 
@@ -413,7 +415,7 @@ DevTools again, so a stray click must not be enough.
 
 ### 3.4 JavDB scrape flow
 
-#### `startScrape(): Promise<void>`  *(App.svelte:[325](../../../app/src/App.svelte#L325))*
+#### `startScrape(): Promise<void>`  *(App.svelte:[686](../../../app/src/App.svelte#L686))*
 
 **Purpose**: Parse URL textarea, release stale web handles, render placeholder slots, invoke batch scraper with abort signal.
 
@@ -437,7 +439,7 @@ DevTools again, so a stray click must not be enough.
 
 ---
 
-#### `cancelScrape(): void`  *(App.svelte:[424](../../../app/src/App.svelte#L424))*
+#### `cancelScrape(): void`  *(App.svelte:[789](../../../app/src/App.svelte#L789))*
 
 **Purpose**: Abort in-flight scrape.
 
@@ -473,7 +475,7 @@ DevTools again, so a stray click must not be enough.
 
 ### 3.6 Clipboard / single-row actions
 
-#### `copyOne(handle_id: string, label: string): Promise<void>`  *(App.svelte:[543](../../../app/src/App.svelte#L543))*
+#### `copyOne(handle_id: string, label: string): Promise<void>`  *(App.svelte:[829](../../../app/src/App.svelte#L829))*
 
 **Purpose**: Copy one magnet via sidecar (handle-id indirection — UI never sees raw magnet).
 
@@ -485,7 +487,7 @@ DevTools again, so a stray click must not be enough.
 
 ---
 
-#### `copySelected(): Promise<void>`  *(App.svelte:[553](../../../app/src/App.svelte#L553))*
+#### `copySelected(): Promise<void>`  *(App.svelte:[839](../../../app/src/App.svelte#L839))*
 
 **Purpose**: Bulk-copy every **checked** handle across all groups (web and manual), deduped. (Named `copyVisible` and driven by the visible rows in earlier revisions of this document.)
 
@@ -499,7 +501,7 @@ DevTools again, so a stray click must not be enough.
 
 ### 3.7 Filter / sort / selection / collapse helpers
 
-#### `processedRows(g: ScrapedGroup): MagnetRow[]`  *(App.svelte:[582](../../../app/src/App.svelte#L582))*
+#### `processedRows(g: ScrapedGroup): MagnetRow[]`  *(App.svelte:[891](../../../app/src/App.svelte#L891))*
 
 **Purpose**: Lookup into the memoised `groupProcessedCacheMap` ([App.svelte:797](../../../app/src/App.svelte#L797)); falls back to calling `processGroupRows` ([lib/magnetUtils.ts:232](../../../app/src/lib/magnetUtils.ts#L232)) directly with the current filter/sort state.
 
@@ -529,7 +531,7 @@ DevTools again, so a stray click must not be enough.
 
 ---
 
-#### `toggleSort(col: SortColumn): void`  *(App.svelte:[602](../../../app/src/App.svelte#L602))*
+#### `toggleSort(col: SortColumn): void`  *(App.svelte:[957](../../../app/src/App.svelte#L957))*
 
 **Purpose**: If same column → flip direction; else set new column + `asc`. **Writes** `sortColumn`, `sortDirection`.
 
@@ -556,7 +558,7 @@ DevTools again, so a stray click must not be enough.
 
 ---
 
-#### `selectRdCandidatesOnly(): void`  *(App.svelte:[650](../../../app/src/App.svelte#L650))*
+#### `selectRdCandidatesOnly(): void`  *(App.svelte:[926](../../../app/src/App.svelte#L926))*
 
 **Purpose**: Collapse the checkboxes down to one row per group — the one most likely to be
 cached on RD already. The button sits next to 只勾選目前顯示.
@@ -585,7 +587,7 @@ cached on RD already. The button sits next to 只勾選目前顯示.
 
 ---
 
-#### `commitMinSize(): void`  *(App.svelte:[691](../../../app/src/App.svelte#L691))*
+#### `commitMinSize(): void`  *(App.svelte:[966](../../../app/src/App.svelte#L966))*
 
 **Purpose**: Commit `minSizeInput` (string) into `filter.min_size_gb` (number | null). `parseFloat` + finite-and-positive check; otherwise `null`.
 
@@ -593,7 +595,7 @@ cached on RD already. The button sits next to 只勾選目前顯示.
 
 ---
 
-#### `commitMaxSize(): void`  *(App.svelte:[696](../../../app/src/App.svelte#L696))*
+#### `commitMaxSize(): void`  *(App.svelte:[972](../../../app/src/App.svelte#L972))*
 
 **Purpose**: Symmetric to `commitMinSize` for `maxSizeInput`/`filter.max_size_gb`.
 
@@ -601,7 +603,7 @@ cached on RD already. The button sits next to 只勾選目前顯示.
 
 ---
 
-#### `setGroupPick(p: GroupPick): void`  *(App.svelte:[701](../../../app/src/App.svelte#L701))*
+#### `setGroupPick(p: GroupPick): void`  *(App.svelte:[978](../../../app/src/App.svelte#L978))*
 
 **Purpose**: Writes `filter.group_pick`. Trivial setter (could be inlined; called from the `<select>` `onchange` arrow [2533](../../../app/src/App.svelte#L2533)).
 
@@ -612,7 +614,7 @@ The 每組只留 select carries five options — 全部 (`all`), **RD 命中優�
 
 ---
 
-#### `resetFilter(): void`  *(App.svelte:[705](../../../app/src/App.svelte#L705))*
+#### `resetFilter(): void`  *(App.svelte:[982](../../../app/src/App.svelte#L982))*
 
 **Purpose**: Reset filter+sort+input-strings to defaults.
 
@@ -622,7 +624,7 @@ The 每組只留 select carries five options — 全部 (`all`), **RD 命中優�
 
 ---
 
-#### `toggleCollapsed(url: string): void`  *(App.svelte:[713](../../../app/src/App.svelte#L713))*
+#### `toggleCollapsed(url: string): void`  *(App.svelte:[990](../../../app/src/App.svelte#L990))*
 
 **Purpose**: Flip `collapsed[url]` boolean (used as group card collapse state).
 
@@ -630,7 +632,7 @@ The 每組只留 select carries five options — 全部 (`all`), **RD 命中優�
 
 ---
 
-#### `clearResults(): Promise<void>`  *(App.svelte:[719](../../../app/src/App.svelte#L719))*
+#### `clearResults(): Promise<void>`  *(App.svelte:[796](../../../app/src/App.svelte#L796))*
 
 **Purpose**: Wipe `groups` (web **and** manual — the only path that removes pasted groups), abort any in-flight scrape, and tell sidecar to forget the handles.
 
@@ -648,7 +650,7 @@ The 每組只留 select carries five options — 全部 (`all`), **RD 命中優�
 
 ---
 
-#### `countSelectedIds(ids: Iterable<string>): number`  *(App.svelte:[764](../../../app/src/App.svelte#L764))*
+#### `countSelectedIds(ids: Iterable<string>): number`  *(App.svelte:[994](../../../app/src/App.svelte#L994))*
 
 **Purpose**: Count how many handle IDs in `ids` are currently checked (`selectedHandles[id]` truthy).
 
@@ -658,7 +660,7 @@ The 每組只留 select carries five options — 全部 (`all`), **RD 命中優�
 
 ---
 
-#### `rdPickTitle(tier: RdPickTier): string`  *(App.svelte:[887](../../../app/src/App.svelte#L887))*
+#### `rdPickTitle(tier: RdPickTier): string`  *(App.svelte:[1099](../../../app/src/App.svelte#L1099))*
 
 **Purpose**: The ★ tooltip — spells out *why* a row won its group, per tier.
 
@@ -675,7 +677,7 @@ The 每組只留 select carries five options — 全部 (`all`), **RD 命中優�
 
 All four handlers turn a caught error into a code with `errText(e)` ([lib/errText.ts:5](../../../app/src/lib/errText.ts#L5)) and render it through `rdErrorMessage(code)` ([lib/rdSender.ts:359](../../../app/src/lib/rdSender.ts#L359)).
 
-#### `rdTestToken(): Promise<void>`  *(App.svelte:[898](../../../app/src/App.svelte#L898))*
+#### `rdTestToken(): Promise<void>`  *(App.svelte:[1106](../../../app/src/App.svelte#L1106))*
 
 **Purpose**: One-shot token test that doesn't persist — calls `rd_test_token` with the trimmed typed-in token. Writes `rdUser` on success (null on failure), `rdMessage` either way; flashes `rd-test-token`. A malformed token is refused by Rust before any sidecar call (`rd_token_format_invalid` → `rdErrorMessage`: 「Real-Debrid Token 格式無效（僅限英數且長度 ≤ 255）」); an empty input yields `rd_no_token`.
 
@@ -685,7 +687,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `rdSaveToken(): Promise<void>`  *(App.svelte:[914](../../../app/src/App.svelte#L914))*
+#### `rdSaveToken(): Promise<void>`  *(App.svelte:[1119](../../../app/src/App.svelte#L1119))*
 
 **Purpose**: Persist token to system credential store; immediately re-verify via `rd_check_user` (which reads from store, so the token never crosses IPC again).
 
@@ -700,7 +702,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `rdClearToken(): Promise<void>`  *(App.svelte:[939](../../../app/src/App.svelte#L939))*
+#### `rdClearToken(): Promise<void>`  *(App.svelte:[1141](../../../app/src/App.svelte#L1141))*
 
 **Purpose**: Remove token from credential store; clear `rdUser`/`rdTokenInput`/`rdHasToken`; flashes `rd-clear-token`.
 
@@ -710,7 +712,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `rdRefreshUser(): Promise<void>`  *(App.svelte:[953](../../../app/src/App.svelte#L953))*
+#### `rdRefreshUser(): Promise<void>`  *(App.svelte:[1154](../../../app/src/App.svelte#L1154))*
 
 **Purpose**: Re-query the stored token for fresh user info (points, expiration).
 
@@ -724,7 +726,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ### 3.9 Real-Debrid send-batch flow
 
-#### `buildSelectedSendItems(): RdSendItem[]`  *(App.svelte:[998](../../../app/src/App.svelte#L998))*
+#### `buildSelectedSendItems(): RdSendItem[]`  *(App.svelte:[1072](../../../app/src/App.svelte#L1072))*
 
 **Purpose**: Construct the `RdSendItem[]` payload from the explicitly **checked** rows of every group — web and manual alike — deduped by `handle_id`. (Named `buildVisibleSendItems` in earlier revisions of this document; filters and sort only affect what is displayed, they do not mutate a batch the user already checked.)
 
@@ -739,7 +741,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `sendSelectedToRd(): Promise<void>`  *(App.svelte:[1021](../../../app/src/App.svelte#L1021))*
+#### `sendSelectedToRd(): Promise<void>`  *(App.svelte:[1169](../../../app/src/App.svelte#L1169))*
 
 **Purpose**: Entry point of the send flow: read the triaged batch, then either send straight through or raise the pre-send confirmation panel. (Named `sendVisibleToRd` in earlier revisions of this document.)
 
@@ -758,7 +760,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `confirmSend(scope: "all" | "high"): Promise<void>`  *(App.svelte:[1048](../../../app/src/App.svelte#L1048))*
+#### `confirmSend(scope: "all" | "high"): Promise<void>`  *(App.svelte:[1189](../../../app/src/App.svelte#L1189))*
 
 **Purpose**: Run one of the confirmation panel's two actions.
 
@@ -773,7 +775,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `cancelSendPlan(): void`  *(App.svelte:[1073](../../../app/src/App.svelte#L1073))*
+#### `cancelSendPlan(): void`  *(App.svelte:[1209](../../../app/src/App.svelte#L1209))*
 
 **Purpose**: Dismiss the confirmation panel without sending. Clears `sendPlanOpen` and writes `rdMessage` = 已取消送出，勾選狀態未變更 — the checkboxes are deliberately left alone so the user can adjust and retry.
 
@@ -781,7 +783,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `runSendBatch(items: RdSendItem[]): Promise<void>`  *(App.svelte:[1084](../../../app/src/App.svelte#L1084))*
+#### `runSendBatch(items: RdSendItem[]): Promise<void>`  *(App.svelte:[1214](../../../app/src/App.svelte#L1214))*
 
 **Purpose**: The send itself. Split out of `sendSelectedToRd` so the direct path and both confirmation actions drive the exact same lifecycle over their own subset.
 
@@ -801,7 +803,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `cancelRdSend(): void`  *(App.svelte:[1136](../../../app/src/App.svelte#L1136))*
+#### `cancelRdSend(): void`  *(App.svelte:[1264](../../../app/src/App.svelte#L1264))*
 
 **Purpose**: Abort the in-flight send batch. Sets `isCancelingSend = true` (button shows 取消中… and disables) then `rdSendAbort?.abort()`.
 
@@ -809,15 +811,15 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `retryFailedRdRows(targetHandleIds?: string[]): Promise<void>`  *(App.svelte)*
+#### `retryFailedRdRows(targetHandleIds?: string[]): Promise<void>`  *(App.svelte:[1277](../../../app/src/App.svelte#L1277))*
 
-**Purpose**: Re-send only failed RD rows (`status === "error"` and `error_code !== "unknown_handle"`, optionally filtered to `targetHandleIds`) via `sendBatch` with `concurrency: DEFAULT_RD_SEND_CONCURRENCY`, updating matching `rdSendProgress[origIdx]` slots in place while preserving completed/pending rows and recalculating `rdSendDone` against `rdSendProgress.length`.
+**Purpose**: Re-send only failed RD rows (`status === "error"` and `error_code !== "unknown_handle"`, optionally filtered to `targetHandleIds`) via `sendBatch` with `concurrency: DEFAULT_RD_SEND_CONCURRENCY`. Saves `prevByHandle`, resets target rows to `"pending"` before computing `rdSendDone`, updates matching `rdSendProgress[origIdx]` slots in place while preserving completed/pending rows, and in `finally` restores any row still `"pending"` back to `prevByHandle` and recalculates `rdSendDone`.
 
-**Triggered by**: `RdTasksView` top toolbar `重試失敗項（{rdErrorCount}）` and per-row `重試` buttons.
+**Triggered by**: `RdTasksView` top toolbar `重試失敗項（{rdRetryableErrorCount}）` (hidden when all errors are `unknown_handle`, i.e. `rdRetryableErrorCount === 0`) and per-row `重試` buttons.
 
 ---
 
-#### `copyRdDownloads(): Promise<void>`  *(App.svelte:[1147](../../../app/src/App.svelte#L1147))*
+#### `copyRdDownloads(): Promise<void>`  *(App.svelte:[1375](../../../app/src/App.svelte#L1375))*
 
 **Purpose**: Collect every download URL from `completed` rows and dump to clipboard via Rust bulk-copy.
 
@@ -829,7 +831,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `copyRdRow(row: RdSendProgress): Promise<void>`  *(App.svelte:[1173](../../../app/src/App.svelte#L1173))*
+#### `copyRdRow(row: RdSendProgress): Promise<void>`  *(App.svelte:[1397](../../../app/src/App.svelte#L1397))*
 
 **Purpose**: Copy all download URLs of one completed row. Empty → `rdMessage` (`<code> 沒有可複製的下載連結`). Writes `rdMessage`; flashes `rd-row-<handle_id>`.
 
@@ -839,7 +841,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `copyRdSingleLink(rowKey: string, link: string, linkIndex: number): Promise<void>`  *(App.svelte:[1192](../../../app/src/App.svelte#L1192))*
+#### `copyRdSingleLink(rowKey: string, link: string, linkIndex: number): Promise<void>`  *(App.svelte:[1409](../../../app/src/App.svelte#L1409))*
 
 **Purpose**: Copy one file's download URL. Blank link → `rdMessage` early return. Reports `已複製 1 條下載連結` or `複製失敗：連結為空` when Rust filtered it out; flashes `rd-link-<rowKey>-<linkIndex>` only when `copied > 0`.
 
@@ -851,11 +853,11 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ### 3.10 Pending retry flow
 
-#### `refreshPending(): Promise<void>`  *(App.svelte:[1217](../../../app/src/App.svelte#L1217))*
+#### `refreshPending(): Promise<void>`  *(App.svelte:[1422](../../../app/src/App.svelte#L1422))*
 
 **Purpose**: Reload `pending_torrents.json` from disk. Does NOT query RD (per the explicit comment).
 
-**Contract**: Guard: returns while `isRdSending || isRetryingPending`. Writes `pendingEntries`, `pendingMessage` (`info` on ok, `error` on failure); flashes `pending-refresh`. The explicit message exists so the button isn't "silent".
+**Contract**: Guard: returns while `isRdSending || isRetryingPending || isMutatingPending`. Locks `isMutatingPending = true` in `try/finally`. Writes `pendingEntries`, `pendingMessage` (`info` on ok, `error` on failure); flashes `pending-refresh`. The explicit message exists so the button isn't "silent".
 
 **Calls**: `invoke('pending_list')`.
 
@@ -863,12 +865,12 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `retryAllPending(): Promise<void>`  *(App.svelte:[1231](../../../app/src/App.svelte#L1231))*
+#### `retryAllPending(): Promise<void>`  *(App.svelte:[1439](../../../app/src/App.svelte#L1439))*
 
 **Purpose**: Loop every pending entry through `retryPending`, reconcile any matching row in `rdSendProgress`, then auto-copy newly-completed download links to clipboard and produce a summary line.
 
 **Contract**:
-- Guards: `isRdSending || isRetryingPending` reentry, empty list early return.
+- Guards: `isRdSending || isRetryingPending || isMutatingPending` reentry, empty list early return.
 - Sets `lastBatchStartAt`, `isRetryingPending`, `retryAbort`, `pendingMessage = 重試中 0/N…`.
 - Per-event reconciliation:
   - `completed` → bump `completedCount`; collect download URLs; `rdSendProgress = applyRetryEventToProgressRows(rdSendProgress, ev)` ([lib/rdSender.ts:270](../../../app/src/lib/rdSender.ts#L270)) flips the matching row to `completed` with the fresh links (so the 直連 N counter and row labels update without a manual re-send).
@@ -889,15 +891,15 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `cancelRetry(): void`  *(App.svelte:[1322](../../../app/src/App.svelte#L1322))*
+#### `cancelRetry(): void`  *(App.svelte:[1521](../../../app/src/App.svelte#L1521))*
 
 **Purpose**: Abort in-flight retry (`retryAbort?.abort()`). Triggered by markup button [2861](../../../app/src/App.svelte#L2861) (rendered only while `isRetryingPending`).
 
 ---
 
-#### `removePending(torrent_id: string): Promise<void>`  *(App.svelte:[1650](../../../app/src/App.svelte#L1650))*
+#### `removePending(torrent_id: string): Promise<void>`  *(App.svelte:[1614](../../../app/src/App.svelte#L1614))*
 
-**Purpose**: Remove a single pending entry; Rust returns the new list. Guard: returns while `isRdSending || isRetryingPending`. Writes `pendingEntries`, `pendingMessage`.
+**Purpose**: Remove a single pending entry; Rust returns the new list. Guard: returns while `isRdSending || isRetryingPending || isMutatingPending`. Locks `isMutatingPending = true` in `try/finally`. Writes `pendingEntries`, `pendingMessage`.
 
 **Calls**: `invoke('pending_remove', { torrentId })` → `PendingEntry[]`.
 
@@ -908,18 +910,18 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 #### `retrySinglePending(entry: PendingEntry): Promise<void>` & `clearErrorPending(): Promise<void>`  *(App.svelte)*
 
 **Purpose**:
-- `retrySinglePending(entry)`: re-polls one pending entry via `retryPending([entry], ...)` (syncing `rdSendProgress` via `applyRetryEventToProgressRows`, auto-copying newly completed links, and refreshing `pendingEntries` in `finally`).
-- `clearErrorPending()`: removes all `pendingEntries` where `last_rd_status === "error"` via sequential `invoke('pending_remove', { torrentId })` calls.
+- `retrySinglePending(entry)`: re-polls one pending entry via `retryPending([entry], ...)` (guard: `isRdSending || isRetryingPending || isMutatingPending`, syncing `rdSendProgress` via `applyRetryEventToProgressRows`, auto-copying newly completed links, and refreshing `pendingEntries` in `finally`).
+- `clearErrorPending()`: guard: `isRdSending || isRetryingPending || isMutatingPending`; locks `isMutatingPending = true` in `try/finally`; removes all `pendingEntries` where `last_rd_status === "error"` via sequential `invoke('pending_remove', { torrentId })` calls.
 
 **Triggered by**: `RdTasksView` pending queue `重查` and `清除錯誤項（{pendingErrorCount}）` buttons.
 
 ---
 
-#### `clearAllPending(): Promise<void>`  *(App.svelte:[1665](../../../app/src/App.svelte#L1665))*
+#### `clearAllPending(): Promise<void>`  *(App.svelte:[1627](../../../app/src/App.svelte#L1627))*
 
 **Purpose**: Wipe all pending entries.
 
-**Contract**: Guard: returns while `isRdSending || isRetryingPending`. Sets `pendingEntries = []`, `pendingMessage`; flashes `pending-clear`.
+**Contract**: Guard: returns while `isRdSending || isRetryingPending || isMutatingPending`. Locks `isMutatingPending = true` in `try/finally`. Sets `pendingEntries = []`, `pendingMessage`; flashes `pending-clear`.
 
 **Calls**: `invoke('pending_clear')`.
 
@@ -929,7 +931,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ### 3.11 Legacy import (M7a-lite)
 
-#### `previewLegacyImport(): Promise<void>`  *(App.svelte:[1332](../../../app/src/App.svelte#L1332))*
+#### `previewLegacyImport(): Promise<void>`  *(App.svelte:[2134](../../../app/src/App.svelte#L2134))*
 
 **Purpose**: Read `legacyPath`, ask Rust to inspect files without applying anything. Secret values are NEVER echoed back to WebView.
 
@@ -944,7 +946,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `applyLegacyImportConfirmed(): Promise<void>`  *(App.svelte:[1608](../../../app/src/App.svelte#L1608))*
+#### `applyLegacyImportConfirmed(): Promise<void>`  *(App.svelte:[2154](../../../app/src/App.svelte#L2154))*
 
 **Purpose**: Apply a previewed legacy import — Rust writes RD token to credential store, applies env-derived settings, copies cookies, imports pending entries. Then this function refreshes ALL dependent UI state.
 
@@ -971,7 +973,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ### 3.12 Cookies / data-dir helpers (M7b / M9)
 
-#### `refreshCookiesStatus(): Promise<void>`  *(App.svelte:[1355](../../../app/src/App.svelte#L1355))*
+#### `refreshCookiesStatus(): Promise<void>`  *(App.svelte:[1880](../../../app/src/App.svelte#L1880))*
 
 **Purpose**: "重新整理 / 套用變更" — run the cookies.txt → keyring migration on demand, push any migrated value to the running sidecar, and refresh the cookies snapshot (storage, path, size, mtime — never content). With no file, or only the template scaffold, it is a cheap status read.
 
@@ -991,7 +993,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `toggleCookiesPaste(): void`  *(App.svelte:[1387](../../../app/src/App.svelte#L1387))*
+#### `toggleCookiesPaste(): void`  *(App.svelte:[1895](../../../app/src/App.svelte#L1895))*
 
 **Purpose**: Open/close the paste box. Clears `cookiesMessage`, `cookiesError`, `cookiesClearArmed`; clears `cookiesPasteInput` when closing.
 
@@ -1007,7 +1009,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `clearCookies(): Promise<void>`  *(App.svelte:[1405](../../../app/src/App.svelte#L1405))*
+#### `clearCookies(): Promise<void>`  *(App.svelte:[1903](../../../app/src/App.svelte#L1903))*
 
 **Purpose**: Second click — delete the keyring entry and `cookies.txt`, and blank the running sidecar's cookies.
 
@@ -1023,7 +1025,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `saveCookies(): Promise<void>`  *(App.svelte:[1452](../../../app/src/App.svelte#L1452))*
+#### `saveCookies(): Promise<void>`  *(App.svelte:[1940](../../../app/src/App.svelte#L1940))*
 
 **Purpose**: Paste flow (M9) — write the pasted cookie header to the keyring and live-update the running sidecar, no restart needed.
 
@@ -1035,7 +1037,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `openDataDir(): Promise<void>`  *(App.svelte:[1486](../../../app/src/App.svelte#L1486))*
+#### `openDataDir(): Promise<void>`  *(App.svelte:[2063](../../../app/src/App.svelte#L2063))*
 
 **Purpose**: Open the app's data dir in the OS file manager. Clears then writes `cookiesError` on failure.
 
@@ -1045,7 +1047,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `openLogsDir(): Promise<void>`  *(App.svelte:[1495](../../../app/src/App.svelte#L1495))*
+#### `openLogsDir(): Promise<void>`  *(App.svelte:[2071](../../../app/src/App.svelte#L2071))*
 
 **Purpose**: Symmetric to `openDataDir` for the logs directory.
 
@@ -1055,7 +1057,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `createCookiesTemplate(): Promise<void>`  *(App.svelte:[1504](../../../app/src/App.svelte#L1504))*
+#### `createCookiesTemplate(): Promise<void>`  *(App.svelte:[2079](../../../app/src/App.svelte#L2079))*
 
 **Purpose**: Have Rust write a placeholder `cookies.txt` so the user can fill it in. Then auto-refresh status.
 
@@ -1067,7 +1069,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `formatBytes(n: number): string`  *(App.svelte:[1526](../../../app/src/App.svelte#L1526))*
+#### `formatBytes(n: number): string`  *(App.svelte:[388](../../../app/src/App.svelte#L388))*
 
 **Purpose**: Format byte count as B / KB / MB string (no GB tier — cookies files are tiny).
 
@@ -1077,7 +1079,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ### 3.13 Settings editor (M7c)
 
-#### `freshSettingsDraft(s: Settings): Settings`  *(App.svelte:[1541](../../../app/src/App.svelte#L1541))*
+#### `freshSettingsDraft(s: Settings): Settings`  *(App.svelte:[341](../../../app/src/App.svelte#L341))*
 
 **Purpose**: Single clone helper for the editor draft: copies `version`, shallow-copies `ui` and `rd`, and blanks `rd.api_token` (the editor never displays it).
 
@@ -1097,7 +1099,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `saveSettings(): Promise<void>`  *(App.svelte:[1560](../../../app/src/App.svelte#L1560))*
+#### `saveSettings(): Promise<void>`  *(App.svelte:[2095](../../../app/src/App.svelte#L2095))*
 
 **Purpose**: Persist `settingsDraft` to disk, push to sidecar for the current session, then refresh canonical `settings` + dependent UI (theme/scale).
 
@@ -1117,7 +1119,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 ---
 
-#### `revertSettingsDraft(): void`  *(App.svelte:[1601](../../../app/src/App.svelte#L1601))*
+#### `revertSettingsDraft(): void`  *(App.svelte:[2127](../../../app/src/App.svelte#L2127))*
 
 **Purpose**: Reset `settingsDraft` to `freshSettingsDraft(settings)` (un-saved edits discarded); `settingsMessage = "已還原為已儲存值"`, kind `info`. No-op when `settings` is null.
 

@@ -14,10 +14,12 @@
     rdCompletedCount: number;
     rdPendingCount: number;
     rdErrorCount: number;
+    rdRetryableErrorCount: number;
     rdDownloadLinkCount: number;
     rdDisplayRows: RdSendProgress[];
     pendingEntries: PendingEntry[];
     isRetryingPending: boolean;
+    isMutatingPending: boolean;
     pendingMessage: { kind: "ok" | "info" | "error"; text: string } | null;
     flashKeys: Set<string>;
     downloadCount: number;
@@ -47,10 +49,12 @@
     rdCompletedCount,
     rdPendingCount,
     rdErrorCount,
+    rdRetryableErrorCount,
     rdDownloadLinkCount,
     rdDisplayRows,
     pendingEntries,
     isRetryingPending,
+    isMutatingPending,
     pendingMessage,
     flashKeys,
     downloadCount,
@@ -106,14 +110,14 @@
             {isCancelingSend ? "取消中…" : "取消"}
           </button>
         {/if}
-        {#if rdErrorCount > 0 && !isRdSending}
+        {#if rdRetryableErrorCount > 0 && !isRdSending}
           <button
             type="button"
             class="btn-secondary btn-sm"
             onclick={onRetryFailedRd}
-            disabled={isRetryingPending || !rdHasToken}
+            disabled={isRetryingPending || isMutatingPending || !rdHasToken}
           >
-            重試失敗項（{rdErrorCount}）
+            重試失敗項（{rdRetryableErrorCount}）
           </button>
         {/if}
         <button
@@ -263,6 +267,7 @@
                           onclick={() => onRetryRdRow(row.handle_id)}
                           disabled={isRdSending ||
                             isRetryingPending ||
+                            isMutatingPending ||
                             !rdHasToken ||
                             row.error_code === "unknown_handle"}
                         >
@@ -297,7 +302,7 @@
             type="button"
             class="btn-primary btn-sm"
             onclick={onRetryAllPending}
-            disabled={isRdSending || isRetryingPending || pendingEntries.length === 0 || !rdHasToken}
+            disabled={isRdSending || isRetryingPending || isMutatingPending || pendingEntries.length === 0 || !rdHasToken}
           >
             {isRetryingPending ? "重試中…" : "全部重試（查 RD）"}
           </button>
@@ -308,7 +313,7 @@
             type="button"
             class="btn-secondary btn-sm"
             onclick={onRefreshPending}
-            disabled={isRdSending || isRetryingPending}
+            disabled={isRdSending || isRetryingPending || isMutatingPending}
             class:flash-ok={flashKeys.has("pending-refresh")}
           >
             {flashKeys.has("pending-refresh") ? "已重讀 ✓" : "重讀本機紀錄"}
@@ -318,7 +323,7 @@
               type="button"
               class="btn-secondary btn-sm"
               onclick={onClearErrorPending}
-              disabled={isRdSending || isRetryingPending}
+              disabled={isRdSending || isRetryingPending || isMutatingPending}
             >
               清除錯誤項（{pendingErrorCount}）
             </button>
@@ -327,7 +332,7 @@
             type="button"
             class="btn-danger btn-sm"
             onclick={onClearAllPending}
-            disabled={isRdSending || isRetryingPending || pendingEntries.length === 0}
+            disabled={isRdSending || isRetryingPending || isMutatingPending || pendingEntries.length === 0}
             class:flash-ok={flashKeys.has("pending-clear")}
           >
             {flashKeys.has("pending-clear") ? "已清空 ✓" : "全部清空"}
@@ -377,7 +382,7 @@
                         type="button"
                         class="btn-secondary btn-sm"
                         onclick={() => onRetrySinglePending(p)}
-                        disabled={isRdSending || isRetryingPending || !rdHasToken}
+                        disabled={isRdSending || isRetryingPending || isMutatingPending || !rdHasToken}
                       >
                         重查
                       </button>
@@ -385,7 +390,7 @@
                         type="button"
                         class="btn-ghost btn-sm"
                         onclick={() => onRemovePending(p.torrent_id)}
-                        disabled={isRdSending || isRetryingPending}
+                        disabled={isRdSending || isRetryingPending || isMutatingPending}
                       >
                         移除
                       </button>

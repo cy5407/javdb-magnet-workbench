@@ -37,7 +37,7 @@ Last refreshed against HEAD `d67c907` (release 0.4.0) on 2026-12-06.
 
 - [main.rs:4-6](app/src-tauri/src/main.rs:4) `fn main()` → `javdbmagnet_lib::run()`.
 - [build.rs:3-38](app/src-tauri/build.rs:3) build-script `fn main()` → `tauri_build::build()` plus the MSVC test- and example-manifest steps (Cargo build time, not runtime).
-- [lib.rs:422-505](app/src-tauri/src/lib.rs:422) `pub fn run()` builds the Tauri app, registers plugins, wires `setup`, declares `invoke_handler`.
+- [lib.rs:455-505](app/src-tauri/src/lib.rs:455) `pub fn run()` builds the Tauri app, registers plugins, wires `setup`, declares `invoke_handler`.
 
 ### Tauri command surface (JS-callable API)
 
@@ -62,7 +62,7 @@ Registered via `tauri::generate_handler!` at [lib.rs:499-556](app/src-tauri/src/
 | `rd_check_user` | commands | async | [commands.rs:406](app/src-tauri/src/commands.rs:406) | [App.svelte:928](app/src/App.svelte:928), [App.svelte:960](app/src/App.svelte:960) |
 | `rd_send_magnet` | commands | async | [commands.rs:536](app/src-tauri/src/commands.rs:536) | [rdSender.ts:138](app/src/lib/rdSender.ts:138) |
 | `rd_check_pending` | commands | async | [commands.rs:608](app/src-tauri/src/commands.rs:608) | [rdSender.ts:144](app/src/lib/rdSender.ts:144) |
-| `pending_list` | commands | async | [commands.rs:638](app/src-tauri/src/commands.rs:638) | [App.svelte:227](app/src/App.svelte:227), [App.svelte:1220](app/src/App.svelte:1220) |
+| `pending_list` | commands | async | [commands.rs:838](app/src-tauri/src/commands.rs:838) | [App.svelte:382](app/src/App.svelte:382), [App.svelte:1426](app/src/App.svelte:1426) |
 | `pending_remove` | commands | async | [commands.rs:645](app/src-tauri/src/commands.rs:645) | [App.svelte:1653](app/src/App.svelte:1653) |
 | `pending_clear` | commands | async | [commands.rs:653](app/src-tauri/src/commands.rs:653) | [App.svelte:1668](app/src/App.svelte:1668) |
 | `get_legacy_default_dir` | commands | sync | [commands.rs:671](app/src-tauri/src/commands.rs:671) | [App.svelte:262](app/src/App.svelte:262) |
@@ -137,7 +137,7 @@ Plus the `tauri-plugin-store` Store (file-backed, opened on demand via `app.stor
 
 ### `lib::run()` flow
 
-[lib.rs:422-505](app/src-tauri/src/lib.rs:422). Steps:
+[lib.rs:455-505](app/src-tauri/src/lib.rs:455). Steps:
 
 1. `tauri::Builder::default()` —
 2. `.plugin(tauri_plugin_store::Builder::new().build())` — Store plugin ([lib.rs:424](app/src-tauri/src/lib.rs:424)).
@@ -236,7 +236,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ## 3.3 `lib.rs`
 
-### `pub(crate) fn load_handshake_inputs(path_manager: &PathManager) -> HandshakeInputs`  *(lib.rs:59)*
+### `pub(crate) fn load_handshake_inputs(path_manager: &PathManager) -> HandshakeInputs`  *(lib.rs:80)*
 
 **Purpose**: Read handshake inputs (`cookies`, `rd_token`, `p115_cookies`, `settings`) needed to start the sidecar.
 
@@ -265,7 +265,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `fn load_cookies(path_manager: &PathManager) -> String`  *(lib.rs:84)*
+### `fn load_cookies(path_manager: &PathManager) -> String`  *(lib.rs:143)*
 
 **Purpose**: Resolve cookies for the sidecar handshake. Precedence: (1) `cookies.txt` with a real cookie pair → migrate to keyring, delete file, use it; (2) else the credential store; (3) else empty (sidecar surfaces `cloudflare_block` on first fetch).
 
@@ -284,7 +284,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `pub(crate) fn migrate_cookies_from_file(cookies_path: &Path) -> Option<String>`  *(lib.rs:112)*
+### `pub(crate) fn migrate_cookies_from_file(cookies_path: &Path) -> Option<String>`  *(lib.rs:171)*
 
 **Purpose**: One-shot file→keyring→delete migration for `cookies.txt`. Shared by startup and the on-demand `migrate_cookies_now` command.
 
@@ -313,7 +313,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `fn migrate_legacy_token(path_manager: &PathManager, settings_value: &Value) -> Option<String>`  *(lib.rs:177)*
+### `fn migrate_legacy_token(path_manager: &PathManager, settings_value: &Value) -> Option<String>`  *(lib.rs:236)*
 
 **Purpose**: One-shot M4→M5 migration. Pulls `settings.rd.api_token` (legacy plaintext) into the credential store, then scrubs the JSON file.
 
@@ -356,7 +356,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `pub fn run()`  *(lib.rs:422)*
+### `pub fn run()`  *(lib.rs:455)*
 
 **Purpose**: Build and run the Tauri application.
 
@@ -386,7 +386,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ## 3.4 `commands.rs`
 
-### `pub async fn sidecar_ping(sidecar: State<'_, SidecarManager>) -> Result<Value, String>`  *(commands.rs:31)*
+### `pub async fn sidecar_ping(sidecar: State<'_, SidecarManager>) -> Result<Value, String>`  *(commands.rs:37)*
 
 **Purpose**: Health-check the sidecar.
 
@@ -405,7 +405,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `fn parse_fetch_javdb_response(mut resp: Value) -> Result<Value, String>`  *(commands.rs:35)*
+### `fn parse_fetch_javdb_response(mut resp: Value) -> Result<Value, String>`  *(commands.rs:53)*
 
 **Purpose**: Pure parser for the `fetch_javdb` sidecar reply. Checks `resp.ok == true`; on failure returns `Err(error.message)` (default `"unknown error"`), on success moves out `resp.result` via `Value::take` (default `Value::Null`).
 
@@ -413,7 +413,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `pub async fn fetch_javdb(sidecar, url, batch_id) -> Result<Value, String>`  *(commands.rs:48)*
+### `pub async fn fetch_javdb(sidecar, url, batch_id) -> Result<Value, String>`  *(commands.rs:62)*
 
 **Purpose**: Trigger the sidecar's JavDB page scrape for a given URL; return the `result` payload (already redacted by the sidecar).
 
@@ -438,7 +438,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `pub(crate) fn extract_resolved_magnet(mut resp: Value) -> Result<String, String>`  *(commands.rs:59)*
+### `pub(crate) fn extract_resolved_magnet(mut resp: Value) -> Result<String, String>`  *(commands.rs:85)*
 
 **Purpose**: Pure parser for `resolve_magnet`: calls `ensure_ok(&resp)?`, then moves out `resp.magnet` as `String` (or `Err("response missing magnet field")` if absent or non-string). `pub(crate)` so `e2e_bridge` shares the exact same parser while writing to `E2EClipboard`.
 
@@ -448,7 +448,7 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `pub async fn copy_magnet(app: AppHandle, sidecar: State<'_, SidecarManager>, handle_id: String) -> Result<(), String>`  *(commands.rs:68)*
+### `pub async fn copy_magnet(app: AppHandle, sidecar: State<'_, SidecarManager>, handle_id: String) -> Result<(), String>`  *(commands.rs:94)*
 
 **Purpose**: Resolve a previously-redacted handle into its full magnet URI and write it to the OS clipboard. Magnet text never crosses back into the frontend.
 
@@ -475,25 +475,25 @@ See the table in §1. Every `#[tauri::command]` function is one entry point.
 
 ---
 
-### `pub struct CopyBulkResult { copied: usize, unknown: usize }`  *(commands.rs:86)*
+### `pub struct CopyBulkResult { copied: usize, unknown: usize }`  *(commands.rs:112)*
 
 DTO. Serialized to frontend.
 
 ---
 
-### `pub struct RegisteredMagnet { handle_id, magnet_redacted, name, deduped }`  *(commands.rs:92)*
+### `pub struct RegisteredMagnet { handle_id, magnet_redacted, name, deduped }`  *(commands.rs:118)*
 
 DTO. `name` is the magnet's `dn=` parameter (empty when missing). `deduped` flags inputs the sidecar collapsed onto an existing handle. Both `#[serde(default)]`.
 
 ---
 
-### `pub struct RegisterMagnetsResult { registered: Vec<RegisteredMagnet>, invalid: Vec<String> }`  *(commands.rs:107)*
+### `pub struct RegisterMagnetsResult { registered: Vec<RegisteredMagnet>, invalid: Vec<String> }`  *(commands.rs:133)*
 
 DTO.
 
 ---
 
-### `fn parse_register_magnets_response(mut resp: Value) -> Result<RegisterMagnetsResult, String>`  *(commands.rs:119)*
+### `fn parse_register_magnets_response(mut resp: Value) -> Result<RegisterMagnetsResult, String>`  *(commands.rs:145)*
 
 **Purpose**: Pure parser for `register_magnets`: calls `ensure_ok(&resp)?`, moves out `registered` and `invalid` via `Value::take` (missing keys default to empty vectors; explicit `null` or malformed elements error in `serde_json::from_value`).
 
@@ -503,7 +503,7 @@ DTO.
 
 ---
 
-### `pub async fn register_magnets(sidecar: State<'_, SidecarManager>, magnets: Vec<String>) -> Result<RegisterMagnetsResult, String>`  *(commands.rs:135)*
+### `pub async fn register_magnets(sidecar: State<'_, SidecarManager>, magnets: Vec<String>) -> Result<RegisterMagnetsResult, String>`  *(commands.rs:161)*
 
 **Purpose**: Register raw user-pasted magnet URIs into the sidecar's handle table so the paste-magnet → RD path can use the same `handle_id` workflow as scrape results.
 
@@ -527,7 +527,7 @@ DTO.
 
 ---
 
-### `fn parse_forget_magnets_response(resp: &Value) -> Result<u64, String>`  *(commands.rs:145)*
+### `fn parse_forget_magnets_response(resp: &Value) -> Result<u64, String>`  *(commands.rs:171)*
 
 **Purpose**: Pure parser for `forget_magnets`: calls `ensure_ok(resp)?`, then reads `resp.forgot` as `u64` (missing/non-u64 → `0`).
 
@@ -537,7 +537,7 @@ DTO.
 
 ---
 
-### `pub async fn forget_magnets(sidecar: State<'_, SidecarManager>, handle_ids: Option<Vec<String>>) -> Result<u64, String>`  *(commands.rs:155)*
+### `pub async fn forget_magnets(sidecar: State<'_, SidecarManager>, handle_ids: Option<Vec<String>>) -> Result<u64, String>`  *(commands.rs:181)*
 
 **Purpose**: Drop sidecar handle-table entries. `None` = forget all (sent as a `null` body).
 
@@ -554,7 +554,7 @@ DTO.
 
 ---
 
-### `pub async fn copy_magnets_bulk(app: AppHandle, sidecar: State<'_, SidecarManager>, handle_ids: Vec<String>) -> Result<CopyBulkResult, String>`  *(commands.rs:168)*
+### `pub async fn copy_magnets_bulk(app: AppHandle, sidecar: State<'_, SidecarManager>, handle_ids: Vec<String>) -> Result<CopyBulkResult, String>`  *(commands.rs:194)*
 
 **Purpose**: Batch version of `copy_magnet` — newline-joined magnets to the OS clipboard, count of unknown ids.
 
@@ -574,7 +574,7 @@ DTO.
 
 ---
 
-### `pub(crate) fn resolved_magnets_from_response(resp: &Value) -> Result<(Vec<String>, usize), String>`  *(commands.rs:190)*
+### `pub(crate) fn resolved_magnets_from_response(resp: &Value) -> Result<(Vec<String>, usize), String>`  *(commands.rs:216)*
 
 **Purpose**: Pure parser for the `resolve_magnets` reply (`pub(crate)` so `e2e_bridge` shares it): `ensure_ok`, then borrow `magnets` / `unknown` slices (no array cloning) to collect each `magnets[].magnet` string (non-blank) and count `unknown.len() + malformed`.
 
@@ -584,13 +584,13 @@ DTO.
 
 ---
 
-### `pub struct CopyRdLinksBulkResult { copied: usize }`  *(commands.rs:220)*
+### `pub struct CopyRdLinksBulkResult { copied: usize }`  *(commands.rs:246)*
 
 DTO.
 
 ---
 
-### `pub(crate) fn prepare_rd_links_clipboard(links: &[String]) -> Option<(String, usize)>`  *(commands.rs:233)*
+### `pub(crate) fn prepare_rd_links_clipboard(links: &[String]) -> Option<(String, usize)>`  *(commands.rs:259)*
 
 **Purpose**: Pure trim/filter/join helper for `copy_rd_links_bulk` (`pub(crate)` so `e2e_bridge` shares it). Returns `None` when no non-empty link remains, else `Some((newline_joined, count))` without intermediate `String` allocations per link.
 
@@ -598,7 +598,7 @@ DTO.
 
 ---
 
-### `pub async fn copy_rd_links_bulk(app: AppHandle, links: Vec<String>) -> Result<CopyRdLinksBulkResult, String>`  *(commands.rs:246)*
+### `pub async fn copy_rd_links_bulk(app: AppHandle, links: Vec<String>) -> Result<CopyRdLinksBulkResult, String>`  *(commands.rs:272)*
 
 **Purpose**: Write a batch of RD direct-download URLs to the OS clipboard. Mirrors `copy_magnets_bulk` so frontend doesn't import the clipboard plugin directly.
 
@@ -615,7 +615,7 @@ DTO.
 
 ---
 
-### `fn _err_code(resp: &Value) -> String`  *(commands.rs:275)*
+### `fn _err_code(resp: &Value) -> String`  *(commands.rs:301)*
 
 **Purpose**: Extract `resp.error.code` from a sidecar response, defaulting to `"unknown"`.
 
@@ -635,7 +635,7 @@ DTO.
 
 ---
 
-### `fn ensure_ok(resp: &Value) -> Result<(), String>`  *(commands.rs:287)*
+### `fn ensure_ok(resp: &Value) -> Result<(), String>`  *(commands.rs:313)*
 
 **Purpose**: Guard for the standard `{"ok": bool, ...}` sidecar response. `Ok(())` when `ok == true`, else `Err(_err_code(resp))`.
 
@@ -654,23 +654,23 @@ DTO.
 
 ---
 
-### `fn str_field(resp: &Value, key: &str) -> String`  *(commands.rs:298)*
+### `fn str_field(resp: &Value, key: &str) -> String`  *(commands.rs:324)*
 
 Read a string field off a sidecar response, `""` when missing or not a string. Used by `parse_rd_send_response` and `parse_rd_check_response`.
 
 ---
 
-### `pub struct RdUserInfo { username, type, expiration, points }`  *(commands.rs:303)*
+### `pub struct RdUserInfo { username, type, expiration, points }`  *(commands.rs:329)*
 
 DTO. `#[serde(rename = "type")]` because `type` is a reserved keyword (field is `r#type`). All fields `#[serde(default)]`.
 
-### `pub struct RdHasTokenResult { present: bool }`  *(commands.rs:315)*
+### `pub struct RdHasTokenResult { present: bool }`  *(commands.rs:341)*
 
 DTO.
 
 ---
 
-### `pub async fn rd_has_token() -> Result<RdHasTokenResult, String>`  *(commands.rs:320)*
+### `pub async fn rd_has_token() -> Result<RdHasTokenResult, String>`  *(commands.rs:346)*
 
 **Purpose**: Tell the frontend whether a token is saved (without revealing it).
 
@@ -687,7 +687,7 @@ DTO.
 
 ---
 
-### `fn check_candidate_token(token: &str) -> Result<(), String>`  *(commands.rs:329)*
+### `fn check_candidate_token(token: &str) -> Result<(), String>`  *(commands.rs:355)*
 
 **Purpose**: Gate a "test connection" candidate before it reaches the sidecar. Same format rule as every credential-store write path (F-04): a value that cannot be a token would otherwise go into an HTTP header and come back as an opaque internal error instead of a format message.
 
@@ -704,7 +704,7 @@ DTO.
 
 ---
 
-### `pub async fn rd_test_token(sidecar: State<'_, SidecarManager>, token: String) -> Result<RdUserInfo, String>`  *(commands.rs:342)*
+### `pub async fn rd_test_token(sidecar: State<'_, SidecarManager>, token: String) -> Result<RdUserInfo, String>`  *(commands.rs:368)*
 
 **Purpose**: Validate a candidate token by calling RD `/user` via the sidecar, without persisting.
 
@@ -728,7 +728,7 @@ DTO.
 
 ---
 
-### `fn parse_rd_user(mut resp: Value) -> Result<RdUserInfo, String>`  *(commands.rs:349)*
+### `fn parse_rd_user(mut resp: Value) -> Result<RdUserInfo, String>`  *(commands.rs:375)*
 
 **Purpose**: Shared `rd_user` response parser (`ensure_ok(&resp)?`, moves out `resp.user` via `Value::take`, deserializes `RdUserInfo`).
 
@@ -736,7 +736,7 @@ DTO.
 
 ---
 
-### `async fn rd_test_token_with(sidecar: &SidecarManager, token: String) -> Result<RdUserInfo, String>`  *(commands.rs:357)*
+### `async fn rd_test_token_with(sidecar: &SidecarManager, token: String) -> Result<RdUserInfo, String>`  *(commands.rs:383)*
 
 **Purpose**: Body of `rd_test_token`, taking the manager directly so tests can drive it with `SidecarManager::dead_for_tests`. Contract as `rd_test_token` above.
 
@@ -749,7 +749,7 @@ DTO.
 
 ---
 
-### `pub async fn rd_save_token(sidecar: State<'_, SidecarManager>, token: String) -> Result<(), String>`  *(commands.rs:372)*
+### `pub async fn rd_save_token(sidecar: State<'_, SidecarManager>, token: String) -> Result<(), String>`  *(commands.rs:398)*
 
 **Purpose**: Persist a token to the credential store AND push it to the running sidecar.
 
@@ -776,7 +776,7 @@ DTO.
 
 ---
 
-### `pub async fn rd_clear_token(sidecar: State<'_, SidecarManager>) -> Result<(), String>`  *(commands.rs:393)*
+### `pub async fn rd_clear_token(sidecar: State<'_, SidecarManager>) -> Result<(), String>`  *(commands.rs:419)*
 
 **Purpose**: Delete token from credential store and tell the sidecar to forget it.
 
@@ -797,7 +797,7 @@ DTO.
 
 ---
 
-### `pub async fn rd_check_user(sidecar: State<'_, SidecarManager>) -> Result<RdUserInfo, String>`  *(commands.rs:406)*
+### `pub async fn rd_check_user(sidecar: State<'_, SidecarManager>) -> Result<RdUserInfo, String>`  *(commands.rs:432)*
 
 **Purpose**: Refresh account info using the **sidecar's current** token (no token argument). Separate from `rd_test_token` so the secret never crosses IPC just to refresh.
 
@@ -817,15 +817,15 @@ DTO.
 
 ---
 
-### `pub struct RdSendOptions { strategy, min_size_mb, cache_wait, code, size_label }`  *(commands.rs:412)*
+### `pub struct RdSendOptions { strategy, min_size_mb, cache_wait, code, size_label }`  *(commands.rs:438)*
 
 DTO (`Default`, `Deserialize`). All fields `Option`. `code` and `size_label` are display-only — passed through so a `Pending` outcome can be persisted with the same labels the UI is showing.
 
-### `pub struct RdLink { original, download, filename, filesize, streamable, error }`  *(commands.rs:423)*
+### `pub struct RdLink { original, download, filename, filesize, streamable, error }`  *(commands.rs:449)*
 
 DTO mirroring RD's unrestrict link response. `filesize` / `streamable` default to `0`; `error: Option<String>` defaults to `None` and is omitted when serializing if `None` (per-link unrestrict failure).
 
-### `pub enum RdSendOutcome { Completed{...}, Pending{...} }`  *(commands.rs:437)*
+### `pub enum RdSendOutcome { Completed{...}, Pending{...} }`  *(commands.rs:463)*
 
 `#[serde(tag = "status", rename_all = "snake_case")]` — frontend gets a discriminated union with `status: "completed" | "pending"`.
 
@@ -841,7 +841,7 @@ DTO mirroring RD's unrestrict link response. `filesize` / `streamable` default t
 
 ---
 
-### `pub async fn rd_send_magnet(sidecar, pending_store, handle_id, options) -> Result<RdSendOutcome, String>`  *(commands.rs:536)*
+### `pub async fn rd_send_magnet(sidecar, pending_store, handle_id, options) -> Result<RdSendOutcome, String>`  *(commands.rs:615)*
 
 **Purpose**: Send a magnet (by handle_id) to RD. Returns either the unrestricted links (cache hit) or a Pending entry that's also persisted to disk via `PendingStore`.
 
@@ -871,13 +871,13 @@ DTO mirroring RD's unrestrict link response. `filesize` / `streamable` default t
 
 ---
 
-### `pub enum RdCheckOutcome { Completed, Pending, Missing }`  *(commands.rs:556)*
+### `pub enum RdCheckOutcome { Completed, Pending, Missing }`  *(commands.rs:659)*
 
 Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll command (`status: "completed" | "pending" | "missing"`).
 
 ---
 
-### `pub async fn rd_check_pending(sidecar, pending_store, torrent_id, strategy) -> Result<RdCheckOutcome, String>`  *(commands.rs:611)*
+### `pub async fn rd_check_pending(sidecar, pending_store, torrent_id, strategy) -> Result<RdCheckOutcome, String>`  *(commands.rs:759)*
 
 **Purpose**: Re-poll a previously-pending torrent. Mutates `PendingStore` (and `pending_torrents.json`) based on outcome:
 - `completed` → entry removed via `PendingStore::remove`.
@@ -903,23 +903,29 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 
 ---
 
-### `pub async fn pending_list(pending_store: State<'_, PendingStore>) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:650)*
+### `pub(crate) fn pending_list_blocking(store: &PendingStore) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:833)*
 
-**Purpose**: Return the full pending list from `PendingStore` (lazy-loaded on first access).
+**Purpose**: Synchronous helper called by `pending_list` (and directly by unit tests) to reload `pending_torrents.json` from disk under the `PendingStore` mutex.
 
-**Contract**: Runs `store.list()` inside `tauri::async_runtime::spawn_blocking`.
-- Side effects: disk read only on cold cache (or after `reload()`).
-- Errors: from `PendingStore::list` or task join.
+---
+
+### `pub async fn pending_list(pending_store: State<'_, PendingStore>) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:838)*
+
+**Purpose**: Return the full pending list from `PendingStore` by reloading from disk on every call.
+
+**Contract**: Runs `pending_list_blocking(&store)` (`store.reload()`) inside `tauri::async_runtime::spawn_blocking`.
+- Side effects: every call re-reads `pending_torrents.json` from disk via `PendingStore::reload()` (under `Mutex`, 4 MiB limit); on failure, the in-memory cache is left unchanged and the error is returned.
+- Errors: from `PendingStore::reload` (e.g. oversized file or I/O/parse error) or task join.
 - Async: yes (`spawn_blocking`).
 - Authorization: requires `pending_store`.
 
-**Calls**: `PendingStore::list` inside `spawn_blocking`.
+**Calls**: `pending_list_blocking` → `PendingStore::reload` inside `spawn_blocking`.
 
 **Called by**: frontend (initial render + after retries).
 
 ---
 
-### `pub async fn pending_remove(pending_store, torrent_id) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:660)*
+### `pub async fn pending_remove(pending_store, torrent_id) -> Result<Vec<PendingEntry>, String>`  *(commands.rs:848)*
 
 **Purpose**: Drop one entry via `PendingStore::remove` inside `spawn_blocking`; return the new list.
 
@@ -929,7 +935,7 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 
 ---
 
-### `pub async fn pending_clear(pending_store: State<'_, PendingStore>) -> Result<(), String>`  *(commands.rs:671)*
+### `pub async fn pending_clear(pending_store: State<'_, PendingStore>) -> Result<(), String>`  *(commands.rs:859)*
 
 **Purpose**: Wipe `pending_torrents.json` and `PendingStore` cache via `PendingStore::clear` inside `spawn_blocking`.
 
@@ -939,7 +945,7 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 
 ---
 
-### `pub fn get_legacy_default_dir() -> String`  *(commands.rs:671)*
+### `pub fn get_legacy_default_dir() -> String`  *(commands.rs:1068)*
 
 **Purpose**: Return `JAVDB_LEGACY_IMPORT_DIR` env var (or empty string) — pure pre-fill helper.
 
@@ -957,7 +963,7 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 
 ---
 
-### `pub fn preview_legacy_import(source_dir: String) -> Result<LegacyImportPreview, String>`  *(commands.rs:676)*
+### `pub fn preview_legacy_import(source_dir: String) -> Result<LegacyImportPreview, String>`  *(commands.rs:1073)*
 
 **Purpose**: Inspect a candidate legacy directory and report what's importable. Pure preview — no mutation.
 
@@ -975,7 +981,7 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 
 ---
 
-### `pub async fn apply_legacy_import(app, path_manager, pending_store, sidecar, source_dir) -> Result<LegacyImportReport, String>`  *(commands.rs:706)*
+### `pub async fn apply_legacy_import(app, path_manager, pending_store, sidecar, source_dir) -> Result<LegacyImportReport, String>`  *(commands.rs:1082)*
 
 **Purpose**: The actual M7a-lite import. Side-effect orchestrator over `.env`, `cookies.txt`, and `pending_torrents.json` from `source_dir`, delegating each block to a private helper.
 
@@ -1022,13 +1028,13 @@ Three-variant tag union (`#[derive(Debug, Serialize)]`) for the retry-poll comma
 
 ---
 
-### `pub struct CookiesStatus { present, path, modified_iso, size_bytes, storage }`  *(commands.rs:1033)*
+### `pub struct CookiesStatus { present, path, modified_iso, size_bytes, storage }`  *(commands.rs:1444)*
 
 DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage). `storage` is `"none"` | `"file"` | `"keyring"`.
 
 ---
 
-### `pub(crate) fn cookies_status_with_keyring(data_dir: &Path, in_keyring: bool) -> CookiesStatus`  *(commands.rs:1067)*
+### `pub(crate) fn cookies_status_with_keyring(data_dir: &Path, in_keyring: bool) -> CookiesStatus`  *(commands.rs:1478)*
 
 **Purpose**: Pure helper — report cookies status without reading the file body. `in_keyring` is injected so unit tests never touch the real OS keyring. Defended in test [commands.rs:2034](app/src-tauri/src/commands.rs:2034).
 
@@ -1047,7 +1053,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub(crate) fn cookies_status_for(data_dir: &Path) -> CookiesStatus`  *(commands.rs:1097)*
+### `pub(crate) fn cookies_status_for(data_dir: &Path) -> CookiesStatus`  *(commands.rs:1508)*
 
 **Purpose**: Production wrapper — queries the keyring (`cookie_store::get_cookies()` returning a non-empty value; a backend error counts as "not in keyring") and delegates to `cookies_status_with_keyring`.
 
@@ -1059,7 +1065,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub fn get_cookies_status(path_manager: State<PathManager>) -> CookiesStatus`  *(commands.rs:1109)*
+### `pub fn get_cookies_status(path_manager: State<PathManager>) -> CookiesStatus`  *(commands.rs:1520)*
 
 **Purpose**: Tauri-command wrapper around `cookies_status_for`. Plain read — never migrates.
 
@@ -1069,7 +1075,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub async fn migrate_cookies_now(sidecar, path_manager) -> Result<CookiesStatus, String>`  *(commands.rs:1133)*
+### `pub async fn migrate_cookies_now(sidecar, path_manager) -> Result<CookiesStatus, String>`  *(commands.rs:1544)*
 
 **Purpose**: "重新整理 / 套用變更" — run the startup file→keyring→delete migration on demand and push the migrated value to the running sidecar (no restart needed).
 
@@ -1087,7 +1093,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub(crate) fn validate_cookies_input(cookies: &str) -> Result<String, String>`  *(commands.rs:1154)*
+### `pub(crate) fn validate_cookies_input(cookies: &str) -> Result<String, String>`  *(commands.rs:1565)*
 
 **Purpose**: Pure validation for `save_cookies`. Returns the trimmed value, or `Err("cookies_empty")` for blank input, or `Err("cookies_too_large")` (`cookie_store::COOKIES_TOO_LARGE_ERR`) over 64 KiB.
 
@@ -1097,7 +1103,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub(crate) fn save_cookies_local(data_dir: &Path, cookies: &str) -> Result<String, String>`  *(commands.rs:1171)*
+### `pub(crate) fn save_cookies_local(data_dir: &Path, cookies: &str) -> Result<String, String>`  *(commands.rs:1582)*
 
 **Purpose**: Validate, write the keyring, then best-effort delete any stale `cookies.txt` (so the next startup doesn't re-migrate an older file over the fresh value). Returns the trimmed stored value.
 
@@ -1107,7 +1113,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub async fn save_cookies(sidecar, path_manager, cookies: String) -> Result<CookiesStatus, String>`  *(commands.rs:1191)*
+### `pub async fn save_cookies(sidecar, path_manager, cookies: String) -> Result<CookiesStatus, String>`  *(commands.rs:1602)*
 
 **Purpose**: Direct paste path: validate, write the credential store, scrub stale `cookies.txt`, push to the running sidecar.
 
@@ -1125,7 +1131,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `async fn push_cookies_to_sidecar(sidecar: &SidecarManager, value: &str) -> Result<(), String>`  *(commands.rs:1204)*
+### `async fn push_cookies_to_sidecar(sidecar: &SidecarManager, value: &str) -> Result<(), String>`  *(commands.rs:1615)*
 
 **Purpose**: `sidecar.request("set_cookies", json!({"cookies": value}))` + `ensure_ok`. An empty string is the sidecar protocol's clear signal.
 
@@ -1133,7 +1139,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub(crate) fn clear_cookies_local(data_dir: &Path) -> Result<(), String>`  *(commands.rs:1232)*
+### `pub(crate) fn clear_cookies_local(data_dir: &Path) -> Result<(), String>`  *(commands.rs:1643)*
 
 **Purpose**: Delete the plaintext `cookies.txt` (template scaffold included) **first**, then the keyring entry. Order is load-bearing: a surviving file would be re-migrated into the keyring by `migrate_cookies_from_file`. `NotFound` counts as success.
 
@@ -1146,7 +1152,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub async fn clear_cookies(sidecar, path_manager) -> Result<CookiesStatus, String>`  *(commands.rs:1262)*
+### `pub async fn clear_cookies(sidecar, path_manager) -> Result<CookiesStatus, String>`  *(commands.rs:1673)*
 
 **Purpose**: "清除 cookies" — wipe the JavDB session from the file, the OS credential store, and the running sidecar.
 
@@ -1165,7 +1171,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub(crate) fn write_cookies_template_to(data_dir: &Path) -> Result<(), String>`  *(commands.rs:1291)*
+### `pub(crate) fn write_cookies_template_to(data_dir: &Path) -> Result<(), String>`  *(commands.rs:1702)*
 
 **Purpose**: Write the inline-instructed cookies.txt scaffold (UTF-8 without BOM). Refuses to overwrite — losing a working file is worse than failing.
 
@@ -1186,7 +1192,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub fn create_cookies_template(path_manager: State<PathManager>) -> Result<(), String>`  *(commands.rs:1307)*
+### `pub fn create_cookies_template(path_manager: State<PathManager>) -> Result<(), String>`  *(commands.rs:1718)*
 
 **Purpose**: Tauri-command wrapper around `write_cookies_template_to`.
 
@@ -1196,7 +1202,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub async fn update_sidecar_settings(sidecar: State<'_, SidecarManager>, settings: Value) -> Result<(), String>`  *(commands.rs:1318)*
+### `pub async fn update_sidecar_settings(sidecar: State<'_, SidecarManager>, settings: Value) -> Result<(), String>`  *(commands.rs:1729)*
 
 **Purpose**: Push the latest persisted settings to the running sidecar so changes take effect without a restart. Belt-and-suspenders blanks `rd.api_token` before sending.
 
@@ -1214,7 +1220,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub fn open_data_dir(path_manager: State<PathManager>) -> Result<(), String>`  *(commands.rs:1335)*
+### `pub fn open_data_dir(path_manager: State<PathManager>) -> Result<(), String>`  *(commands.rs:1746)*
 
 **Purpose**: Open the data directory in the OS file manager (Windows: explorer.exe).
 
@@ -1224,7 +1230,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `pub fn open_logs_dir(path_manager: State<PathManager>) -> Result<(), String>`  *(commands.rs:1340)*
+### `pub fn open_logs_dir(path_manager: State<PathManager>) -> Result<(), String>`  *(commands.rs:1751)*
 
 **Purpose**: Same as `open_data_dir` but for the log dir.
 
@@ -1234,7 +1240,7 @@ DTO. `modified_iso` is ISO-8601 UTC or `None` (always `None` for keyring storage
 
 ---
 
-### `fn open_in_explorer(p: &Path) -> Result<(), String>`  *(commands.rs:1344)*
+### `fn open_in_explorer(p: &Path) -> Result<(), String>`  *(commands.rs:1755)*
 
 **Purpose**: Windows-only `explorer.exe <p>` spawn. Best-effort `create_dir_all` before opening so explorer has something to show.
 
@@ -1496,7 +1502,7 @@ Notable detail: `parse_env_routes_token_outside_settings_patch` (and two other t
 
 ---
 
-### `pub fn PathManager::new(_app_handle: &AppHandle) -> Result<Self, Box<dyn std::error::Error>>` (Windows)  *(path_manager.rs:24)*
+### `pub fn PathManager::new(_app_handle: &AppHandle) -> Result<Self, Box<dyn std::error::Error>>` (Windows)  *(path_manager.rs:17)*
 
 **Purpose**: Resolve `data_dir` and `log_dir` on Windows using `%APPDATA%` and `%LOCALAPPDATA%`. Deliberately ignores Tauri's `app_data_dir()` (which would put data under `%APPDATA%\<bundle.identifier>` instead of `%APPDATA%\JavDBMagnet`).
 
@@ -1515,7 +1521,7 @@ Notable detail: `parse_env_routes_token_outside_settings_patch` (and two other t
 
 ---
 
-### `pub fn PathManager::new(app_handle: &AppHandle) -> Result<Self, Box<dyn std::error::Error>>` (non-Windows)  *(path_manager.rs:38)*
+### `pub fn PathManager::new(app_handle: &AppHandle) -> Result<Self, Box<dyn std::error::Error>>` (non-Windows)  *(path_manager.rs:17)*
 
 **Purpose**: Fallback so `cargo check` / the Linux lib test gate pass on Linux/macOS. The in-source comment still says V1 ships Windows-only.
 
@@ -1529,7 +1535,7 @@ Notable detail: `parse_env_routes_token_outside_settings_patch` (and two other t
 
 ---
 
-### `pub fn PathManager::ensure_dirs(&self) -> std::io::Result<()>`  *(path_manager.rs:45)*
+### `pub fn PathManager::ensure_dirs(&self) -> std::io::Result<()>`  *(path_manager.rs:17)*
 
 **Purpose**: `mkdir -p` for both `data_dir` and `log_dir`.
 
@@ -1546,13 +1552,13 @@ Notable detail: `parse_env_routes_token_outside_settings_patch` (and two other t
 
 ## 3.7 `pending.rs`
 
-### `pub struct PendingEntry { torrent_id, code, name, size_label, strategy, added_at, last_progress, last_rd_status, last_checked_at }`  *(pending.rs:28)*
+### `pub struct PendingEntry { torrent_id, code, name, size_label, strategy, added_at, last_progress, last_rd_status, last_checked_at }`  *(pending.rs:31)*
 
 Serde-derived DTO. `#[serde(default)]` on most fields so older files round-trip cleanly (`torrent_id` and `added_at` are required). `strategy` defaults to `"smart"` via `default_strategy`. `last_checked_at: Option<String>` is the only nullable field.
 
 ---
 
-### `fn default_strategy() -> String`  *(pending.rs:61)*
+### `fn default_strategy() -> String`  *(pending.rs:64)*
 
 Returns `"smart"`. Trivial. Called only by serde via `#[serde(default = "default_strategy")]`.
 
@@ -1575,13 +1581,13 @@ Returns `"smart"`. Trivial. Called only by serde via `#[serde(default = "default
 
 ---
 
-### `fn pending_path(data_dir: &Path) -> PathBuf`  *(pending.rs:87)*
+### `fn pending_path(data_dir: &Path) -> PathBuf`  *(pending.rs:90)*
 
 Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and tests (`entries_have_no_magnet_field`, `load_rejects_oversized_file`, `load_accepts_file_just_under_limit`).
 
 ---
 
-### `pub fn load(data_dir: &Path) -> Result<Vec<PendingEntry>, String>`  *(pending.rs:92)*
+### `pub fn load(data_dir: &Path) -> Result<Vec<PendingEntry>, String>`  *(pending.rs:95)*
 
 **Purpose**: Read pending list. Missing file (`ErrorKind::NotFound`) → empty vec. Empty/whitespace file → empty vec. Files over `MAX_PENDING_FILE_BYTES` (4 MiB) are refused before reading.
 
@@ -1594,9 +1600,9 @@ Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and
 **Calls**: `fs::metadata` (handling `NotFound`), `fs::read_to_string`, `serde_json::from_str`.
 
 **Called by**:
-- `commands::pending_list` ([commands.rs:641](app/src-tauri/src/commands.rs:641)).
+- `commands::pending_list` ([commands.rs:838](app/src-tauri/src/commands.rs:838)).
 - `commands::import_pending_block` ([commands.rs:995](app/src-tauri/src/commands.rs:995)).
-- `pending::add` ([pending.rs:134](app/src-tauri/src/pending.rs:134)).
+- `PendingStore::add` ([pending.rs:298](app/src-tauri/src/pending.rs:298), called from `commands.rs:649`).
 - `pending::remove` ([pending.rs:144](app/src-tauri/src/pending.rs:144)).
 - `pending::update_status` ([pending.rs:158](app/src-tauri/src/pending.rs:158)).
 - Several tests.
@@ -1622,25 +1628,25 @@ Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and
 
 ---
 
-### `pub struct PendingStore` (`#[derive(Clone)]`)  *(pending.rs:218)*
+### `pub struct PendingStore` (`#[derive(Clone)]`)  *(pending.rs:241)*
 
 **Purpose**: Thread-safe, `Arc<PendingStoreInner>`-backed store with `data_dir: PathBuf` and `Mutex<Option<Vec<PendingEntry>>>` in-memory cache so concurrent RD commands serialize all read-modify-write operations without losing updates or blocking on redundant disk reads.
 
 **Methods**:
 - `new(data_dir: PathBuf) -> Self` — creates an unpopulated store (`cache = None`, lazy-loaded on first access).
-- `list(&self) -> Result<Vec<PendingEntry>, String>` — locks `cache`, loads from disk if `None`, returns cloned `Vec<PendingEntry>`.
+- `list(&self) -> Result<Vec<PendingEntry>, String>` (`#[allow(dead_code)]`, test-only cached view) — locks `cache`, loads from disk if `None`, returns cloned `Vec<PendingEntry>`.
 - `add(&self, entry: PendingEntry) -> Result<Vec<PendingEntry>, String>` — replaces any existing entry with the same `torrent_id`, persists via `save(...)` *before* updating the in-memory cache so cache stays consistent with disk on I/O failure.
 - `remove(&self, torrent_id: &str) -> Result<Vec<PendingEntry>, String>` — no-op (skips disk write) if `torrent_id` is absent; otherwise persists and updates cache.
 - `update_status(&self, torrent_id: &str, rd_status: &str, progress: f64) -> Result<Vec<PendingEntry>, String>` — updates `last_rd_status`, `last_progress`, `last_checked_at`, persists and updates cache; no-op if missing.
 - `clear(&self) -> Result<(), String>` — calls `save(..., &[])` and sets cache to `Some(Vec::new())`.
-- `reload(&self) -> Result<Vec<PendingEntry>, String>` — forces a fresh `load(&data_dir)` under the lock and replaces the cached `Vec<PendingEntry>`.
+- `reload(&self) -> Result<Vec<PendingEntry>, String>` — used by `pending_list` / `pending_list_blocking`; forces a fresh `load(&data_dir)` under the lock and replaces the cached `Vec<PendingEntry>` (leaving cache unchanged on error).
 - `modify_and_save<F, T>(&self, f: F) -> Result<T, String>` *(pending.rs:330)* — atomically inspects the cached/loaded list, computes `(Option<Vec<PendingEntry>>, T)` under the `Mutex`, persists any `Some(next)` via `save(...)`, and updates the in-memory cache in the same critical section (used by `apply_legacy_import` via `import_pending_block_with_store`).
 
 **Security invariants preserved**: `MAX_PENDING_FILE_BYTES = 4 MiB` enforced by `load`, and `PendingEntry` contains no `magnet` field (`entries_have_no_magnet_field`). Legacy free functions `pending::{add, remove, update_status, clear}` remain `pub` (`#[allow(dead_code)]`) for test and `legacy_import.rs` compatibility.
 
 ---
 
-### `pub fn add(data_dir: &Path, entry: PendingEntry) -> Result<Vec<PendingEntry>, String>`  *(pending.rs:133)*
+### `pub fn add(data_dir: &Path, entry: PendingEntry) -> Result<Vec<PendingEntry>, String>`  *(pending.rs:170)*
 
 **Purpose**: Add entry; replaces any existing entry with the same `torrent_id`.
 
@@ -1657,7 +1663,7 @@ Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and
 
 ---
 
-### `pub fn remove(data_dir: &Path, torrent_id: &str) -> Result<Vec<PendingEntry>, String>`  *(pending.rs:143)*
+### `pub fn remove(data_dir: &Path, torrent_id: &str) -> Result<Vec<PendingEntry>, String>`  *(pending.rs:181)*
 
 **Purpose**: Remove by id. No-op if missing (still re-saves the file).
 
@@ -1672,7 +1678,7 @@ Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and
 
 ---
 
-### `pub fn update_status(data_dir: &Path, torrent_id: &str, rd_status: &str, progress: f64) -> Result<Vec<PendingEntry>, String>`  *(pending.rs:152)*
+### `pub fn update_status(data_dir: &Path, torrent_id: &str, rd_status: &str, progress: f64) -> Result<Vec<PendingEntry>, String>`  *(pending.rs:214)*
 
 **Purpose**: Mutate one entry's `last_progress` / `last_rd_status` / `last_checked_at = Utc::now()`. No-op (no write) if id missing.
 
@@ -1689,7 +1695,7 @@ Trivial: `data_dir.join("pending_torrents.json")`. Called by `load`, `save`, and
 
 ---
 
-### `pub fn clear(data_dir: &Path) -> Result<(), String>`  *(pending.rs:169)*
+### `pub fn clear(data_dir: &Path) -> Result<(), String>`  *(pending.rs:232)*
 
 **Purpose**: Save an empty list (delete-by-overwrite).
 
@@ -1752,7 +1758,7 @@ Stable error code for a non-empty token that fails `is_valid_rd_token`.
 
 ---
 
-### `pub fn set_rd_token(token: &str) -> Result<(), String>`  *(secret_store.rs:62)*
+### `pub fn set_rd_token(token: &str) -> Result<(), String>`  *(secret_store.rs:91)*
 
 **Purpose**: Persist a token. Empty string → delete. Non-empty input is validated **before** the keyring is touched.
 
@@ -1771,7 +1777,7 @@ Stable error code for a non-empty token that fails `is_valid_rd_token`.
 
 ---
 
-### `pub fn get_rd_token() -> Result<Option<String>, String>`  *(secret_store.rs:74)*
+### `pub fn get_rd_token() -> Result<Option<String>, String>`  *(secret_store.rs:103)*
 
 **Purpose**: Read the token. `Ok(None)` if no entry yet.
 
@@ -1788,7 +1794,7 @@ Stable error code for a non-empty token that fails `is_valid_rd_token`.
 
 ---
 
-### `pub fn delete_rd_token() -> Result<(), String>`  *(secret_store.rs:83)*
+### `pub fn delete_rd_token() -> Result<(), String>`  *(secret_store.rs:112)*
 
 **Purpose**: Drop the keyring entry.
 
@@ -1798,7 +1804,7 @@ Stable error code for a non-empty token that fails `is_valid_rd_token`.
 
 ---
 
-### `fn delete_internal(e: &keyring::Entry) -> Result<(), String>`  *(secret_store.rs:88)*
+### `fn delete_internal(e: &keyring::Entry) -> Result<(), String>`  *(secret_store.rs:117)*
 
 **Purpose**: Delete helper. `NoEntry` is treated as success; other failures → `Err("keyring delete: ...")`.
 
@@ -1818,29 +1824,29 @@ Stable error code for a non-empty token that fails `is_valid_rd_token`.
 
 ## 3.9 `settings.rs`
 
-### `pub struct UiSettings { theme, scale }`  *(settings.rs:23)*
+### `pub struct UiSettings { theme, scale }`  *(settings.rs:27)*
 
 DTO. `Default`: `theme="light"`, `scale="auto"`.
 
-### `pub struct RdSettings { api_token, file_pick, min_size_mb, cache_wait_seconds }`  *(settings.rs:38)*
+### `pub struct RdSettings { api_token, file_pick, min_size_mb, cache_wait_seconds }`  *(settings.rs:42)*
 
 DTO. `Default`: empty token, `file_pick="smart"`, `min_size_mb=500`, `cache_wait_seconds=15`.
 
-### `pub struct P115Settings { qr_app, wp_path_id }`  *(settings.rs:61)*
+### `pub struct P115Settings { qr_app, wp_path_id }`  *(settings.rs:65)*
 
 DTO. `Default`: `qr_app="tv"` (`DEFAULT_P115_QR_APP`), `wp_path_id=""`.
 
-### `fn default_version() -> u32`  *(settings.rs:77)*
+### `fn default_version() -> u32`  *(settings.rs:104)*
 
 Returns `1`. Serde default for `Settings::version`.
 
-### `pub struct Settings { version, ui, rd, p115 }`  *(settings.rs:82)*
+### `pub struct Settings { version, ui, rd, p115 }`  *(settings.rs:109)*
 
 DTO. Top-level shape that lands inside `settings.json` under the key `"settings"` (`SETTINGS_KEY`). `ui` / `rd` / `p115` are `#[serde(default)]` (legacy JSON without `p115` deserializes to defaults).
 
 ---
 
-### `pub(crate) fn clamp_rd_settings(mut s: Settings) -> Settings`  *(settings.rs:127)*
+### `pub(crate) fn clamp_rd_settings(mut s: Settings) -> Settings`  *(settings.rs:167)*
 
 **Purpose**: Clamp persisted RD numerics (`cache_wait_seconds` into `[5, 300]`, `min_size_mb` `≤ 1_000_000`) and normalize `p115` via `normalize_p115_settings` ([settings.rs:106](app/src-tauri/src/settings.rs:106): unknown `qr_app` falls back to `"tv"`, invalid/overlong `wp_path_id` clears to `""`).
 
@@ -1850,7 +1856,7 @@ DTO. Top-level shape that lands inside `settings.json` under the key `"settings"
 
 ---
 
-### `fn without_secrets(mut settings: Settings) -> Settings`  *(settings.rs:137)*
+### `fn without_secrets(mut settings: Settings) -> Settings`  *(settings.rs:178)*
 
 **Purpose**: Clear `rd.api_token` so the legacy plaintext field never crosses back into the WebView. Applied on both read and write paths.
 
@@ -1865,13 +1871,13 @@ DTO. Top-level shape that lands inside `settings.json` under the key `"settings"
 
 ---
 
-### `pub struct PathInfo { data_dir: String, log_dir: String }`  *(settings.rs:147)*
+### `pub struct PathInfo { data_dir: String, log_dir: String }`  *(settings.rs:188)*
 
 DTO returned by `get_paths`.
 
 ---
 
-### `pub fn get_paths(path_manager: State<PathManager>) -> PathInfo`  *(settings.rs:153)*
+### `pub fn get_paths(path_manager: State<PathManager>) -> PathInfo`  *(settings.rs:194)*
 
 **Purpose**: Return the resolved data + log dirs as strings.
 
@@ -1886,7 +1892,7 @@ DTO returned by `get_paths`.
 
 ---
 
-### `pub fn read_settings(app: AppHandle, path_manager: State<PathManager>) -> Result<Settings, String>`  *(settings.rs:161)*
+### `pub fn read_settings(app: AppHandle, path_manager: State<PathManager>) -> Result<Settings, String>`  *(settings.rs:202)*
 
 **Purpose**: Read settings out of `<data_dir>/settings.json` via tauri-plugin-store. Clamps RD numerics on the way out and always blanks `rd.api_token` before returning.
 
@@ -1903,7 +1909,7 @@ Uses an absolute path so the plugin doesn't resolve under its default `BaseDirec
 
 ---
 
-### `pub fn write_settings(app: AppHandle, path_manager: State<PathManager>, settings: Settings) -> Result<(), String>`  *(settings.rs:189)*
+### `pub fn write_settings(app: AppHandle, path_manager: State<PathManager>, settings: Settings) -> Result<(), String>`  *(settings.rs:230)*
 
 **Purpose**: Persist settings to `<data_dir>/settings.json`. Clamps RD numerics and blanks `rd.api_token` before serializing.
 
@@ -1939,7 +1945,7 @@ Private. `child.write(...)` is the stdin sender. `pending` maps each in-flight `
 - `fn dispatch_parsed_response(inner: &mut SidecarInner, parsed: Result<Value, serde_json::Error>) -> bool` *(sidecar_manager.rs:93)* — resolves `inner.pending.remove(request_id)` from an already-parsed JSON result; parse failure or unknown `request_id` calls `mark_dead` and returns `false`. (`#[cfg(test)] fn dispatch_stdout_line` at `sidecar_manager.rs:120` wraps `serde_json::from_str` + `dispatch_parsed_response`.)
 - `impl Drop for SidecarInner` *(sidecar_manager.rs:124)* — kills the child if still held.
 
-### `pub(crate) fn SidecarManager::dead_for_tests(reason: &str) -> Self`  *(sidecar_manager.rs:135)*
+### `pub(crate) fn SidecarManager::dead_for_tests(reason: &str) -> Self`  *(sidecar_manager.rs:64)*
 
 `#[cfg(test)]` only ([sidecar_manager.rs:130](app/src-tauri/src/sidecar_manager.rs:130)). Builds a manager whose `SidecarInner` has `child: None` and `dead: Some(reason)`, so every `request()` fails fast with `Err("sidecar is dead: <reason>")` and nothing is spawned. Lets command bodies (`rd_test_token_with`, `push_imported_settings`) and `timeout_for` pre-validation be tested without spawning.
 
@@ -1967,7 +1973,7 @@ Private. `child.write(...)` is the stdin sender. `pending` maps each in-flight `
 
 ---
 
-### `pub async fn SidecarManager::spawn_and_handshake(app, cookies, rd_token, p115_cookies, settings, paths) -> Result<Self, String>`  *(sidecar_manager.rs:309)*
+### `pub async fn SidecarManager::spawn_and_handshake(app, cookies, rd_token, p115_cookies, settings, paths) -> Result<Self, String>`  *(sidecar_manager.rs:64)*
 
 **Purpose**: Spawn the bundled `sidecar` binary (or debug E2E Python sidecar), perform `hello` + `handshake`, and return a manager ready for `request(...)`.
 
@@ -2003,7 +2009,7 @@ Private. `child.write(...)` is the stdin sender. `pending` maps each in-flight `
 
 ---
 
-### `pub async fn SidecarManager::request(&self, cmd: &str, body: Value) -> Result<Value, String>`  *(sidecar_manager.rs:341)*
+### `pub async fn SidecarManager::request(&self, cmd: &str, body: Value) -> Result<Value, String>`  *(sidecar_manager.rs:64)*
 
 **Purpose**: Send one JSON-line request to the sidecar and await its `request_id`-matched JSON-line response concurrently, bounded by a per-command timeout. The core multiplexed RPC primitive.
 
@@ -2360,7 +2366,7 @@ commands::rd_send_magnet                              (commands.rs:536)
 │   │   └── take_rd_links → serde_json::from_value::<Vec<RdLink>> (commands.rs:451)
 │   └── else (pending):
 │       └── PendingEntry::new → chrono::Utc::now().to_rfc3339() (pending.rs:66)
-└── (if pending) pending::add                         (pending.rs:133)
+└── (if pending) PendingStore::add                    (pending.rs:298)
     ├── pending::load                                 (pending.rs:92)
     │   └── std::fs::metadata (≤ 4 MiB) + read_to_string + serde_json::from_str
     └── pending::save                                 (pending.rs:114)
@@ -2379,11 +2385,11 @@ commands::rd_check_pending                            (commands.rs:608)
 │   ├── ensure_ok (on failure)
 │   └── (if completed) take_rd_links                  (commands.rs:451)
 ├── if completed or missing:
-│   └── pending::remove                               (pending.rs:143)
+│   └── pending::remove                               (pending.rs:181)
 │       ├── pending::load
 │       └── pending::save
 └── else (pending):
-    └── pending::update_status                        (pending.rs:152)
+    └── pending::update_status                        (pending.rs:214)
         ├── pending::load
         ├── chrono::Utc::now().to_rfc3339()
         └── pending::save (only if the id exists)

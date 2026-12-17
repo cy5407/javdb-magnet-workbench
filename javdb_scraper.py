@@ -181,6 +181,12 @@ _MC_OR_SKIP_RE = re.compile(
 _END_SCRIPT_RE = re.compile(r"</script\s*>", re.IGNORECASE)
 _END_STYLE_RE = re.compile(r"</style\s*>", re.IGNORECASE)
 _CHARSET_RE = re.compile(r"charset\s*=\s*['\"]?([A-Za-z0-9._-]+)", re.IGNORECASE)
+_MC_ANY_RE = re.compile(r"magnets-content", re.IGNORECASE)
+# HTMLParser lowercases attribute *names* but compares the id *value* exactly, so the
+# name is case-insensitive and the value is case-sensitive. The look-behind rejects
+# `data-id=`, `x:id=`, `foo.id=` decoys that `\bid` would accept.
+_MC_QUOTED_ID_RE = re.compile(r"(?<![\w.:-])[iI][dD]\s*=\s*(?:\"magnets-content\"|'magnets-content')")
+_MC_UNQUOTED_ID_RE = re.compile(r"(?<![\w.:-])[iI][dD]\s*=\s*magnets-content(?![\w.:-])")
 
 
 def _find_safe_slice_start(html_text: str) -> Optional[int]:
@@ -319,10 +325,15 @@ def _find_live_magnets_content_start(html_text: str, start_pos: int = 0) -> Opti
 
         last_gt = html_text.rfind(">", 0, cand)
         tag_start = html_text.find("<", last_gt + 1, cand)
-        if tag_start >= 0:
-            tag_prefix = html_text[tag_start:min(len(html_text), cand + 16)]
-            if re.search(r'\bid\s*=\s*(?:"magnets-content"|\'magnets-content\')', tag_prefix, re.IGNORECASE):
-                return tag_start
+        if tag_start < 0:
+            # Not provably inside a tag prefix (e.g. a `>` inside an earlier quoted
+            # attribute value, or plain text). Refuse to guess; caller falls back.
+            return None
+        tag_prefix = html_text[tag_start:min(len(html_text), cand + 16)]
+        if _MC_QUOTED_ID_RE.search(tag_prefix):
+            return tag_start
+        if _MC_UNQUOTED_ID_RE.search(tag_prefix):
+            return None
         pos = cand + 15
     return None
 
@@ -487,10 +498,9 @@ class _JavDBHTMLParser(HTMLParser):
     ) -> None:
         item = self._cur_item
         assert item is not None
-        if not item["has_mname"]:
-            if cls_raw and "magnet-name" in cls_raw and "magnet-name" in cls_raw.split():
-                item["has_mname"] = True
-                self._mname_depth = depth
+        if not item["has_mname"] and cls_raw and "magnet-name" in cls_raw and "magnet-name" in cls_raw.split():
+            item["has_mname"] = True
+            self._mname_depth = depth
         elif self._mname_depth >= 0 and not item["has_link"] and tag == "a":
             self._link_depth = depth
             item["has_link"] = True
@@ -647,7 +657,7 @@ def _try_fast_parse_magnets(mc_slice: str) -> Optional[list[dict]]:
         if not m.group(1):
             attrs_str = m.group(2)
             if depth == 0:
-                if 'id="magnets-content"' not in attrs_str and "id='magnets-content'" not in attrs_str:
+                if not _MC_QUOTED_ID_RE.search(attrs_str):
                     return None
                 depth = 1
             else:
@@ -701,6 +711,8 @@ def _try_fast_parse_magnets(mc_slice: str) -> Optional[list[dict]]:
             "date": _unescape_strip(fast_m.group(6)),
             "magnet": href,
         })
+    if mc_body.count("magnet-name") != len(magnets):
+        return None
     return magnets
 
 
@@ -723,11 +735,11 @@ def parse_javdb_html(html_text: str) -> tuple[str, str, list[dict]]:
         return "未知", "", []
 
     mc_start = _find_live_magnets_content_start(html_text, start)
-    if mc_start is None:
+    if mc_start is None and _MC_ANY_RE.search(html_text, start) is None:
         parser = _run_parser(_JavDBHTMLParser(stop_on_header=True), html_text[start:])
         return (parser.title if parser.title is not None else "未知"), (parser.code or ""), []
 
-    if mc_start > start:
+    if mc_start is not None and mc_start > start:
         header_parser = _run_parser(_JavDBHTMLParser(stop_on_header=True), html_text[start:mc_start])
         if header_parser.title is not None and header_parser.code is not None:
             mc_slice = html_text[mc_start:]

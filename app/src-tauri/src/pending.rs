@@ -276,6 +276,8 @@ impl PendingStore {
     }
 
     /// Return the current pending entries, loading from disk on first access.
+    /// Cached view; production reads go through reload() (pending_list). Kept for tests.
+    #[allow(dead_code)]
     pub fn list(&self) -> Result<Vec<PendingEntry>, String> {
         let mut guard = self.lock_cache()?;
         let list = self.ensure_loaded(&mut guard)?;
@@ -348,8 +350,7 @@ impl PendingStore {
         Ok(())
     }
 
-    /// Force a fresh read from disk, replacing the in-memory cache.
-    #[allow(dead_code)]
+    /// Force a fresh read from disk under the store's Mutex, replacing the in-memory cache. Used by commands::pending_list. On error the cache is left unchanged.
     pub fn reload(&self) -> Result<Vec<PendingEntry>, String> {
         let mut guard = self.lock_cache()?;
         let fresh = load(&self.inner.data_dir)?;
@@ -664,5 +665,52 @@ mod tests {
         assert_eq!(get_code(&d, "A").unwrap(), Some("CODE-A".to_string()));
         assert_eq!(get_code(&d, "MISSING").unwrap(), None);
         assert_eq!(load(&d).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn store_reload_keeps_cache_when_disk_is_oversized() {
+        let d = temp_dir();
+        let store = PendingStore::new(d.clone());
+        store.add(sample("A")).unwrap();
+
+        let oversized = vec![b' '; (MAX_PENDING_FILE_BYTES as usize) + 1024];
+        fs::write(pending_path(&d), oversized).unwrap();
+
+        let err = store.reload().expect_err("oversized file must fail reload");
+        assert!(
+            err.contains("exceeds max size"),
+            "unexpected error: {err}"
+        );
+        let cached = store.list().unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].torrent_id, "A");
+    }
+
+    #[test]
+    fn store_reload_keeps_cache_when_disk_json_is_corrupt() {
+        let d = temp_dir();
+        let store = PendingStore::new(d.clone());
+        store.add(sample("A")).unwrap();
+
+        fs::write(pending_path(&d), b"{not json").unwrap();
+
+        let err = store.reload().expect_err("corrupt json must fail reload");
+        assert!(err.contains("parse"), "unexpected error: {err}");
+        let cached = store.list().unwrap();
+        assert_eq!(cached.len(), 1);
+        assert_eq!(cached[0].torrent_id, "A");
+    }
+
+    #[test]
+    fn store_reload_missing_file_yields_empty_and_updates_cache() {
+        let d = temp_dir();
+        let store = PendingStore::new(d.clone());
+        store.add(sample("A")).unwrap();
+
+        fs::remove_file(pending_path(&d)).unwrap();
+
+        let reloaded = store.reload().unwrap();
+        assert!(reloaded.is_empty());
+        assert!(store.list().unwrap().is_empty());
     }
 }
