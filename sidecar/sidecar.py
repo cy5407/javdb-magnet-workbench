@@ -27,6 +27,7 @@ import argparse
 import concurrent.futures
 import errno
 import json
+import logging
 import math
 import os
 import re
@@ -37,6 +38,8 @@ import urllib.parse
 import uuid
 from pathlib import Path
 from typing import IO, Any, Optional
+
+logger = logging.getLogger(__name__)
 
 ROOT = Path(__file__).resolve().parent.parent
 if str(ROOT) not in sys.path:  # pragma: no cover — module-init path tweak, runs once on import
@@ -242,6 +245,9 @@ class DaemonState:
         self.start_time = time.time()
         self.rd_session = None
         self.rd_pool = None
+        self.rd_torrents_cache_lock = threading.Lock()
+        self.rd_torrents_cache: Optional[dict[str, dict]] = None
+        self.rd_torrents_cache_ts: float = 0.0
         self.javdb_pool: Optional[JavDBSessionPool] = None
         # Sehuatang state (strictly isolated from JavDB/RD/115)
         self.sehuatang_cookies: dict[str, str] = {}
@@ -1063,6 +1069,81 @@ _RD_ERR_DOWNLOAD = "rd_download_failed"
 _RD_ERR_INTERNAL = "rd_internal"
 
 _RD_NO_TOKEN_MSG = "RD token not configured"
+_RD_TORRENTS_CACHE_TTL_SECS = 15.0
+
+
+def _index_reusable_torrents(items: list[dict]) -> dict[str, dict]:
+    """依 hash.lower() 建立可複用 RD torrent 查詢表；同 hash 優先保留 downloaded。"""
+    from realdebrid import _REUSABLE_RD_STATUSES
+
+    indexed: dict[str, dict] = {}
+    if not isinstance(items, list):
+        return indexed
+    for item in items:
+        if not isinstance(item, dict):
+            continue
+        h = item.get("hash")
+        tid = item.get("id")
+        status = item.get("status", "")
+        if (
+            not isinstance(h, str)
+            or not h
+            or not isinstance(tid, str)
+            or not tid
+            or status not in _REUSABLE_RD_STATUSES
+        ):
+            continue
+        key = h.lower()
+        prev = indexed.get(key)
+        if prev is None or (prev.get("status") != "downloaded" and status == "downloaded"):
+            indexed[key] = item
+    return indexed
+
+
+def _get_rd_existing_torrents(state: DaemonState, client: Any) -> dict[str, dict]:
+    """Single-flight + 短 TTL 快取查詢 RD 既有 torrents；失敗時 fail-open 回 {}。"""
+    list_fn = getattr(client, "list_torrents", None)
+    if not callable(list_fn):
+        return {}
+    with state.rd_torrents_cache_lock:
+        now = time.monotonic()
+        if (
+            state.rd_torrents_cache is not None
+            and (now - state.rd_torrents_cache_ts) < _RD_TORRENTS_CACHE_TTL_SECS
+        ):
+            return dict(state.rd_torrents_cache)
+        try:
+            items = list_fn(limit=250)
+        except Exception as exc:
+            logger.warning("RD list_torrents 查詢失敗（fail-open）: %s", type(exc).__name__)
+            return {}
+        indexed = _index_reusable_torrents(items)
+        state.rd_torrents_cache = indexed
+        state.rd_torrents_cache_ts = time.monotonic()
+        return dict(indexed)
+
+
+def _update_rd_torrents_cache(state: DaemonState, magnet: str, result: dict) -> None:
+    """送出成功後回寫短 TTL 快取，讓同批內重複送出同一 magnet 可直接命中。"""
+    from realdebrid import RealDebrid, _REUSABLE_RD_STATUSES
+
+    btih = RealDebrid.extract_btih_hex(magnet)
+    tid = result.get("torrent_id", "")
+    if not btih or not isinstance(tid, str) or not tid:
+        return
+    res_status = result.get("status")
+    cached_status = "downloaded" if res_status == "completed" else result.get("rd_status", "")
+    if cached_status not in _REUSABLE_RD_STATUSES:
+        return
+    with state.rd_torrents_cache_lock:
+        if state.rd_torrents_cache is not None:
+            prev = state.rd_torrents_cache.get(btih)
+            if prev is None or prev.get("status") != "downloaded" or cached_status == "downloaded":
+                state.rd_torrents_cache[btih] = {
+                    "id": tid,
+                    "hash": btih,
+                    "status": cached_status,
+                }
 
 
 def _classify_rd_error(message: str) -> str:
@@ -1478,10 +1559,18 @@ def cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict:
         except TypeError:
             client = _rd_client(state, min_size_mb=min_size_mb, deadline=deadline)
         try:
-            result = client.process_magnet(
-                magnet, strategy=strategy, cache_wait=cache_wait,
-                observer=trail.append,
-            )
+            existing_torrents = _get_rd_existing_torrents(state, client)
+            try:
+                result = client.process_magnet(
+                    magnet, strategy=strategy, cache_wait=cache_wait,
+                    observer=trail.append,
+                    existing_torrents=existing_torrents,
+                )
+            except TypeError:
+                result = client.process_magnet(
+                    magnet, strategy=strategy, cache_wait=cache_wait,
+                    observer=trail.append,
+                )
         finally:
             client.close()
     except RealDebridError as e:
@@ -1505,6 +1594,8 @@ def cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict:
     finally:
         if pool is not None and pooled_session is not None:
             pool.release(pooled_session, pooled_gen, broken=broken)
+
+    _update_rd_torrents_cache(state, magnet, result)
 
     status = result.get("status")
     if status == "completed":
@@ -1682,6 +1773,14 @@ def _close_rd_session(state: DaemonState) -> None:
             pool.close_all()
         except Exception:
             pass
+    cache_lock = getattr(state, "rd_torrents_cache_lock", None)
+    if cache_lock is not None:
+        with cache_lock:
+            state.rd_torrents_cache = None
+            state.rd_torrents_cache_ts = 0.0
+    else:
+        state.rd_torrents_cache = None
+        state.rd_torrents_cache_ts = 0.0
 
 
 # ---------------------------------------------------------------------------

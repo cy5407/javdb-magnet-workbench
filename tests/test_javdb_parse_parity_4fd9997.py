@@ -107,10 +107,10 @@ class LegacyOracleParity(unittest.TestCase):
         html = (
             HEAD
             + '<div id="magnets-content"><ul><li class="item"><div class="magnet-name">'
-            '<a href="magnet:?xt=urn:btih:LLLL"><span class="name">L</span><span class="meta">2GB</span></a></div>'
+            '<a href="magnet:?xt=urn:btih:DDDD"><span class="name">L</span><span class="meta">2GB</span></a></div>'
             '<div class="date"><span class="time">2026-03-03</span></div></li></ul></div></body></html>'
         )
-        self._assert_parity(html, [("LLLL", "2026-03-03")])
+        self._assert_parity(html, [("DDDD", "2026-03-03")])
 
     def test_no_marker_and_style_only_marker_return_no_magnets(self):
         cases = [

@@ -3,6 +3,7 @@
 文件：https://api.real-debrid.com/
 """
 
+import base64
 import os
 import queue
 import re
@@ -21,6 +22,18 @@ logger = get_logger(__name__)
 API_BASE = "https://api.real-debrid.com/rest/1.0"
 VIDEO_EXTS = {".mp4", ".mkv", ".avi", ".wmv", ".mov", ".m4v", ".ts", ".webm"}
 _CODE_RX = re.compile(r"\b([A-Za-z]{2,6})[-_]?(\d{3,5})\b")
+_BTIH_HEX_RX = re.compile(r"urn:btih:([a-fA-F0-9]{40})(?=&|$)", re.IGNORECASE)
+_BTIH_B32_RX = re.compile(r"urn:btih:([a-zA-Z2-7]{32})(?=&|$)", re.IGNORECASE)
+_REUSABLE_RD_STATUSES = frozenset({
+    "downloaded",
+    "waiting_files_selection",
+    "magnet_conversion",
+    "queued",
+    "downloading",
+    "compressing",
+    "uploading",
+})
+_TERMINAL_RD_STATUSES = frozenset({"error", "magnet_error", "virus", "dead"})
 
 
 MAX_RETRY_AFTER_SECONDS = 10
@@ -362,6 +375,28 @@ class RealDebrid:
         # 預設退避：5 秒
         return 5.0
 
+    def list_torrents(self, limit: int = 250) -> list[dict]:
+        """取得帳號既有 torrents 清單"""
+        result = self._request("GET", "/torrents", params={"limit": limit})
+        return result if isinstance(result, list) else []
+
+    @staticmethod
+    def extract_btih_hex(magnet: str) -> Optional[str]:
+        """從 magnet URI 抽出 40 碼小寫 hex BTIH（支援 40-hex 與 32-base32），失敗回 None。"""
+        if not isinstance(magnet, str) or not magnet:
+            return None
+        try:
+            s = magnet.strip()
+            m_hex = _BTIH_HEX_RX.search(s)
+            if m_hex:
+                return m_hex.group(1).lower()
+            m_b32 = _BTIH_B32_RX.search(s)
+            if m_b32:
+                return base64.b32decode(m_b32.group(1).upper()).hex().lower()
+        except Exception:  # nosec B110
+            return None
+        return None
+
     def add_magnet(self, magnet: str) -> str:
         """新增磁力，回傳 torrent id"""
         result = self._request("POST", "/torrents/addMagnet", data={"magnet": magnet})
@@ -488,6 +523,7 @@ class RealDebrid:
         cache_wait: int = 15,
         progress: Optional[Callable[[str], None]] = None,
         observer: Optional[Callable[[str], None]] = None,
+        existing_torrents: Optional[dict[str, dict]] = None,
     ) -> dict:
         """加磁力 → 選檔案 → 等待 cache_wait 秒 → 判定快取狀態
 
@@ -520,16 +556,90 @@ class RealDebrid:
         magnet_hash = self._extract_magnet_hash(magnet)
         logger.info(f"=== 開始處理磁力 [{magnet_hash}] ===")
 
-        log("新增磁力...")
-        torrent_id = self.add_magnet(magnet)
-        logger.info(f"取得 torrent id: {torrent_id}")
-
-        log(f"等待解析檔案清單（最多 {cache_wait} 秒）...")
-        deadline = time.time() + cache_wait
-        info = None
+        torrent_id: Optional[str] = None
+        info: Optional[dict] = None
         files_selected = False
         last_status = ""
         last_progress = 0
+
+        if existing_torrents:
+            btih = self.extract_btih_hex(magnet)
+            existing = existing_torrents.get(btih) if btih else None
+            if isinstance(existing, dict):
+                existing_id = existing.get("id")
+                existing_status = existing.get("status", "")
+                if (
+                    isinstance(existing_id, str)
+                    and existing_id
+                    and existing_status in _REUSABLE_RD_STATUSES
+                ):
+                    btih8 = btih[:8]
+                    logger.info(
+                        "偵測到既有 RD torrent，嘗試複用 [%s] torrent_id=%s",
+                        btih8,
+                        existing_id,
+                    )
+                    reused_info: Optional[dict] = None
+                    try:
+                        fetched = self.torrent_info(existing_id)
+                        if isinstance(fetched, dict):
+                            reused_info = fetched
+                    except RealDebridError as exc:
+                        logger.info(
+                            "既有 RD torrent [%s] torrent_id=%s 查詢失敗 (%s)，改為新建磁力",
+                            btih8,
+                            existing_id,
+                            type(exc).__name__,
+                        )
+
+                    if reused_info is not None:
+                        cur_status = reused_info.get("status", "")
+                        if cur_status in _TERMINAL_RD_STATUSES or cur_status not in _REUSABLE_RD_STATUSES:
+                            logger.info(
+                                "既有 RD torrent [%s] torrent_id=%s 狀態不可複用 (%s)，改為新建磁力",
+                                btih8,
+                                existing_id,
+                                cur_status,
+                            )
+                        elif cur_status == "downloaded":
+                            if reused_info.get("links"):
+                                observe("downloaded")
+                                log("複用既有已完成 torrent，取得下載連結")
+                                results = self._collect_links(reused_info)
+                                logger.info(
+                                    f"=== 磁力 [{magnet_hash}] 複用已完成，{len(results)} 個連結 ==="
+                                )
+                                return {
+                                    "status": "completed",
+                                    "name": reused_info.get("filename", ""),
+                                    "torrent_id": existing_id,
+                                    "links": results,
+                                }
+                            logger.info(
+                                "既有 RD torrent [%s] torrent_id=%s 為 downloaded 但無連結，改為新建磁力",
+                                btih8,
+                                existing_id,
+                            )
+                        else:
+                            torrent_id = existing_id
+                            info = reused_info
+                            last_status = cur_status
+                            last_progress = reused_info.get("progress", 0)
+                            files_selected = cur_status != "waiting_files_selection"
+                            observe(cur_status)
+                            if cur_status == "waiting_files_selection":
+                                self._select_files_during_wait(
+                                    torrent_id, reused_info, strategy, magnet, log
+                                )
+                                files_selected = True
+
+        if torrent_id is None:
+            log("新增磁力...")
+            torrent_id = self.add_magnet(magnet)
+            logger.info(f"取得 torrent id: {torrent_id}")
+
+        log(f"等待解析檔案清單（最多 {cache_wait} 秒）...")
+        deadline = time.time() + cache_wait
         poll_count = 0
 
         while time.time() < deadline:

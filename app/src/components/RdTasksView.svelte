@@ -83,7 +83,7 @@
 </script>
 
 <div class="rd-stack">
-  <section class="card">
+  <section class="card rd-summary-bar">
     <div class="row between">
       <div class="row tight">
         <h2>Real-Debrid 任務佇列</h2>
@@ -110,14 +110,15 @@
             {isCancelingSend ? "取消中…" : "取消"}
           </button>
         {/if}
-        {#if rdRetryableErrorCount > 0 && !isRdSending}
+        {#if rdRetryableErrorCount > 0}
           <button
             type="button"
-            class="btn-secondary btn-sm"
+            class="btn-secondary btn-sm btn-batch-retry"
             onclick={onRetryFailedRd}
-            disabled={isRetryingPending || isMutatingPending || !rdHasToken}
+            disabled={isRdSending || isRetryingPending || isMutatingPending || !rdHasToken}
+            title={isRdSending ? "等待本次送出完成後可批次重試" : undefined}
           >
-            重試失敗項（{rdRetryableErrorCount}）
+            批次重試失敗項（{rdRetryableErrorCount}）
           </button>
         {/if}
         <button
@@ -414,6 +415,23 @@
     flex-direction: column;
     gap: 0.75rem;
     min-width: 0;
+  }
+
+  .rd-summary-bar {
+    position: sticky;
+    top: 0;
+    z-index: 5;
+    background: var(--surface-1);
+    box-shadow: var(--shadow-md);
+  }
+
+  .btn-batch-retry {
+    border-color: var(--color-accent);
+    color: var(--color-accent);
+  }
+
+  .btn-batch-retry:hover:not(:disabled) {
+    background: var(--color-accent-soft);
   }
 
   .table-top {

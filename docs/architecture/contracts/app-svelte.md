@@ -14,7 +14,7 @@ The file is organized as:
 - `ToastHost.svelte` (88 lines) — unified toast notifications with clickable jump actions
 - `QuickPasteModal.svelte` (95 lines) — global `+ 快速貼上` modal accepting mixed `javdb.com` URLs, `magnet:`, and `ed2k://`
 - `JavdbWorkspace.svelte` (683 lines) — merged scrape + select workspace (collapsible batch input, sticky filter bar, `.table-wrap` group magnet table, floating Bulk Action Bar + low-likelihood Inline Popover)
-- `RdTasksView.svelte` (511 lines) — RD tasks view (fixed Primary copy-all button + `重試失敗項（N）` button + per-error-row `重試` button + Sub-tabs `本次下載連結` / `待處理佇列` with single-row `重查` and `清除錯誤項（N）`)
+- `RdTasksView.svelte` (541 lines) — RD tasks view (sticky summary bar with fixed Primary copy-all button + `批次重試失敗項（N）` button visible/disabled while sending + per-error-row `重試` button + Sub-tabs `本次下載連結` / `待處理佇列` with single-row `重查` and `清除錯誤項（N）`)
 - `P115View.svelte` (505 lines) — 115 offline view (inline `wp_path_id` + `存為預設` toolbar, Sub-tabs `待送清單` with select-all/per-row remove/cancel feedback + `雲端離線進度` with unique task key and inner `.progress-cell` wrapper)
 - `SettingsView.svelte` (883 lines) — 4-section split settings (`帳號與憑證` / `下載偏好` / `外觀與目錄` / `維護與匯入`; single source of truth for `qr_app`; leaving settings/account triggers `cancelP115Qr()`; disables `"登出 115"` while `isP115Sending`)
 
@@ -815,7 +815,7 @@ All four handlers turn a caught error into a code with `errText(e)` ([lib/errTex
 
 **Purpose**: Re-send only failed RD rows (`status === "error"` and `error_code !== "unknown_handle"`, optionally filtered to `targetHandleIds`) via `sendBatch` with `concurrency: DEFAULT_RD_SEND_CONCURRENCY`. Saves `prevByHandle`, resets target rows to `"pending"` before computing `rdSendDone`, updates matching `rdSendProgress[origIdx]` slots in place while preserving completed/pending rows, and in `finally` restores any row still `"pending"` back to `prevByHandle` and recalculates `rdSendDone`.
 
-**Triggered by**: `RdTasksView` top toolbar `重試失敗項（{rdRetryableErrorCount}）` (hidden when all errors are `unknown_handle`, i.e. `rdRetryableErrorCount === 0`) and per-row `重試` buttons.
+**Triggered by**: `RdTasksView` sticky top toolbar `批次重試失敗項（{rdRetryableErrorCount}）` (visible whenever `rdRetryableErrorCount > 0`, disabled while `isRdSending`; hidden when all errors are `unknown_handle`, i.e. `rdRetryableErrorCount === 0`) and per-row `重試` buttons.
 
 ---
 

@@ -1031,5 +1031,170 @@ class NetworkRetryIdempotency(unittest.TestCase):
         self.assertEqual(mock_req.call_count, 0)
 
 
+class MagnetReuseAndBtihExtraction(unittest.TestCase):
+    _HEX_LOWER = "0123456789abcdef0123456789abcdef01234567"
+    _HEX_UPPER = "ABCDEF0123456789ABCDEF0123456789ABCDEF01"
+    _MAGNET_LOWER = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=SNOS-192"
+    _MAGNET_UPPER = "MAGNET:?xt=urn:btih:ABCDEF0123456789ABCDEF0123456789ABCDEF01&dn=SNOS-192"
+
+    def test_extract_btih_hex_40_char_lower_and_upper(self):
+        self.assertEqual(RealDebrid.extract_btih_hex(self._MAGNET_LOWER), self._HEX_LOWER)
+        self.assertEqual(RealDebrid.extract_btih_hex(self._MAGNET_UPPER), self._HEX_UPPER.lower())
+
+    def test_extract_btih_hex_32_char_base32(self):
+        import base64
+
+        b32 = base64.b32encode(bytes.fromhex(self._HEX_LOWER)).decode("ascii")
+        self.assertEqual(len(b32), 32)
+        magnet_b32 = "magnet:?xt=" + "urn:btih:" + b32.lower() + "&dn=SNOS-192"
+        self.assertEqual(RealDebrid.extract_btih_hex(magnet_b32), self._HEX_LOWER)
+
+    def test_extract_btih_hex_invalid_returns_none(self):
+        for bad in ("", "not-a-magnet", "magnet:?xt=urn:btih:1234", None, 123):
+            with self.subTest(bad=bad):
+                self.assertIsNone(RealDebrid.extract_btih_hex(bad))  # type: ignore[arg-type]
+
+    def test_list_torrents_returns_list_or_empty(self):
+        rd = RealDebrid("tok")
+        items = [{"id": "T1", "hash": self._HEX_LOWER, "status": "downloaded"}]
+        with mock.patch.object(rd, "_request", return_value=items) as mock_req:
+            self.assertEqual(rd.list_torrents(limit=250), items)
+        mock_req.assert_called_once_with("GET", "/torrents", params={"limit": 250})
+
+        with mock.patch.object(rd, "_request", return_value={"unexpected": True}):
+            self.assertEqual(rd.list_torrents(), [])
+
+    def test_process_magnet_reuses_existing_downloaded_without_add_magnet(self):
+        rd = RealDebrid("tok")
+        existing = {
+            self._HEX_LOWER: {"id": "EX-DONE", "hash": self._HEX_LOWER, "status": "downloaded"},
+        }
+        info_resp = {
+            "id": "EX-DONE",
+            "filename": "SNOS-192.mp4",
+            "status": "downloaded",
+            "progress": 100,
+            "links": ["https://real-debrid.com/d/EX-DONE"],
+        }
+        unrestrict_resp = {
+            "filename": "SNOS-192.mp4",
+            "filesize": 5_000_000_000,
+            "download": "https://download.real-debrid.com/d/EX-DONE/SNOS-192.mp4",
+            "streamable": 1,
+        }
+        trail: list[str] = []
+        with mock.patch.object(rd, "add_magnet") as mock_add, \
+             mock.patch.object(rd, "torrent_info", return_value=info_resp) as mock_info, \
+             mock.patch.object(rd, "unrestrict_link", return_value=unrestrict_resp):
+            out = rd.process_magnet(
+                self._MAGNET_LOWER,
+                cache_wait=1,
+                observer=trail.append,
+                existing_torrents=existing,
+            )
+        mock_add.assert_not_called()
+        mock_info.assert_called_once_with("EX-DONE")
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["torrent_id"], "EX-DONE")
+        self.assertEqual(len(out["links"]), 1)
+        self.assertEqual(trail, ["downloaded"])
+
+    def test_process_magnet_reuses_existing_downloading_returns_pending_without_add_magnet(self):
+        rd = RealDebrid("tok")
+        existing = {
+            self._HEX_LOWER: {"id": "EX-DL", "hash": self._HEX_LOWER, "status": "downloading"},
+        }
+        info_resp = {
+            "id": "EX-DL",
+            "filename": "SNOS-192.mp4",
+            "status": "downloading",
+            "progress": 42,
+            "links": [],
+        }
+        with mock.patch.object(rd, "add_magnet") as mock_add, \
+             mock.patch.object(rd, "torrent_info", return_value=info_resp), \
+             mock.patch("realdebrid.time.sleep"):
+            out = rd.process_magnet(
+                self._MAGNET_LOWER,
+                cache_wait=0,
+                existing_torrents=existing,
+            )
+        mock_add.assert_not_called()
+        self.assertEqual(out["status"], "pending")
+        self.assertEqual(out["torrent_id"], "EX-DL")
+        self.assertEqual(out["rd_status"], "downloading")
+        self.assertEqual(out["progress"], 42)
+        self.assertTrue(out["files_selected"])
+
+    def test_process_magnet_ignores_error_and_dead_existing_torrents_and_calls_add_magnet(self):
+        for bad_status in ("error", "dead"):
+            with self.subTest(bad_status=bad_status):
+                rd = RealDebrid("tok")
+                existing = {
+                    self._HEX_LOWER: {"id": "EX-BAD", "hash": self._HEX_LOWER, "status": bad_status},
+                }
+                fresh_info = {
+                    "id": "NEW-1",
+                    "filename": "SNOS-192.mp4",
+                    "status": "downloaded",
+                    "progress": 100,
+                    "links": ["https://real-debrid.com/d/NEW-1"],
+                }
+                unrestrict_resp = {
+                    "filename": "SNOS-192.mp4",
+                    "filesize": 100,
+                    "download": "https://download.real-debrid.com/d/NEW-1",
+                    "streamable": 1,
+                }
+                with mock.patch.object(rd, "add_magnet", return_value="NEW-1") as mock_add, \
+                     mock.patch.object(rd, "torrent_info", return_value=fresh_info), \
+                     mock.patch.object(rd, "unrestrict_link", return_value=unrestrict_resp):
+                    out = rd.process_magnet(
+                        self._MAGNET_LOWER,
+                        cache_wait=5,
+                        existing_torrents=existing,
+                    )
+                mock_add.assert_called_once_with(self._MAGNET_LOWER)
+                self.assertEqual(out["status"], "completed")
+                self.assertEqual(out["torrent_id"], "NEW-1")
+
+    def test_process_magnet_falls_back_to_add_magnet_when_existing_torrent_info_404(self):
+        rd = RealDebrid("tok")
+        existing = {
+            self._HEX_LOWER: {"id": "EX-GONE", "hash": self._HEX_LOWER, "status": "downloaded"},
+        }
+        fresh_info = {
+            "id": "NEW-404",
+            "filename": "SNOS-192.mp4",
+            "status": "downloaded",
+            "progress": 100,
+            "links": ["https://real-debrid.com/d/NEW-404"],
+        }
+        unrestrict_resp = {
+            "filename": "SNOS-192.mp4",
+            "filesize": 100,
+            "download": "https://download.real-debrid.com/d/NEW-404",
+            "streamable": 1,
+        }
+        with mock.patch.object(rd, "add_magnet", return_value="NEW-404") as mock_add, \
+             mock.patch.object(
+                 rd,
+                 "torrent_info",
+                 side_effect=[RealDebridError("HTTP 404: unknown_ressource"), fresh_info],
+             ) as mock_info, \
+             mock.patch.object(rd, "unrestrict_link", return_value=unrestrict_resp), \
+             mock.patch.object(rd, "delete_torrent") as mock_del:
+            out = rd.process_magnet(
+                self._MAGNET_LOWER,
+                cache_wait=5,
+                existing_torrents=existing,
+            )
+        mock_del.assert_not_called()
+        mock_add.assert_called_once_with(self._MAGNET_LOWER)
+        self.assertEqual(mock_info.call_count, 2)
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["torrent_id"], "NEW-404")
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
