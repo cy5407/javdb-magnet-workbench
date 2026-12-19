@@ -1463,6 +1463,76 @@ class RdSendMagnet(unittest.TestCase):
         self.assertFalse(resp["ok"])
         self.assertEqual(resp["error"]["code"], "rd_magnet_error")
 
+    def test_rd_torrents_cache_single_flight_within_ttl(self):
+        state = _rd_state()
+        state.magnets["h-1"] = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=A"
+        state.magnets["h-2"] = "magnet:?xt=urn:btih:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&dn=B"
+        fake = mock.MagicMock()
+        fake.list_torrents.return_value = [
+            {
+                "id": "T-EXIST",
+                "hash": "0123456789abcdef0123456789abcdef01234567",
+                "status": "downloaded",
+            }
+        ]
+        fake.process_magnet.return_value = {
+            "status": "completed",
+            "torrent_id": "T-EXIST",
+            "name": "A.mp4",
+            "links": [],
+        }
+        with mock.patch.object(sd, "_rd_client", return_value=fake):
+            r1 = _call(state, {"cmd": "rd_send_magnet", "request_id": "r1", "handle_id": "h-1"})
+            r2 = _call(state, {"cmd": "rd_send_magnet", "request_id": "r2", "handle_id": "h-2"})
+        self.assertTrue(r1["ok"])
+        self.assertTrue(r2["ok"])
+        self.assertEqual(fake.list_torrents.call_count, 1)
+        passed_existing = fake.process_magnet.call_args_list[0].kwargs["existing_torrents"]
+        self.assertIn("0123456789abcdef0123456789abcdef01234567", passed_existing)
+
+    def test_rd_torrents_cache_cleared_on_token_change_and_clear(self):
+        state = _rd_state(token="A" * 52)
+        state.magnets["h-1"] = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=A"
+        fake = mock.MagicMock()
+        fake.list_torrents.return_value = []
+        fake.process_magnet.return_value = {
+            "status": "completed",
+            "torrent_id": "T-1",
+            "name": "A.mp4",
+            "links": [],
+        }
+        with mock.patch.object(sd, "_rd_client", return_value=fake):
+            _call(state, {"cmd": "rd_send_magnet", "request_id": "r1", "handle_id": "h-1"})
+            self.assertEqual(fake.list_torrents.call_count, 1)
+            # Token change clears cache
+            _call(state, {"cmd": "rd_set_token", "request_id": "r2", "token": "B" * 52})
+            self.assertIsNone(state.rd_torrents_cache)
+            _call(state, {"cmd": "rd_send_magnet", "request_id": "r3", "handle_id": "h-1"})
+            self.assertEqual(fake.list_torrents.call_count, 2)
+            # Token clear clears cache
+            _call(state, {"cmd": "rd_set_token", "request_id": "r4", "token": ""})
+            self.assertIsNone(state.rd_torrents_cache)
+
+    def test_rd_torrents_list_error_fails_open(self):
+        from realdebrid import RealDebridError
+
+        state = _rd_state()
+        state.magnets["h-1"] = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=A"
+        fake = mock.MagicMock()
+        fake.list_torrents.side_effect = RealDebridError("HTTP 500: boom")
+        fake.process_magnet.return_value = {
+            "status": "completed",
+            "torrent_id": "T-FALLBACK",
+            "name": "A.mp4",
+            "links": [],
+        }
+        with mock.patch.object(sd, "_rd_client", return_value=fake):
+            resp = _call(state, {"cmd": "rd_send_magnet", "request_id": "r1", "handle_id": "h-1"})
+        self.assertTrue(resp["ok"])
+        self.assertEqual(resp["torrent_id"], "T-FALLBACK")
+        self.assertIsNone(state.rd_torrents_cache)
+        self.assertEqual(fake.process_magnet.call_args.kwargs["existing_torrents"], {})
+
 
 class RdCheckPending(unittest.TestCase):
     def test_no_token(self):

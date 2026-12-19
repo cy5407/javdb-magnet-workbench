@@ -11,10 +11,12 @@ all ``application/x-www-form-urlencoded`` bodies are decoded strictly as UTF-8.
 from __future__ import annotations
 
 import argparse
+import base64
 import copy
 import hashlib
 import html
 import json
+import re
 import signal
 import sys
 import threading
@@ -130,6 +132,7 @@ def _default_scenario() -> dict[str, Any]:
             "mode": "instant_cache",
             "pending_polls": 1,
             "torrent_modes": {},
+            "add_magnet_failures_fired": {},
             "delay_ms": 0,
             "retry_after": "0",
             "torrents": {},
@@ -717,6 +720,54 @@ class MockUpstreamHandler(BaseHTTPRequestHandler):
             self._send_json(200, user_info)
             return
 
+        if sub == "/torrents" and method == "GET":
+            if default_mode == "http_401":
+                self._send_json(401, {"error": "bad_token"})
+                return
+            if default_mode == "http_429":
+                self._send_json(429, {"error": "too_many_requests"}, headers={"Retry-After": retry_after})
+                return
+            items: list[dict[str, Any]] = []
+            with server.state_lock:
+                rd_cfg = server.scenario["rd"]
+                t_modes = rd_cfg.get("torrent_modes") or {}
+                pending_polls = int(rd_cfg.get("pending_polls", 1))
+                for tid, tor in rd_cfg["torrents"].items():
+                    magnet = tor.get("magnet", "")
+                    btih_hex = ""
+                    m_hex = re.search(r"urn:btih:([a-fA-F0-9]{40})(?=&|$)", magnet, re.IGNORECASE)
+                    if m_hex:
+                        btih_hex = m_hex.group(1).lower()
+                    else:
+                        m_b32 = re.search(r"urn:btih:([a-zA-Z2-7]{32})(?=&|$)", magnet, re.IGNORECASE)
+                        if m_b32:
+                            try:
+                                btih_hex = base64.b32decode(m_b32.group(1).upper()).hex().lower()
+                            except Exception:
+                                btih_hex = ""
+                    override_mode = t_modes.get(tid) or t_modes.get("*")
+                    tor_mode = override_mode or tor["mode"]
+                    if tor_mode == "magnet_error":
+                        status, progress, links = "magnet_error", 0, []
+                    elif not tor["selected"]:
+                        status, progress, links = "waiting_files_selection", 0, []
+                    elif tor_mode == "always_pending":
+                        status, progress, links = "downloading", 50, []
+                    elif tor_mode == "pending_then_completed" and tor["polls_after_select"] <= pending_polls:
+                        status, progress, links = "downloading", 45, []
+                    else:
+                        status, progress, links = "downloaded", 100, [f"https://real-debrid.com/d/{tid}"]
+                    items.append({
+                        "id": tid,
+                        "filename": "SNOS-192.mp4",
+                        "hash": btih_hex,
+                        "status": status,
+                        "progress": progress,
+                        "links": links,
+                    })
+            self._send_json(200, items)
+            return
+
         if sub == "/torrents/addMagnet" and method == "POST":
             if default_mode == "http_401":
                 self._send_json(401, {"error": "bad_token"})
@@ -725,22 +776,38 @@ class MockUpstreamHandler(BaseHTTPRequestHandler):
                 self._send_json(429, {"error": "too_many_requests"}, headers={"Retry-After": retry_after})
                 return
             magnet = (form_data.get("magnet") or [""])[0]
+            fail_500 = False
+            tid = ""
             with server.state_lock:
                 rd_cfg = server.scenario["rd"]
-                rd_cfg["next_torrent_seq"] += 1
-                tid = f"rd-tor-{rd_cfg['next_torrent_seq']}"
                 tor_mode = default_mode
+                matched_pat: str | None = None
                 for pat, m in (rd_cfg.get("torrent_modes") or {}).items():
                     if pat in magnet:
                         tor_mode = m
+                        matched_pat = pat
                         break
-                rd_cfg["torrents"][tid] = {
-                    "id": tid,
-                    "magnet": magnet,
-                    "mode": tor_mode,
-                    "selected": False,
-                    "polls_after_select": 0,
-                }
+                if tor_mode == "fail_once_500":
+                    fired = rd_cfg.setdefault("add_magnet_failures_fired", {})
+                    key = matched_pat or magnet
+                    if not fired.get(key):
+                        fired[key] = True
+                        fail_500 = True
+                    else:
+                        tor_mode = default_mode
+                if not fail_500:
+                    rd_cfg["next_torrent_seq"] += 1
+                    tid = f"rd-tor-{rd_cfg['next_torrent_seq']}"
+                    rd_cfg["torrents"][tid] = {
+                        "id": tid,
+                        "magnet": magnet,
+                        "mode": tor_mode,
+                        "selected": False,
+                        "polls_after_select": 0,
+                    }
+            if fail_500:
+                self._send_json(500, {"error": "internal_error"})
+                return
             self._send_json(201, {"id": tid, "uri": f"https://api.real-debrid.com/rest/1.0/torrents/info/{tid}"})
             return
 
