@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io::SeekFrom;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
@@ -26,7 +26,100 @@ use crate::download_store::{
 const DEFAULT_SAFETY_MARGIN_BYTES: u64 = 512 * 1024 * 1024;
 const WRITE_BUF_CAPACITY: usize = 512 * 1024;
 const PROGRESS_TICK_MS: u64 = 250;
+const SPEED_WINDOW_MS: u64 = 3_000;
 static PROBE_SEQ: AtomicU64 = AtomicU64::new(1);
+
+struct SpeedSample {
+    start: Instant,
+    bytes: u64,
+}
+
+pub(crate) struct SpeedEstimator {
+    started_at: Instant,
+    bucket_start: Instant,
+    bucket_bytes: u64,
+    samples: VecDeque<SpeedSample>,
+    window: Duration,
+    bucket_interval: Duration,
+    smoothed_speed_bps: u64,
+}
+
+impl SpeedEstimator {
+    pub(crate) fn new(now: Instant) -> Self {
+        Self::with_window(
+            now,
+            Duration::from_millis(SPEED_WINDOW_MS),
+            Duration::from_millis(PROGRESS_TICK_MS),
+        )
+    }
+
+    pub(crate) fn with_window(now: Instant, window: Duration, bucket_interval: Duration) -> Self {
+        Self {
+            started_at: now,
+            bucket_start: now,
+            bucket_bytes: 0,
+            samples: VecDeque::new(),
+            window,
+            bucket_interval,
+            smoothed_speed_bps: 0,
+        }
+    }
+
+    pub(crate) fn record(&mut self, bytes: u64, now: Instant) -> u64 {
+        self.bucket_bytes = self.bucket_bytes.saturating_add(bytes);
+        let elapsed = now.saturating_duration_since(self.bucket_start);
+        if elapsed >= self.bucket_interval {
+            self.samples.push_back(SpeedSample {
+                start: self.bucket_start,
+                bytes: self.bucket_bytes,
+            });
+            self.bucket_start = now;
+            self.bucket_bytes = 0;
+
+            while self.samples.len() > 1 {
+                let oldest_start = self.samples.front().unwrap().start;
+                if now.saturating_duration_since(oldest_start) > self.window {
+                    self.samples.pop_front();
+                } else {
+                    break;
+                }
+            }
+
+            let window_start = self
+                .samples
+                .front()
+                .map(|s| s.start)
+                .unwrap_or(self.started_at);
+            let span_ms = now
+                .saturating_duration_since(window_start)
+                .as_millis()
+                .max(1) as u128;
+            let total_bytes: u128 = self
+                .samples
+                .iter()
+                .map(|s| s.bytes as u128)
+                .fold(0u128, u128::saturating_add);
+            self.smoothed_speed_bps =
+                (total_bytes.saturating_mul(1000) / span_ms).min(u64::MAX as u128) as u64;
+        } else if self.smoothed_speed_bps == 0 && self.bucket_bytes > 0 {
+            let ms = now
+                .saturating_duration_since(self.started_at)
+                .as_millis()
+                .max(1) as u128;
+            self.smoothed_speed_bps = ((self.bucket_bytes as u128).saturating_mul(1000) / ms)
+                .min(u64::MAX as u128) as u64;
+        }
+        self.smoothed_speed_bps
+    }
+
+    pub(crate) fn eta_secs(&self, remaining_bytes: u64) -> Option<u64> {
+        if remaining_bytes > 0 && self.smoothed_speed_bps > 0 {
+            Some(remaining_bytes / self.smoothed_speed_bps)
+        } else {
+            None
+        }
+    }
+}
 
 pub trait DownloadEventSink: Send + Sync {
     fn emit_progress(&self, ev: DownloadProgressEvent);
@@ -1205,9 +1298,7 @@ impl DownloadManager {
         let mut writer = BufWriter::with_capacity(WRITE_BUF_CAPACITY, file);
         let mut stream = resp.bytes_stream();
         let mut written_total: u64 = initial_bytes;
-        let mut window_start = Instant::now();
-        let mut window_bytes: u64 = 0;
-        let mut current_speed: u64 = 0;
+        let mut speed_estimator = SpeedEstimator::new(Instant::now());
 
         loop {
             tokio::select! {
@@ -1256,24 +1347,10 @@ impl DownloadManager {
 
                             let chunk_len = chunk.len() as u64;
                             written_total = written_total.saturating_add(chunk_len);
-                            window_bytes = window_bytes.saturating_add(chunk_len);
 
-                            let elapsed = window_start.elapsed();
-                            if elapsed >= Duration::from_millis(250) {
-                                let ms = elapsed.as_millis().max(1) as u64;
-                                current_speed = window_bytes.saturating_mul(1000) / ms;
-                                window_start = Instant::now();
-                                window_bytes = 0;
-                            } else if current_speed == 0 && written_total > initial_bytes {
-                                let ms = elapsed.as_millis().max(1) as u64;
-                                current_speed = window_bytes.saturating_mul(1000) / ms;
-                            }
-
-                            let eta = if expected_total > written_total && current_speed > 0 {
-                                Some(expected_total.saturating_sub(written_total) / current_speed)
-                            } else {
-                                None
-                            };
+                            let current_speed = speed_estimator.record(chunk_len, Instant::now());
+                            let remaining = expected_total.saturating_sub(written_total);
+                            let eta = speed_estimator.eta_secs(remaining);
 
                             self.store.mutate_in_memory(|items| {
                                 if let Some(entry) = items.iter_mut().find(|i| i.task_id == item.task_id) {
@@ -2595,5 +2672,100 @@ mod tests {
         assert!(done);
         assert!(*saw_second_without_range.lock().unwrap());
         assert_eq!(fs::read(dl_dir.join("retry416.mp4")).unwrap(), full);
+    }
+
+    #[test]
+    fn speed_estimator_smooths_250ms_spikes_and_stabilizes_eta() {
+        let t0 = Instant::now();
+        let mut est = SpeedEstimator::new(t0);
+        let mb: u64 = 1_000_000;
+
+        // Simulate 4 seconds of alternating 20 MB/s (5 MB/250ms) and 70 MB/s (17.5 MB/250ms).
+        // True average is 45 MB/s; raw 250ms sampling swings between 20 and 70 MB/s.
+        let mut speeds = Vec::new();
+        let mut etas = Vec::new();
+        let remaining = 450 * mb; // ~10s at 45 MB/s
+        for step in 1..=16u64 {
+            let now = t0 + Duration::from_millis(step * 250);
+            let chunk = if step % 2 == 1 { 5 * mb } else { 17_500_000 };
+            let spd = est.record(chunk, now);
+            if step >= 12 {
+                speeds.push(spd);
+                etas.push(est.eta_secs(remaining).unwrap());
+            }
+        }
+
+        for spd in &speeds {
+            assert!(
+                (40 * mb..=50 * mb).contains(spd),
+                "expected smoothed speed near 45 MB/s, got {spd}"
+            );
+        }
+        let min_eta = *etas.iter().min().unwrap();
+        let max_eta = *etas.iter().max().unwrap();
+        assert!(
+            max_eta - min_eta <= 2,
+            "expected stabilized ETA within 2s band, got {etas:?}"
+        );
+    }
+
+    #[test]
+    fn speed_estimator_converges_after_rate_drop_and_handles_boundaries() {
+        let t0 = Instant::now();
+        let mut est = SpeedEstimator::new(t0);
+        let mb: u64 = 1_000_000;
+
+        // Boundary: zero bytes gives 0 speed and None ETA
+        assert_eq!(est.record(0, t0 + Duration::from_millis(50)), 0);
+        assert_eq!(est.eta_secs(100 * mb), None);
+
+        // Initial burst before first 250ms tick still reports immediate non-zero speed
+        let initial = est.record(2 * mb, t0 + Duration::from_millis(100));
+        assert_eq!(initial, 20 * mb);
+        assert_eq!(est.eta_secs(0), None);
+
+        // 3 seconds at 60 MB/s (15 MB per 250ms)
+        for step in 1..=12u64 {
+            let now = t0 + Duration::from_millis(step * 250);
+            let bytes = if step == 1 { 13 * mb } else { 15 * mb };
+            est.record(bytes, now);
+        }
+        let high = est.record(0, t0 + Duration::from_millis(12 * 250));
+        assert!((58 * mb..=62 * mb).contains(&high), "high={high}");
+
+        // Next 3 seconds drop to 10 MB/s (2.5 MB per 250ms); old 60 MB/s samples must age out
+        let mut dropped = 0;
+        for step in 13..=24u64 {
+            let now = t0 + Duration::from_millis(step * 250);
+            dropped = est.record(2_500_000, now);
+        }
+        assert!(
+            (9 * mb..=11 * mb).contains(&dropped),
+            "expected speed to converge to ~10 MB/s after window ages out, got {dropped}"
+        );
+        assert_eq!(est.eta_secs(100 * mb), Some(10));
+    }
+
+    #[test]
+    fn speed_estimator_handles_stall_and_large_byte_counts_without_overflow() {
+        let t0 = Instant::now();
+        let mut est = SpeedEstimator::new(t0);
+        let mb: u64 = 1_000_000;
+
+        // 2 seconds of 50 MB/s
+        for step in 1..=8u64 {
+            est.record(12_500_000, t0 + Duration::from_millis(step * 250));
+        }
+        // 5-second network stall followed by a 1 MB chunk -> old samples pruned, speed drops to ~0.2 MB/s
+        let after_stall = est.record(mb, t0 + Duration::from_millis(7_000));
+        assert!(
+            (180_000..=220_000).contains(&after_stall),
+            "expected post-stall speed near 200 KB/s, got {after_stall}"
+        );
+
+        // Overflow safety on huge byte counts
+        let mut est_big = SpeedEstimator::new(t0);
+        let big = est_big.record(u64::MAX / 2, t0 + Duration::from_millis(250));
+        assert_eq!(big, u64::MAX);
     }
 }

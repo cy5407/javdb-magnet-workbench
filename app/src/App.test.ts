@@ -560,7 +560,7 @@ describe("RD progress table completion time and pending retry", () => {
     });
   });
 
-  it("retries only failed RD rows via 重試失敗項 and single-row 重試 while preserving completed rows", async () => {
+  it("retries only failed RD rows via 批次重試失敗項 and single-row 重試 while preserving completed rows", async () => {
     let attemptH2 = 0;
     const sentHandles: string[] = [];
     handlers.rd_send_magnet = (args) => {
@@ -608,22 +608,22 @@ describe("RD progress table completion time and pending retry", () => {
     await clickNav(RD_NAV);
 
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "重試失敗項（1）" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "批次重試失敗項（1）" })).not.toBeNull();
     });
     expect(sentHandles).toEqual(["h-1", "h-2"]);
 
     // Batch retry failed rows: only h-2 is re-sent; AAA-001 stays completed
-    await fireEvent.click(screen.getByRole("button", { name: "重試失敗項（1）" }));
+    await fireEvent.click(screen.getByRole("button", { name: "批次重試失敗項（1）" }));
     await waitFor(() => {
       expect(sentHandles).toEqual(["h-1", "h-2", "h-2"]);
-      expect(screen.queryByRole("button", { name: "重試失敗項（1）" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "批次重試失敗項（1）" })).not.toBeNull();
     });
 
     // Single-row retry on the failed row: h-2 succeeds and both rows are completed
     await fireEvent.click(screen.getByRole("button", { name: "重試" }));
     await waitFor(() => {
       expect(sentHandles).toEqual(["h-1", "h-2", "h-2", "h-2"]);
-      expect(screen.queryByRole("button", { name: /重試失敗項/ })).toBeNull();
+      expect(screen.queryByRole("button", { name: /批次重試失敗項/ })).toBeNull();
       expect(screen.queryByText(/✓ 完成 2/)).not.toBeNull();
     });
   });
@@ -702,7 +702,7 @@ describe("RD progress table completion time and pending retry", () => {
     await clickNav(RD_NAV);
 
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "重試失敗項（1）" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "批次重試失敗項（1）" })).not.toBeNull();
     });
 
     failSecond = false;
@@ -715,7 +715,7 @@ describe("RD progress table completion time and pending retry", () => {
       });
     };
 
-    await fireEvent.click(screen.getByRole("button", { name: "重試失敗項（1）" }));
+    await fireEvent.click(screen.getByRole("button", { name: "批次重試失敗項（1）" }));
     await waitFor(() => {
       expect(retryCalls).toBe(1);
     });
@@ -755,7 +755,7 @@ describe("RD progress table completion time and pending retry", () => {
     await clickNav(RD_NAV);
 
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "重試失敗項（8）" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "批次重試失敗項（8）" })).not.toBeNull();
     });
 
     const resolvers: Array<(val: unknown) => void> = [];
@@ -766,7 +766,7 @@ describe("RD progress table completion time and pending retry", () => {
       });
     };
 
-    await fireEvent.click(screen.getByRole("button", { name: "重試失敗項（8）" }));
+    await fireEvent.click(screen.getByRole("button", { name: "批次重試失敗項（8）" }));
     await waitFor(() => {
       expect(resolvers.length).toBe(6);
     });
@@ -784,7 +784,7 @@ describe("RD progress table completion time and pending retry", () => {
     await waitFor(() => {
       expect(statusBadges("已完成")).toBe(6);
       expect(statusBadges("失敗")).toBe(2);
-      expect(screen.queryByRole("button", { name: "重試失敗項（2）" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "批次重試失敗項（2）" })).not.toBeNull();
       expect(sendCalls).toBe(14);
       expect(within(rdQueueSection()).getByText("8/8")).not.toBeNull();
     });
@@ -882,7 +882,7 @@ describe("RD progress table completion time and pending retry", () => {
     });
   });
 
-  it("top 重試失敗項 count excludes unknown_handle rows", async () => {
+  it("top 批次重試失敗項 count excludes unknown_handle rows", async () => {
     handlers.rd_send_magnet = async (args) => {
       const { handleId } = args as { handleId: string };
       if (handleId === "h-1") {
@@ -897,13 +897,13 @@ describe("RD progress table completion time and pending retry", () => {
     await clickNav(RD_NAV);
 
     await waitFor(() => {
-      expect(screen.queryByRole("button", { name: "重試失敗項（1）" })).not.toBeNull();
-      expect(screen.queryByRole("button", { name: "重試失敗項（2）" })).toBeNull();
+      expect(screen.queryByRole("button", { name: "批次重試失敗項（1）" })).not.toBeNull();
+      expect(screen.queryByRole("button", { name: "批次重試失敗項（2）" })).toBeNull();
       expect(within(rdQueueSection()).queryByText(/✗ 錯誤 2/)).not.toBeNull();
     });
   });
 
-  it("hides top 重試失敗項 when every failed row is unknown_handle", async () => {
+  it("hides top 批次重試失敗項 when every failed row is unknown_handle", async () => {
     handlers.rd_send_magnet = async () => {
       throw new Error("unknown_handle");
     };
@@ -916,7 +916,99 @@ describe("RD progress table completion time and pending retry", () => {
     await waitFor(() => {
       expect(within(rdQueueSection()).queryByText(/✗ 錯誤 2/)).not.toBeNull();
     });
-    expect(screen.queryByRole("button", { name: /重試失敗項/ })).toBeNull();
+    expect(screen.queryByRole("button", { name: /批次重試失敗項/ })).toBeNull();
+  });
+
+  it("shows disabled 批次重試失敗項 while batch send is still in flight, then enables and retries all failed rows", async () => {
+    const threeItems = [
+      { handle_id: "h-1", magnet_redacted: "magnet:?dn=M1…", name: "AAA-001", deduped: false },
+      { handle_id: "h-2", magnet_redacted: "magnet:?dn=M2…", name: "BBB-002", deduped: false },
+      { handle_id: "h-3", magnet_redacted: "magnet:?dn=M3…", name: "CCC-003", deduped: false },
+    ];
+    handlers.register_magnets = async () => ({ registered: threeItems, invalid: [] });
+
+    let resolveInFlight!: (val: unknown) => void;
+    const sentHandles: string[] = [];
+    let isRetryPhase = false;
+    handlers.rd_send_magnet = async (args) => {
+      const hid = String(args?.handleId ?? "");
+      sentHandles.push(hid);
+      if (!isRetryPhase) {
+        if (hid === "h-1") {
+          return new Promise((resolve) => {
+            resolveInFlight = resolve;
+          });
+        }
+        throw new Error("rd_api_error");
+      }
+      return {
+        status: "completed",
+        torrent_id: `t-${hid}`,
+        name: hid,
+        links: [
+          {
+            original: "magnet:?xt=urn:btih:bbb",
+            download: `https://rd.example/${hid}`,
+            filename: `${hid}.mp4`,
+            filesize: 1,
+            streamable: 0,
+          },
+        ],
+      } satisfies RdSendOutcome;
+    };
+
+    render(App);
+    await quickPaste("magnet:?dn=M1\nmagnet:?dn=M2\nmagnet:?dn=M3");
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /送至 RD/ })).not.toBeNull();
+    });
+    await fireEvent.click(screen.getByRole("button", { name: /送至 RD/ }));
+    await clickNav(RD_NAV);
+
+    // While h-1 is still sending, h-2 and h-3 have failed -> button is visible but disabled
+    await waitFor(() => {
+      const retryBtn = screen.queryByRole("button", {
+        name: "批次重試失敗項（2）",
+      }) as HTMLButtonElement | null;
+      expect(retryBtn).not.toBeNull();
+      expect(retryBtn!.disabled).toBe(true);
+      expect(retryBtn!.title).toBe("等待本次送出完成後可批次重試");
+    });
+
+    // Finish h-1 -> batch send completes, button becomes enabled
+    resolveInFlight({
+      status: "completed",
+      torrent_id: "t-h-1",
+      name: "AAA-001",
+      links: [
+        {
+          original: "magnet:?xt=urn:btih:aaa",
+          download: "https://rd.example/h-1",
+          filename: "AAA-001.mp4",
+          filesize: 1,
+          streamable: 0,
+        },
+      ],
+    } satisfies RdSendOutcome);
+
+    await waitFor(() => {
+      const retryBtn = screen.getByRole("button", {
+        name: "批次重試失敗項（2）",
+      }) as HTMLButtonElement;
+      expect(retryBtn.disabled).toBe(false);
+      expect(retryBtn.title).toBe("");
+    });
+
+    // Click batch retry -> only h-2 and h-3 are re-sent; h-1 stays completed
+    isRetryPhase = true;
+    await fireEvent.click(screen.getByRole("button", { name: "批次重試失敗項（2）" }));
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: /批次重試失敗項/ })).toBeNull();
+      expect(screen.queryByText(/✓ 完成 3/)).not.toBeNull();
+    });
+    expect(sentHandles.filter((h) => h === "h-1")).toHaveLength(1);
+    expect(sentHandles.filter((h) => h === "h-2")).toHaveLength(2);
+    expect(sentHandles.filter((h) => h === "h-3")).toHaveLength(2);
   });
 });
 
