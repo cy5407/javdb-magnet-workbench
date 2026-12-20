@@ -225,7 +225,7 @@ App.svelte::sendSelectedToRd (click "送出已勾選") (app/src/App.svelte:1021)
             │             ├── on waiting_files_selection → _select_files_during_wait
             │             │   └── pick_files (smart | video | largest | all)
             │             │       └── _extract_code / _filename_matches_code
-            │             │   └── select_files
+            │             │   └── select_files (5xx bounded retry: 3x, 1/2/4s; on exhausted → on_bad_torrent + delete_torrent + rebuild once)
             │             └── downloaded → _collect_links → { status: "completed", links }
             │                 else → _build_pending_result → { status: "pending", ... }
             │         └── rd_outcome_log.log_send
@@ -244,7 +244,7 @@ App.svelte::retryAllPending  (~90 lines)         (app/src/App.svelte)
         │   ├── SidecarManager::request("rd_check_pending", ...)
         │   │   ↓ sidecar.exe (rd_executor max_workers=12)
         │   │   sidecar.py::cmd_rd_check_pending (state.lock snapshot + RealDebridSessionPool)
-        │   │   └── realdebrid.RealDebrid.check_torrent
+        │   │   └── realdebrid.RealDebrid.check_torrent (select_files 5xx retries; no delete_torrent; rd_select_files_failed blacklists id)
         │   │   → { status: "completed" | "pending" | "missing" }
         │   └── Rust persists via spawn_blocking:
         │       completed → PendingStore::get_code → best-effort DownloadManager::ingest_rd_links → download_queue.json + emit("download://state") → PendingStore::remove;

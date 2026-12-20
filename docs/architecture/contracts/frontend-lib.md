@@ -1473,14 +1473,14 @@ the raw code.
 - Params: `code: string` — e.g. `"rd_no_token"`, `"rd_token_format_invalid"` (Rust
   `secret_store::RD_TOKEN_FORMAT_ERR`, from `rd_save_token` / `rd_test_token`),
   `"rd_token_invalid"`, `"rd_premium_required"`,
-  `"rd_rate_limited"`, `"rd_magnet_error"`, `"rd_download_failed"`, `"rd_torrent_missing"`,
+  `"rd_rate_limited"`, `"rd_magnet_error"`, `"rd_download_failed"`, `"rd_select_files_failed"`, `"rd_torrent_missing"`,
   `"rd_api_error"`, `"unknown_handle"`, `"rd_internal"`.
 - Returns: `string` — zh-Hant message.
 - Side effects: none.
 - Errors: none.
 - Async: no.
 
-**Known codes & messages** (verbatim, [rdSender.ts:360-385](app/src/lib/rdSender.ts:360)):
+**Known codes & messages** (verbatim, [rdSender.ts:418-447](app/src/lib/rdSender.ts:418)):
 
 | Code | Message |
 |------|---------|
@@ -1491,6 +1491,7 @@ the raw code.
 | `rd_rate_limited` | Real-Debrid 速率限制，請稍後再試 |
 | `rd_magnet_error` | 磁力解析失敗（RD 無法處理此磁力） |
 | `rd_download_failed` | Real-Debrid 下載失敗 |
+| `rd_select_files_failed` | RD 選檔失敗（伺服器 500，請稍後重試） |
 | `rd_torrent_missing` | RD 上找不到此 torrent（可能已被刪除） |
 | `rd_api_error` | Real-Debrid API 錯誤 |
 | `unknown_handle` | 磁力 handle 過期，請重新擷取 |

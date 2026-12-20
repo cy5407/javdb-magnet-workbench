@@ -431,6 +431,8 @@ export function rdErrorMessage(code: string): string {
       return "磁力解析失敗（RD 無法處理此磁力）";
     case "rd_download_failed":
       return "Real-Debrid 下載失敗";
+    case "rd_select_files_failed":
+      return "RD 選檔失敗（伺服器 500，請稍後重試）";
     case "rd_torrent_missing":
       return "RD 上找不到此 torrent（可能已被刪除）";
     case "rd_api_error":

@@ -37,10 +37,16 @@ _TERMINAL_RD_STATUSES = frozenset({"error", "magnet_error", "virus", "dead"})
 
 
 MAX_RETRY_AFTER_SECONDS = 10
+SELECT_FILES_5XX_MAX_RETRIES = 3
+_SELECT_FILES_5XX_BACKOFFS = (1.0, 2.0, 4.0)
+_REBUILD_MIN_REMAINING_SECS = 5.0
+_HTTP_5XX_MSG_RX = re.compile(r"^HTTP 5\d\d\b")
 
 
 class RealDebridError(Exception):
-    pass
+    def __init__(self, message: str = "", *, status_code: Optional[int] = None):
+        super().__init__(message)
+        self.status_code = status_code
 
 
 class RealDebridSessionPool:
@@ -329,13 +335,13 @@ class RealDebrid:
         """非 2xx 一律轉成 RealDebridError；401/403 給出特定訊息。"""
         if resp.status_code == 401:
             logger.error("API token 無效或已過期")
-            raise RealDebridError("API token 無效或已過期")
+            raise RealDebridError("API token 無效或已過期", status_code=resp.status_code)
         if resp.status_code == 403:
             logger.error("帳號權限不足")
-            raise RealDebridError("帳號權限不足（需要 Premium 會員）")
+            raise RealDebridError("帳號權限不足（需要 Premium 會員）", status_code=resp.status_code)
         if 300 <= resp.status_code < 400:
             logger.error(f"HTTP {resp.status_code}: unexpected redirect")
-            raise RealDebridError(f"HTTP {resp.status_code}: unexpected redirect")
+            raise RealDebridError(f"HTTP {resp.status_code}: unexpected redirect", status_code=resp.status_code)
         if resp.ok:
             return
         msg = None
@@ -351,7 +357,7 @@ class RealDebrid:
         if msg is None:
             msg = "API error"
         logger.error(f"HTTP {resp.status_code}: {msg}")
-        raise RealDebridError(f"HTTP {resp.status_code}: {msg}")
+        raise RealDebridError(f"HTTP {resp.status_code}: {msg}", status_code=resp.status_code)
 
     @staticmethod
     def _log_torrent_info_summary(result) -> None:
@@ -407,9 +413,58 @@ class RealDebrid:
     def torrent_info(self, torrent_id: str) -> dict:
         return self._request("GET", f"/torrents/info/{torrent_id}")
 
+    @staticmethod
+    def _is_5xx_error(exc: RealDebridError) -> bool:
+        if exc.status_code is not None:
+            return 500 <= exc.status_code < 600
+        return bool(_HTTP_5XX_MSG_RX.match(str(exc)))
+
+    @staticmethod
+    def _is_select_files_5xx(exc: RealDebridError) -> bool:
+        if exc.status_code is not None:
+            return 500 <= exc.status_code < 600
+        msg = str(exc)
+        return bool(_HTTP_5XX_MSG_RX.match(msg)) or msg.startswith("RD 選檔失敗 (")
+
     def select_files(self, torrent_id: str, file_ids: list[int] | str = "all"):
         files_param = file_ids if isinstance(file_ids, str) else ",".join(str(i) for i in file_ids)
-        self._request("POST", f"/torrents/selectFiles/{torrent_id}", data={"files": files_param})
+        path = f"/torrents/selectFiles/{torrent_id}"
+        payload = {"files": files_param}
+        for attempt in range(SELECT_FILES_5XX_MAX_RETRIES + 1):
+            try:
+                self._request("POST", path, data=payload)
+                return
+            except RealDebridError as exc:
+                if not self._is_5xx_error(exc):
+                    raise
+                if attempt >= SELECT_FILES_5XX_MAX_RETRIES:
+                    logger.error(
+                        "RD 選檔 5xx 重試 %d 次仍失敗: %s",
+                        SELECT_FILES_5XX_MAX_RETRIES,
+                        torrent_id,
+                    )
+                    raise RealDebridError(f"RD 選檔失敗 ({exc})", status_code=exc.status_code) from exc
+                wait_s = _SELECT_FILES_5XX_BACKOFFS[attempt]
+                dl = self.deadline
+                if dl is not None:
+                    remaining = dl - time.monotonic()
+                    if remaining <= 0 or wait_s >= remaining:
+                        logger.error(
+                            "RD 選檔 5xx 剩餘時間不足以重試 (%.2fs < %.2fs): %s",
+                            remaining,
+                            wait_s,
+                            torrent_id,
+                        )
+                        raise RealDebridError(f"RD 選檔失敗 ({exc})", status_code=exc.status_code) from exc
+                logger.warning(
+                    "RD 選檔遭遇伺服器錯誤 (%s)，等待 %.1fs 後重試（第 %d/%d 次）: %s",
+                    exc,
+                    wait_s,
+                    attempt + 1,
+                    SELECT_FILES_5XX_MAX_RETRIES,
+                    torrent_id,
+                )
+                time.sleep(wait_s)
 
     def delete_torrent(self, torrent_id: str):
         try:
@@ -524,6 +579,7 @@ class RealDebrid:
         progress: Optional[Callable[[str], None]] = None,
         observer: Optional[Callable[[str], None]] = None,
         existing_torrents: Optional[dict[str, dict]] = None,
+        on_bad_torrent: Optional[Callable[[str], None]] = None,
     ) -> dict:
         """加磁力 → 選檔案 → 等待 cache_wait 秒 → 判定快取狀態
 
@@ -540,6 +596,9 @@ class RealDebrid:
         callback 而不是擴充回傳 dict：回傳值會經 sidecar → Rust 的 tagged enum
         反序列化，而 Rust 在開發機上編不過，改回傳結構等於交付無法驗證的東西。
         observer 丟出的例外一律吞掉，記錄失敗不得影響送出。
+
+        `on_bad_torrent` 是選檔 5xx 耗盡導致某個 torrent_id 被棄用時的通知 callback，
+        丟出的例外同樣吞掉。
         """
         def observe(status: str):
             if observer and status:
@@ -548,10 +607,27 @@ class RealDebrid:
                 except Exception:
                     pass
 
+        def mark_bad_torrent(bad_id: str) -> None:
+            if on_bad_torrent and bad_id:
+                try:
+                    on_bad_torrent(bad_id)
+                except Exception:
+                    pass
+
         def log(msg: str):
             logger.info(msg)
             if progress:
                 progress(msg)
+
+        rebuilt = False
+
+        def can_rebuild() -> bool:
+            if rebuilt:
+                return False
+            dl = self.deadline
+            if dl is None:
+                return True
+            return dl - time.monotonic() > _REBUILD_MIN_REMAINING_SECS
 
         magnet_hash = self._extract_magnet_hash(magnet)
         logger.info(f"=== 開始處理磁力 [{magnet_hash}] ===")
@@ -628,10 +704,25 @@ class RealDebrid:
                             files_selected = cur_status != "waiting_files_selection"
                             observe(cur_status)
                             if cur_status == "waiting_files_selection":
-                                self._select_files_during_wait(
-                                    torrent_id, reused_info, strategy, magnet, log
-                                )
-                                files_selected = True
+                                try:
+                                    self._select_files_during_wait(
+                                        torrent_id, reused_info, strategy, magnet, log
+                                    )
+                                    files_selected = True
+                                except RealDebridError as exc:
+                                    if not self._is_select_files_5xx(exc):
+                                        raise
+                                    mark_bad_torrent(torrent_id)
+                                    self.delete_torrent(torrent_id)
+                                    if not can_rebuild():
+                                        raise
+                                    rebuilt = True
+                                    files_selected = False
+                                    log("既有 torrent 選檔失敗 (5xx)，刪除後重新建立磁力...")
+                                    torrent_id = None
+                                    info = None
+                                    last_status = ""
+                                    last_progress = 0
 
         if torrent_id is None:
             log("新增磁力...")
@@ -642,7 +733,7 @@ class RealDebrid:
         deadline = time.time() + cache_wait
         poll_count = 0
 
-        while time.time() < deadline:
+        while time.time() < deadline and (self.deadline is None or time.monotonic() < self.deadline):
             info = self.torrent_info(torrent_id)
             last_status = info.get("status", "")
             last_progress = info.get("progress", 0)
@@ -651,9 +742,25 @@ class RealDebrid:
             self._raise_if_terminal_failure(torrent_id, last_status, info)
 
             if last_status == "waiting_files_selection" and not files_selected:
-                self._select_files_during_wait(torrent_id, info, strategy, magnet, log)
-                files_selected = True
-                continue
+                try:
+                    self._select_files_during_wait(torrent_id, info, strategy, magnet, log)
+                    files_selected = True
+                    continue
+                except RealDebridError as exc:
+                    if not self._is_select_files_5xx(exc):
+                        raise
+                    mark_bad_torrent(torrent_id)
+                    self.delete_torrent(torrent_id)
+                    if not can_rebuild():
+                        raise
+                    rebuilt = True
+                    files_selected = False
+                    log("選檔失敗 (5xx)，刪除後重新建立磁力...")
+                    torrent_id = self.add_magnet(magnet)
+                    logger.info(f"重建取得 torrent id: {torrent_id}")
+                    deadline = time.time() + cache_wait
+                    poll_count = 0
+                    continue
 
             if last_status == "downloaded":
                 log("已快取，取得下載連結")

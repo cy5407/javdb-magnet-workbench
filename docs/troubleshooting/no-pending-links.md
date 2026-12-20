@@ -12,6 +12,7 @@
 2. `cache_wait_seconds` 設太短，**RD 還在判定就被本機放棄**
 3. RD 遲遲沒把 magnet 轉成檔案清單（`magnet_conversion` 卡住，常見於 seeder 很少的磁力），cache_wait 內連選檔都來不及
 4. RD Premium 過期 → HTTP 403 全失敗（這會走 error 不是 pending；詳見 [rd-token.md](rd-token.md)）
+5. RD `selectFiles` 回傳 HTTP 500 → 會走 error（`rd_select_files_failed`：「RD 選檔失敗（伺服器 500，請稍後重試）」），不是 pending。`rd_send_magnet` 會先做最多 3 次退避重試（`1/2/4s`），仍失敗則刪除壞 torrent 並重建一次，同時在目前 session 的記憶體黑名單排除該 `torrent_id`（600 秒 TTL）；若仍失敗，可稍後點該列單筆重試。`rd_check_pending` 同樣重試 3 次但**不會**刪除 pending torrent（沒有 magnet 原文無法重建），可稍後再查或到 RD 後台手動處理。
 
 ## 檢查
 

@@ -733,6 +733,12 @@ describe("rdErrorMessage", () => {
     expect(rdErrorMessage("rd_internal")).toContain("sidecar");
   });
 
+  it("maps rd_select_files_failed to localized 500 message", () => {
+    const msg = rdErrorMessage("rd_select_files_failed");
+    expect(msg).toContain("選檔失敗");
+    expect(msg).toContain("500");
+  });
+
   it("falls through unknown codes with the raw code embedded", () => {
     expect(rdErrorMessage("zzz_unknown_code")).toContain("zzz_unknown_code");
   });

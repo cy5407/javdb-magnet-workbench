@@ -1533,6 +1533,203 @@ class RdSendMagnet(unittest.TestCase):
         self.assertIsNone(state.rd_torrents_cache)
         self.assertEqual(fake.process_magnet.call_args.kwargs["existing_torrents"], {})
 
+    def test_classify_rd_error_select_files_500(self):
+        self.assertEqual(
+            sd._classify_rd_error("RD 選檔失敗 (HTTP 500: internal_error)"),
+            "rd_select_files_failed",
+        )
+        self.assertEqual(
+            sd._classify_rd_error("HTTP 500: internal_error"),
+            "rd_api_error",
+        )
+        self.assertEqual(
+            sd._classify_rd_error("HTTP 429: too_many_requests"),
+            "rd_rate_limited",
+        )
+        self.assertEqual(
+            sd._classify_rd_error("RD 選檔失敗 (HTTP 429: rate limit)"),
+            "rd_rate_limited",
+        )
+
+    def test_rd_send_magnet_maps_select_files_error_and_blacklists_bad_torrent(self):
+        from realdebrid import RealDebridError
+
+        btih = "0123456789abcdef0123456789abcdef01234567"
+        state = _rd_state()
+        state.magnets["h-1"] = f"magnet:?xt=urn:btih:{btih}&dn=A"
+        calls = []
+
+        class FakeClient:
+            def __init__(self):
+                self.list_calls = 0
+
+            def list_torrents(self, limit=250):
+                self.list_calls += 1
+                return [
+                    {"id": "T-BAD", "hash": btih, "status": "waiting_files_selection"},
+                ]
+
+            def process_magnet(
+                self, magnet, strategy="smart", cache_wait=15,
+                observer=None, existing_torrents=None, on_bad_torrent=None,
+            ):
+                calls.append(dict(existing_torrents or {}))
+                if len(calls) == 1:
+                    self.assert_cb = callable(on_bad_torrent)
+                    if on_bad_torrent is not None:
+                        on_bad_torrent("T-BAD")
+                    raise RealDebridError("RD 選檔失敗 (HTTP 500: internal_error)")
+                return {
+                    "status": "completed",
+                    "torrent_id": "T-GOOD",
+                    "name": "A.mp4",
+                    "links": [],
+                }
+
+            def close(self):
+                pass
+
+        fake = FakeClient()
+        with mock.patch.object(sd, "_rd_client", return_value=fake):
+            r1 = _call(state, {"cmd": "rd_send_magnet", "request_id": "r1", "handle_id": "h-1"})
+            self.assertFalse(r1["ok"])
+            self.assertEqual(r1["error"]["code"], "rd_select_files_failed")
+            self.assertIn("T-BAD", state.rd_bad_torrent_ids)
+            # Cache hit path must exclude T-BAD
+            r2 = _call(state, {"cmd": "rd_send_magnet", "request_id": "r2", "handle_id": "h-1"})
+            self.assertTrue(r2["ok"])
+            self.assertNotIn(btih, calls[1])
+
+            # Force cache expiry -> fresh list_torrents still returns T-BAD, must still be excluded
+            state.rd_torrents_cache_ts = 0.0
+            r3 = _call(state, {"cmd": "rd_send_magnet", "request_id": "r3", "handle_id": "h-1"})
+            self.assertTrue(r3["ok"])
+            self.assertGreaterEqual(fake.list_calls, 2)
+            self.assertNotIn(btih, calls[2])
+
+    def test_rd_bad_torrent_ids_cleared_on_token_change(self):
+        state = _rd_state(token="A" * 52)
+        state.rd_bad_torrent_ids["T-BAD-1"] = 10**12
+        # Same token preserves bad list
+        _call(state, {"cmd": "rd_set_token", "request_id": "r0", "token": "A" * 52})
+        self.assertIn("T-BAD-1", state.rd_bad_torrent_ids)
+        # Changing token clears bad list
+        _call(state, {"cmd": "rd_set_token", "request_id": "r1", "token": "B" * 52})
+        self.assertEqual(state.rd_bad_torrent_ids, {})
+        # Clearing token clears bad list
+        state.rd_bad_torrent_ids["T-BAD-2"] = 10**12
+        _call(state, {"cmd": "rd_set_token", "request_id": "r2", "token": ""})
+        self.assertEqual(state.rd_bad_torrent_ids, {})
+        # Handshake token change clears bad list
+        state.rd_token = "C" * 52
+        state.rd_bad_torrent_ids["T-BAD-3"] = 10**12
+        _call(state, {
+            "cmd": "handshake", "request_id": "r3",
+            "cookies": "", "rd_token": "D" * 52, "settings": {}, "paths": {},
+        })
+        self.assertEqual(state.rd_bad_torrent_ids, {})
+
+    def test_rd_send_magnet_skips_on_bad_torrent_when_process_magnet_does_not_accept_it(self):
+        btih = "0123456789abcdef0123456789abcdef01234567"
+        state = _rd_state()
+        state.magnets["h-1"] = f"magnet:?xt=urn:btih:{btih}&dn=A"
+        calls = []
+
+        class FakeNoCallback:
+            def list_torrents(self, limit=250):
+                return [{"id": "T-1", "hash": btih, "status": "downloaded"}]
+
+            def process_magnet(
+                self, magnet, strategy="smart", cache_wait=15,
+                observer=None, existing_torrents=None,
+            ):
+                calls.append({"existing_torrents": dict(existing_torrents or {})})
+                return {
+                    "status": "completed",
+                    "torrent_id": "T-1",
+                    "name": "A.mp4",
+                    "links": [],
+                }
+
+            def close(self):
+                pass
+
+        with mock.patch.object(sd, "_rd_client", return_value=FakeNoCallback()):
+            resp = _call(state, {"cmd": "rd_send_magnet", "request_id": "r1", "handle_id": "h-1"})
+        self.assertTrue(resp["ok"], resp)
+        self.assertEqual(len(calls), 1)
+        self.assertIn(btih, calls[0]["existing_torrents"])
+
+        # Fake that DOES accept on_bad_torrent and raises an internal TypeError
+        # must NOT be retried (would risk duplicate addMagnet).
+        internal_calls = []
+
+        class FakeInternalTypeError:
+            def process_magnet(
+                self, magnet, strategy="smart", cache_wait=15,
+                observer=None, existing_torrents=None, on_bad_torrent=None,
+            ):
+                internal_calls.append(callable(on_bad_torrent))
+                raise TypeError("internal bug inside process_magnet")
+
+            def close(self):
+                pass
+
+        with mock.patch.object(sd, "_rd_client", return_value=FakeInternalTypeError()):
+            resp2 = _call(state, {"cmd": "rd_send_magnet", "request_id": "r2", "handle_id": "h-1"})
+        self.assertFalse(resp2["ok"])
+        self.assertEqual(resp2["error"]["code"], sd._RD_ERR_INTERNAL)
+        self.assertEqual(internal_calls, [True])
+
+    def test_rd_bad_torrent_ids_ttl_max_size_and_cache_hit_filter(self):
+        import time
+
+        btih_bad = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        btih_good = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        state = _rd_state()
+        now = time.monotonic()
+        # Pre-seed cache with T-BAD and T-GOOD directly to verify cache-hit filter
+        # independently of _mark_rd_torrent_bad eviction.
+        state.rd_torrents_cache = {
+            btih_bad: {"id": "T-BAD", "hash": btih_bad, "status": "waiting_files_selection"},
+            btih_good: {"id": "T-GOOD", "hash": btih_good, "status": "downloaded"},
+        }
+        state.rd_torrents_cache_ts = now
+        state.rd_bad_torrent_ids["T-BAD"] = now + 60.0
+        state.rd_bad_torrent_ids["T-EXPIRED"] = now - 1.0
+
+        fake = mock.MagicMock()
+        existing = sd._get_rd_existing_torrents(state, fake)
+        self.assertNotIn(btih_bad, existing)
+        self.assertIn(btih_good, existing)
+        self.assertNotIn("T-EXPIRED", state.rd_bad_torrent_ids)
+        fake.list_torrents.assert_not_called()
+
+        # Max size cap (512)
+        for i in range(sd._RD_BAD_TORRENT_MAX_SIZE + 5):
+            sd._mark_rd_torrent_bad(state, f"T-{i}")
+        self.assertLessEqual(len(state.rd_bad_torrent_ids), sd._RD_BAD_TORRENT_MAX_SIZE)
+        self.assertIn(f"T-{sd._RD_BAD_TORRENT_MAX_SIZE + 4}", state.rd_bad_torrent_ids)
+
+    def test_rd_mark_bad_torrent_evicts_bad_entry_from_cache_without_dropping_healthy_same_hash(self):
+        import time
+
+        btih = "cccccccccccccccccccccccccccccccccccccccc"
+        state = _rd_state()
+        state.rd_torrents_cache = {
+            btih: {"id": "T-HEALTHY", "hash": btih, "status": "downloaded"},
+        }
+        state.rd_torrents_cache_ts = time.monotonic()
+        sd._mark_rd_torrent_bad(state, "T-BAD", btih=btih)
+        self.assertIn("T-BAD", state.rd_bad_torrent_ids)
+        self.assertIn(btih, state.rd_torrents_cache)
+        # Now when cache actually holds T-BAD, it must be evicted
+        state.rd_torrents_cache[btih] = {
+            "id": "T-BAD", "hash": btih, "status": "waiting_files_selection",
+        }
+        sd._mark_rd_torrent_bad(state, "T-BAD", btih=btih)
+        self.assertNotIn(btih, state.rd_torrents_cache)
+
 
 class RdCheckPending(unittest.TestCase):
     def test_no_token(self):
@@ -1618,6 +1815,25 @@ class RdCheckPending(unittest.TestCase):
                                   "torrent_id": "ABC"})
         self.assertFalse(resp["ok"])
         self.assertEqual(resp["error"]["code"], sd._RD_ERR_AUTH)
+
+    def test_rd_check_pending_select_files_error_returns_code_and_blacklists(self):
+        from realdebrid import RealDebridError
+
+        btih = "dddddddddddddddddddddddddddddddddddddddd"
+        state = _rd_state()
+        state.rd_torrents_cache = {
+            btih: {"id": "T-PEND-BAD", "hash": btih, "status": "waiting_files_selection"},
+        }
+        fake = mock.MagicMock()
+        fake.check_torrent.side_effect = RealDebridError("RD 選檔失敗 (HTTP 500: internal_error)")
+        with mock.patch.object(sd, "_rd_client", return_value=fake):
+            resp = _call(state, {
+                "cmd": "rd_check_pending", "request_id": "r", "torrent_id": "T-PEND-BAD",
+            })
+        self.assertFalse(resp["ok"])
+        self.assertEqual(resp["error"]["code"], "rd_select_files_failed")
+        self.assertIn("T-PEND-BAD", state.rd_bad_torrent_ids)
+        self.assertNotIn(btih, state.rd_torrents_cache)
 
     def test_internal_exception_redacted(self):
         # Non-RD exception → rd_internal envelope with body redacted.

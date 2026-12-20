@@ -287,9 +287,9 @@ Real-Debrid REST client. All HTTP calls go through `RealDebrid._request`.
 
 ---
 
-### `class RealDebridError(Exception)`  *([realdebrid.py:29](../../../realdebrid.py#L29))*
+### `class RealDebridError(Exception)`  *([realdebrid.py:46](../../../realdebrid.py#L46))*
 
-Tagged exception for all RD client failures (auth, permission, rate-limit, budget exhaustion, HTTP error, missing files, etc.).
+Tagged exception for all RD client failures (auth, permission, rate-limit, budget exhaustion, HTTP error, missing files, etc.). `__init__(self, message: str = "", *, status_code: Optional[int] = None)` stores the optional HTTP `status_code` on `self.status_code`.
 
 ---
 
@@ -369,9 +369,9 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 **Calls**: `_parse_retry_after`, `time.sleep`, `_request`.
 
-#### `_raise_for_status(resp)`  *([realdebrid.py:315](../../../realdebrid.py#L315), staticmethod)*
+#### `_raise_for_status(resp)`  *([realdebrid.py:334](../../../realdebrid.py#L334), staticmethod)*
 
-**Purpose**: Map non-2xx responses to the `RealDebridError` messages listed under `_request`.
+**Purpose**: Map non-2xx responses to the `RealDebridError` messages listed under `_request`, passing `status_code=resp.status_code` on 401, 403, 3xx, and other non-2xx responses.
 
 ---
 
@@ -421,27 +421,28 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `select_files(self, torrent_id, file_ids="all")`  *([realdebrid.py:375](../../../realdebrid.py#L375))*
+#### `select_files(self, torrent_id, file_ids="all")`  *([realdebrid.py:429](../../../realdebrid.py#L429))*
 
-**Purpose**: POST `/torrents/selectFiles/{id}` with comma-joined ids (or literal `"all"`).
+**Purpose**: POST `/torrents/selectFiles/{id}` with comma-joined ids (or literal `"all"`), with bounded 5xx retries (kept local to `select_files` rather than `_request` so non-idempotent POST endpoints stay unretried).
 
 **Contract**:
 - Params: `file_ids: list[int] | str = "all"` — list → joined; a string passes through.
 - Returns: `None` (204).
+- 5xx retry policy: constants `SELECT_FILES_5XX_MAX_RETRIES = 3`, `_SELECT_FILES_5XX_BACKOFFS = (1.0, 2.0, 4.0)`, `_HTTP_5XX_MSG_RX = re.compile(r"^HTTP 5\d\d\b")`. `_is_5xx_error(exc)` ([realdebrid.py:417](../../../realdebrid.py#L417)) checks `500 <= exc.status_code < 600` when `status_code` is set, falling back to `_HTTP_5XX_MSG_RX.match(str(exc))`. Before each `time.sleep(wait_s)`, checks `self.deadline`; if `remaining <= 0` or `wait_s >= remaining`, aborts retrying immediately.
 - Side effects: network; mutates RD-side torrent state.
-- Raises: from `_request`.
+- Raises: non-5xx errors (including 4xx) raise immediately without retry. When 5xx retries are exhausted or aborted by `self.deadline`, raises `RealDebridError(f"RD 選檔失敗 ({exc})", status_code=exc.status_code) from exc`.
 
 **Called by**: `_select_files_during_wait` (inside `process_magnet`), [`check_torrent`](#check_torrentself-torrent_id-strategysmart-magnet---dict--realdebridpy468).
 
 ---
 
-#### `delete_torrent(self, torrent_id)`  *([realdebrid.py:379](../../../realdebrid.py#L379))*
+#### `delete_torrent(self, torrent_id)`  *([realdebrid.py:469](../../../realdebrid.py#L469))*
 
 **Purpose**: DELETE `/torrents/delete/{id}`; swallows errors.
 
-**Contract**: Never raises (catches `RealDebridError`, logs a WARNING). Used on `magnet_error` / `error` / nothing-to-pick submissions.
+**Contract**: Never raises (catches `RealDebridError`, logs a WARNING). Used on `magnet_error` / `error` / nothing-to-pick submissions and on `select_files` 5xx failures inside `process_magnet`.
 
-**Called by**: `_raise_if_terminal_failure` and `_select_files_during_wait` (both inside `process_magnet`).
+**Called by**: `_raise_if_terminal_failure`, `_select_files_during_wait`, and `process_magnet` (on `_is_select_files_5xx`).
 
 ---
 
@@ -521,9 +522,9 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
 
 ---
 
-#### `process_magnet(self, magnet, strategy="smart", cache_wait=15, progress=None, observer=None) -> dict`  *([realdebrid.py:484](../../../realdebrid.py#L484))*
+#### `process_magnet(self, magnet, strategy="smart", cache_wait=15, progress=None, observer=None, existing_torrents=None, on_bad_torrent=None) -> dict`  *([realdebrid.py:574](../../../realdebrid.py#L574))*
 
-**Purpose**: End-to-end flow: add magnet → poll until `waiting_files_selection` → call `pick_files`+`select_files` → poll until the `cache_wait` budget (wall clock, `time.time()`) is exhausted. If RD returns `downloaded`, collect unrestricted links. Otherwise, leave the torrent on RD and return `pending`.
+**Purpose**: End-to-end flow: reuse matching torrent (when provided) or add magnet → poll until `waiting_files_selection` → call `pick_files`+`select_files` → poll until the `cache_wait` budget (wall clock, `time.time()`) is exhausted (also bounded by `self.deadline` via `time.monotonic()`). If RD returns `downloaded`, collect unrestricted links. Otherwise, leave the torrent on RD and return `pending`.
 
 **Contract**:
 - Params:
@@ -532,40 +533,46 @@ Tagged exception for all RD client failures (auth, permission, rate-limit, budge
   - `cache_wait: int = 15` — max seconds to wait for a `downloaded` verdict.
   - `progress: Optional[Callable[[str], None]]` — UI status callback (also gets `logger.info`).
   - `observer: Optional[Callable[[str], None]]` — pure-observation callback fired with the raw RD `status` on every poll, so a caller can record the transition trail. Added for `rd_outcome_log`: the returned dict only carries the terminal status, which cannot distinguish "queued behind other downloads" from "actively downloading". Deliberately a callback rather than an extra return field — the return value crosses sidecar → Rust's tagged `RdSendOutcome` enum, and Rust cannot be compiled on the dev machine, so changing that shape would mean shipping something unverifiable. Exceptions raised by `observer` are swallowed: recording must never fail a send.
+  - `existing_torrents: Optional[dict[str, dict]] = None` — optional `hash.lower() -> torrent` map for reusing an existing RD torrent.
+  - `on_bad_torrent: Optional[Callable[[str], None]] = None` — callback invoked with `torrent_id` when `select_files` 5xx retries are exhausted and that torrent is discarded. Exceptions raised by `on_bad_torrent` are swallowed.
 - Returns: dict with shape
   - completed → `{"status": "completed", "name", "torrent_id", "links": [...]}`
   - pending → `{"status": "pending", "name", "torrent_id", "progress", "rd_status", "files_selected"}`
 - Side effects:
-  - Network: `add_magnet`, repeated `torrent_info`, `select_files`, `unrestrict_link`s.
+  - Network: `add_magnet`, repeated `torrent_info`, `select_files`, `delete_torrent` (on terminal failure or `select_files` 5xx), `unrestrict_link`s.
+  - On `select_files` 5xx (detected by `_is_select_files_5xx` [realdebrid.py:423](../../../realdebrid.py#L423): `500 <= status_code < 600` when set, else `_HTTP_5XX_MSG_RX` or prefix `"RD 選檔失敗 ("`) in either the reused `waiting_files_selection` path or the main poll loop: calls `on_bad_torrent(torrent_id)` → `delete_torrent(torrent_id)`. If not yet rebuilt and `self.deadline` is `None` or has `> _REBUILD_MIN_REMAINING_SECS` (`5.0` s) left, rebuilds **at most once** (reused path clears `torrent_id = None` to fall into `add_magnet`; poll-loop path calls `add_magnet` immediately and resets `deadline = time.time() + cache_wait` and `poll_count = 0`). Otherwise re-raises.
   - Calls `progress(msg)` from the same thread.
-  - Sleeps `0.4` s, then `0.8` s, then `1.5` s, then `2.5` s between subsequent polls (no sleep right after selecting files); the loop runs for up to `cache_wait` seconds plus the in-flight request (each request is additionally bounded by `self.deadline`).
+  - Sleeps `0.4` s, then `0.8` s, then `1.5` s, then `2.5` s between subsequent polls (no sleep right after selecting files); the loop runs while `time.time() < deadline and (self.deadline is None or time.monotonic() < self.deadline)`.
   - Logs `=== 開始處理磁力 [<btih first 8>] ===` … `=== … 已快取/待處理 ===`.
 - Raises:
   - `RealDebridError("磁力解析失敗: <filename>")` on `status=="magnet_error"` (after `delete_torrent`).
   - `RealDebridError("下載失敗")` on `status=="error"` (after `delete_torrent`).
   - `RealDebridError("沒有可選的檔案")` if `pick_files` returns empty (after `delete_torrent`).
+  - `RealDebridError("RD 選檔失敗 (...)")` when `select_files` 5xx exhausts retries and rebuild is already used or insufficient deadline remains (after `on_bad_torrent` and `delete_torrent`).
   - Pass-through from sub-calls.
 - Threading: blocking; called from worker threads in GUI.
 
 **Calls**:
-- internal: `_extract_magnet_hash` (:401), `add_magnet`, `torrent_info`, `_raise_if_terminal_failure` (:409 → `delete_torrent`), `_select_files_during_wait` (:426 → `pick_files`, `select_files`, `delete_torrent`, `_format_picked_names`), `_collect_links`, `_build_pending_result` (:446).
-- external: `time.time`, `time.sleep`.
+- internal: `_extract_magnet_hash`, `_is_select_files_5xx`, `add_magnet`, `torrent_info`, `_raise_if_terminal_failure` (→ `delete_torrent`), `_select_files_during_wait` (→ `pick_files`, `select_files`, `delete_torrent`, `_format_picked_names`), `delete_torrent`, `_collect_links`, `_build_pending_result`.
+- external: `time.time`, `time.monotonic`, `time.sleep`.
 
-**Called by**: `RDDialog.worker` (in retired GUI); sidecar's `cmd_rd_send_magnet` (passes `observer=trail.append`, no `progress`).
+**Called by**: `RDDialog.worker` (in retired GUI); sidecar's `cmd_rd_send_magnet` (passes `observer=trail.append`, plus `existing_torrents` / `on_bad_torrent` when accepted, no `progress`).
 
 ---
 
-#### `check_torrent(self, torrent_id, strategy="smart", magnet="") -> dict`  *([realdebrid.py:643](../../../realdebrid.py#L643))*
+#### `check_torrent(self, torrent_id, strategy="smart", magnet="") -> dict`  *([realdebrid.py:860](../../../realdebrid.py#L860))*
 
 **Purpose**: Re-poll a previously-pending torrent. If still `waiting_files_selection`, auto-pick & re-select.
 
 > **Deliberate contract — do not "fix" this.** When the retry finds nothing to pick, this path
-> returns `pending`; it does **not** `delete_torrent` + raise the way `process_magnet` does. A
-> review round proposed making the two paths symmetric and it was rejected: the pending-retry
-> contract deliberately does not persist the magnet (`pending_torrents.json` must never contain
-> magnet text), so a deleted torrent could never be re-sent — the user's only copy of that magnet
-> may already be gone from the UI. Returning `pending` keeps the torrent recoverable. Existing
-> tests pin this behaviour.
+> returns `pending`; it does **not** `delete_torrent` + raise the way `process_magnet` does. Likewise,
+> when `select_files` fails with 5xx after exhausting its bounded retries, `check_torrent` does
+> **not** call `delete_torrent` — it propagates `RealDebridError("RD 選檔失敗 (...)")`. A review
+> round proposed making the two paths symmetric and it was rejected: the pending-retry contract
+> deliberately does not persist the magnet (`pending_torrents.json` must never contain magnet text),
+> so a deleted torrent could never be re-sent — the user's only copy of that magnet may already be
+> gone from the UI. Returning `pending` (or propagating the error without deleting) keeps the
+> torrent recoverable. Existing tests pin this behaviour.
 
 **Contract**:
 - Params:

@@ -26,6 +26,7 @@ caller controls log_dir via the JAVDB_LOG_DIR environment variable.
 import argparse
 import concurrent.futures
 import errno
+import inspect
 import json
 import logging
 import math
@@ -248,6 +249,7 @@ class DaemonState:
         self.rd_torrents_cache_lock = threading.Lock()
         self.rd_torrents_cache: Optional[dict[str, dict]] = None
         self.rd_torrents_cache_ts: float = 0.0
+        self.rd_bad_torrent_ids: dict[str, float] = {}
         self.javdb_pool: Optional[JavDBSessionPool] = None
         # Sehuatang state (strictly isolated from JavDB/RD/115)
         self.sehuatang_cookies: dict[str, str] = {}
@@ -1066,13 +1068,92 @@ _RD_ERR_API = "rd_api_error"
 _RD_ERR_NO_TOKEN = "rd_no_token"
 _RD_ERR_MAGNET = "rd_magnet_error"
 _RD_ERR_DOWNLOAD = "rd_download_failed"
+_RD_ERR_SELECT_FILES = "rd_select_files_failed"
 _RD_ERR_INTERNAL = "rd_internal"
 
 _RD_NO_TOKEN_MSG = "RD token not configured"
 _RD_TORRENTS_CACHE_TTL_SECS = 15.0
+_RD_BAD_TORRENT_TTL_SECS = 600.0
+_RD_BAD_TORRENT_MAX_SIZE = 512
 
 
-def _index_reusable_torrents(items: list[dict]) -> dict[str, dict]:
+def _active_bad_torrent_ids_locked(state: DaemonState, now: float) -> set[str]:
+    """清理過期項並回傳目前有效之壞 torrent_id 集合（呼叫端須持有 rd_torrents_cache_lock）。"""
+    bad_map = getattr(state, "rd_bad_torrent_ids", None)
+    if not isinstance(bad_map, dict) or not bad_map:
+        return set()
+    expired = [tid for tid, exp in bad_map.items() if exp <= now]
+    for tid in expired:
+        bad_map.pop(tid, None)
+    return set(bad_map.keys())
+
+
+def _mark_rd_torrent_bad(
+    state: DaemonState,
+    torrent_id: str,
+    btih: Optional[str] = None,
+) -> None:
+    """將選檔失敗的 torrent_id 加入記憶體黑名單，並從短 TTL 快取剔除對應壞項目。"""
+    if not isinstance(torrent_id, str) or not torrent_id:
+        return
+
+    def _apply() -> None:
+        bad_map = getattr(state, "rd_bad_torrent_ids", None)
+        if not isinstance(bad_map, dict):
+            bad_map = {}
+            state.rd_bad_torrent_ids = bad_map
+        now = time.monotonic()
+        expired = [tid for tid, exp in bad_map.items() if exp <= now]
+        for tid in expired:
+            bad_map.pop(tid, None)
+        bad_map[torrent_id] = now + _RD_BAD_TORRENT_TTL_SECS
+        while len(bad_map) > _RD_BAD_TORRENT_MAX_SIZE:
+            oldest_tid = min(bad_map, key=bad_map.get)
+            bad_map.pop(oldest_tid, None)
+        cache = getattr(state, "rd_torrents_cache", None)
+        if isinstance(cache, dict):
+            btih_key = btih.lower() if isinstance(btih, str) and btih else None
+            stale_keys = [
+                k for k, v in cache.items()
+                if (isinstance(v, dict) and v.get("id") == torrent_id)
+                or (
+                    btih_key is not None
+                    and k == btih_key
+                    and (not isinstance(v, dict) or v.get("id") in (None, "", torrent_id))
+                )
+            ]
+            for k in stale_keys:
+                cache.pop(k, None)
+
+    cache_lock = getattr(state, "rd_torrents_cache_lock", None)
+    if cache_lock is not None:
+        with cache_lock:
+            _apply()
+    else:
+        _apply()
+
+
+def _accepts_kwarg(fn: Any, name: str) -> bool:
+    """透過 inspect.signature 檢查可呼叫物件是否接受指定關鍵字參數或 **kwargs。"""
+    try:
+        sig = inspect.signature(fn)
+    except (TypeError, ValueError):
+        return False
+    for param in sig.parameters.values():
+        if param.kind is inspect.Parameter.VAR_KEYWORD:
+            return True
+        if param.name == name and param.kind in (
+            inspect.Parameter.POSITIONAL_OR_KEYWORD,
+            inspect.Parameter.KEYWORD_ONLY,
+        ):
+            return True
+    return False
+
+
+def _index_reusable_torrents(
+    items: list[dict],
+    exclude_ids: Optional[set[str]] = None,
+) -> dict[str, dict]:
     """依 hash.lower() 建立可複用 RD torrent 查詢表；同 hash 優先保留 downloaded。"""
     from realdebrid import _REUSABLE_RD_STATUSES
 
@@ -1091,6 +1172,7 @@ def _index_reusable_torrents(items: list[dict]) -> dict[str, dict]:
             or not isinstance(tid, str)
             or not tid
             or status not in _REUSABLE_RD_STATUSES
+            or (exclude_ids and tid in exclude_ids)
         ):
             continue
         key = h.lower()
@@ -1107,17 +1189,24 @@ def _get_rd_existing_torrents(state: DaemonState, client: Any) -> dict[str, dict
         return {}
     with state.rd_torrents_cache_lock:
         now = time.monotonic()
+        bad_ids = _active_bad_torrent_ids_locked(state, now)
         if (
             state.rd_torrents_cache is not None
             and (now - state.rd_torrents_cache_ts) < _RD_TORRENTS_CACHE_TTL_SECS
         ):
-            return dict(state.rd_torrents_cache)
+            if not bad_ids:
+                return dict(state.rd_torrents_cache)
+            return {
+                k: v for k, v in state.rd_torrents_cache.items()
+                if not (isinstance(v, dict) and v.get("id") in bad_ids)
+            }
         try:
             items = list_fn(limit=250)
         except Exception as exc:
             logger.warning("RD list_torrents 查詢失敗（fail-open）: %s", type(exc).__name__)
             return {}
-        indexed = _index_reusable_torrents(items)
+        bad_ids = _active_bad_torrent_ids_locked(state, time.monotonic())
+        indexed = _index_reusable_torrents(items, exclude_ids=bad_ids)
         state.rd_torrents_cache = indexed
         state.rd_torrents_cache_ts = time.monotonic()
         return dict(indexed)
@@ -1159,6 +1248,8 @@ def _classify_rd_error(message: str) -> str:
         return _RD_ERR_PREMIUM
     if m.startswith("http 429:") or ("rate" in m and "limit" in m) or "頻率過高" in m:
         return _RD_ERR_RATE
+    if "rd 選檔失敗" in m:
+        return _RD_ERR_SELECT_FILES
     return _RD_ERR_API
 
 
@@ -1493,7 +1584,7 @@ def cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict:
                          (caller persists torrent_id on its side)
       ok=false           on non-recoverable error (token, bad magnet, etc.)
     """
-    from realdebrid import RealDebridError, RealDebridSessionPool
+    from realdebrid import RealDebrid, RealDebridError, RealDebridSessionPool
 
     handle_id = req.get("handle_id")
     if not isinstance(handle_id, str):
@@ -1560,17 +1651,31 @@ def cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict:
             client = _rd_client(state, min_size_mb=min_size_mb, deadline=deadline)
         try:
             existing_torrents = _get_rd_existing_torrents(state, client)
-            try:
+            if _accepts_kwarg(client.process_magnet, "on_bad_torrent"):
+                btih = RealDebrid.extract_btih_hex(magnet)
+                extra_kwargs: dict[str, Any] = {
+                    "on_bad_torrent": lambda tid: _mark_rd_torrent_bad(state, tid, btih=btih),
+                }
+                if _accepts_kwarg(client.process_magnet, "existing_torrents"):
+                    extra_kwargs["existing_torrents"] = existing_torrents
+                # 不包裹 except TypeError，避免 process_magnet 內部 TypeError 被誤判為簽名不符而重跑
                 result = client.process_magnet(
                     magnet, strategy=strategy, cache_wait=cache_wait,
                     observer=trail.append,
-                    existing_torrents=existing_torrents,
+                    **extra_kwargs,
                 )
-            except TypeError:
-                result = client.process_magnet(
-                    magnet, strategy=strategy, cache_wait=cache_wait,
-                    observer=trail.append,
-                )
+            else:
+                try:
+                    result = client.process_magnet(
+                        magnet, strategy=strategy, cache_wait=cache_wait,
+                        observer=trail.append,
+                        existing_torrents=existing_torrents,
+                    )
+                except TypeError:
+                    result = client.process_magnet(
+                        magnet, strategy=strategy, cache_wait=cache_wait,
+                        observer=trail.append,
+                    )
         finally:
             client.close()
     except RealDebridError as e:
@@ -1686,6 +1791,8 @@ def cmd_rd_check_pending(state: DaemonState, req: dict) -> dict:
     except RealDebridError as e:
         broken = True
         code = _classify_rd_error(str(e))
+        if code == _RD_ERR_SELECT_FILES:
+            _mark_rd_torrent_bad(state, torrent_id)
         rd_outcome_log.log_check(
             outcome="error", elapsed_ms=_elapsed_ms(started),
             torrent_id=torrent_id, error_code=code,
@@ -1778,9 +1885,13 @@ def _close_rd_session(state: DaemonState) -> None:
         with cache_lock:
             state.rd_torrents_cache = None
             state.rd_torrents_cache_ts = 0.0
+            if isinstance(getattr(state, "rd_bad_torrent_ids", None), dict):
+                state.rd_bad_torrent_ids.clear()
     else:
         state.rd_torrents_cache = None
         state.rd_torrents_cache_ts = 0.0
+        if isinstance(getattr(state, "rd_bad_torrent_ids", None), dict):
+            state.rd_bad_torrent_ids.clear()
 
 
 # ---------------------------------------------------------------------------

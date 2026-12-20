@@ -572,19 +572,29 @@ no whitespace) without throwing. Booleans, malformed text, and Unicode-only digi
 
 ## 5. Real-Debrid Helpers And Commands
 
-RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L887)): `rd_token_invalid`, `rd_premium_required`, `rd_rate_limited`, `rd_api_error`, `rd_no_token` (message `RD token not configured`), `rd_magnet_error`, `rd_download_failed`, `rd_internal`. `rd_no_token` and `rd_internal` are emitted directly by handlers; the rest come from `_classify_rd_error`. `cmd_rd_user` additionally emits the literal code `rd_token_format_invalid` (no constant; same string as Rust `secret_store::RD_TOKEN_FORMAT_ERR`) for a malformed `token` override.
+RD error codes (constants at [sidecar.py:1064-1072](../../../sidecar/sidecar.py#L1064)): `rd_token_invalid`, `rd_premium_required`, `rd_rate_limited`, `rd_api_error`, `rd_no_token` (message `RD token not configured`), `rd_magnet_error`, `rd_download_failed`, `rd_select_files_failed`, `rd_internal`. `rd_no_token` and `rd_internal` are emitted directly by handlers; the rest come from `_classify_rd_error`. `cmd_rd_user` additionally emits the literal code `rd_token_format_invalid` (no constant; same string as Rust `secret_store::RD_TOKEN_FORMAT_ERR`) for a malformed `token` override.
 
-### `_classify_rd_error(message: str) -> str` ([sidecar.py:1068](../../../sidecar/sidecar.py#L1068))
+### `_classify_rd_error(message: str) -> str` ([sidecar.py:1238](../../../sidecar/sidecar.py#L1238))
 
 **Purpose**: Map `RealDebridError` text into stable frontend-localizable codes.
 
 **Contract**:
 - Params: arbitrary error message (lower-cased before matching).
-- Returns, first match wins: `rd_magnet_error` (`magnet_error` / `磁力解析失敗` / `磁力錯誤`), `rd_download_failed` (`下載失敗` / `download failed`), `rd_token_invalid` (starts `http 401:`, `token 無效`, or `token`+`過期`), `rd_premium_required` (starts `http 403:`, `premium`, `權限不足`), `rd_rate_limited` (starts `http 429:`, `rate`+`limit`, `頻率過高`), else `rd_api_error`. Note `realdebrid` reports an exhausted deadline as `HTTP 429: 請求超過時間預算`, so it surfaces as `rd_rate_limited`.
+- Returns, first match wins: `rd_magnet_error` (`magnet_error` / `磁力解析失敗` / `磁力錯誤`), `rd_download_failed` (`下載失敗` / `download failed`), `rd_token_invalid` (starts `http 401:`, `token 無效`, or `token`+`過期`), `rd_premium_required` (starts `http 403:`, `premium`, `權限不足`), `rd_rate_limited` (starts `http 429:`, `rate`+`limit`, `頻率過高`), `rd_select_files_failed` (`rd 選檔失敗`), else `rd_api_error`. Note `realdebrid` reports an exhausted deadline as `HTTP 429: 請求超過時間預算`, so it surfaces as `rd_rate_limited`.
 - Side effects: none.
 - Errors: none expected.
 
 **Called by**: `cmd_rd_user`, `cmd_rd_send_magnet`, `cmd_rd_check_pending`.
+
+### Bad-torrent blacklist & reusable-torrent cache ([sidecar.py:1075-1212](../../../sidecar/sidecar.py#L1075))
+
+- Constants: `_RD_TORRENTS_CACHE_TTL_SECS = 15.0`, `_RD_BAD_TORRENT_TTL_SECS = 600.0`, `_RD_BAD_TORRENT_MAX_SIZE = 512`.
+- State: `DaemonState.rd_bad_torrent_ids: dict[str, float]` ([sidecar.py:252](../../../sidecar/sidecar.py#L252)), mapping `torrent_id -> expires_at_monotonic`, guarded by `state.rd_torrents_cache_lock`.
+- `_active_bad_torrent_ids_locked(state, now) -> set[str]` ([sidecar.py:1080](../../../sidecar/sidecar.py#L1080)): purges expired entries and returns active blacklisted IDs (caller holds `rd_torrents_cache_lock`).
+- `_mark_rd_torrent_bad(state, torrent_id, btih=None) -> None` ([sidecar.py:1091](../../../sidecar/sidecar.py#L1091)): prunes expired entries, inserts `now + _RD_BAD_TORRENT_TTL_SECS`, evicts the earliest-expiring entry while `len > _RD_BAD_TORRENT_MAX_SIZE`, and drops matching entries (by `id == torrent_id`, or by `btih.lower()` when cached `id` is missing/empty/equal to `torrent_id`) from `state.rd_torrents_cache`.
+- `_accepts_kwarg(fn, name) -> bool` ([sidecar.py:1136](../../../sidecar/sidecar.py#L1136)): uses `inspect.signature` to detect whether a callable accepts `name` or `**kwargs` (returns `False` on `TypeError`/`ValueError`).
+- `_index_reusable_torrents(items, exclude_ids=None) -> dict[str, dict]` ([sidecar.py:1153](../../../sidecar/sidecar.py#L1153)): skips any item whose `id` is in `exclude_ids` so a blacklisted bad torrent does not shadow a healthy copy sharing the same hash.
+- `_get_rd_existing_torrents(state, client) -> dict[str, dict]` ([sidecar.py:1185](../../../sidecar/sidecar.py#L1185)): filters out active `rd_bad_torrent_ids` on both the 15s cache-hit path and fresh `list_torrents(limit=250)` fetch.
 
 ### `_rd_settings(state: DaemonState) -> dict` ([sidecar.py:1084](../../../sidecar/sidecar.py#L1084))
 
@@ -618,14 +628,14 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: `cmd_handshake` (cookie change), `cmd_set_cookies`, `cmd_shutdown`, `run_daemon` (`finally`).
 
-### `_close_rd_session(state: DaemonState) -> None` ([sidecar.py:1668](../../../sidecar/sidecar.py#L1668))
+### `_close_rd_session(state: DaemonState) -> None` ([sidecar.py:1866](../../../sidecar/sidecar.py#L1866))
 
-**Purpose**: Tear down the legacy shared RD session and all pooled RD sessions so neither `Authorization` headers nor keep-alive sockets outlive the credential they were built for.
+**Purpose**: Tear down the legacy shared RD session, all pooled RD sessions, and RD reusable-torrent caches/blacklists so neither `Authorization` headers, keep-alive sockets, nor bad-torrent state outlive the credential they were built for.
 
 **Contract**:
-- Params: daemon `state` (read via `getattr(state, "rd_session", None)` and `getattr(state, "rd_pool", None)`, so a partial test state is fine).
+- Params: daemon `state` (read via `getattr(state, "rd_session", None)`, `getattr(state, "rd_pool", None)`, `getattr(state, "rd_torrents_cache_lock", None)`, and `getattr(state, "rd_bad_torrent_ids", None)`, so a partial test state is fine).
 - Returns: `None`.
-- Side effects: when `state.rd_session` exists — pops `Authorization` from `session.headers` (if it supports `pop`), calls `session.close()`, then sets `state.rd_session = None`. When `state.rd_pool` exists — calls `pool.close_all()` (closing idle sessions and advancing the generation so in-flight sessions are closed on release). No-op when neither exists.
+- Side effects: when `state.rd_session` exists — pops `Authorization` from `session.headers` (if it supports `pop`), calls `session.close()`, then sets `state.rd_session = None`. When `state.rd_pool` exists — calls `pool.close_all()` (closing idle sessions and advancing the generation so in-flight sessions are closed on release). Clears `state.rd_torrents_cache` (`None`), resets `state.rd_torrents_cache_ts` (`0.0`), and clears `state.rd_bad_torrent_ids` (under `state.rd_torrents_cache_lock` when present).
 - Errors: exceptions from header pop / `close()` / `close_all()` are swallowed; `rd_session` is reset regardless.
 
 **Calls**: `session.headers.pop`, `session.close`, `pool.close_all`.
@@ -698,7 +708,7 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 
 **Called by**: Rust `commands::rd_save_token`, `commands::rd_clear_token`, and `commands::import_rd_token` (`apply_legacy_import`'s `.env` token step).
 
-### `cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict` ([sidecar.py:1406](../../../sidecar/sidecar.py#L1406))
+### `cmd_rd_send_magnet(state: DaemonState, req: dict) -> dict` ([sidecar.py:1578](../../../sidecar/sidecar.py#L1578))
 
 **Purpose**: Add one known magnet handle to RD and attempt file selection/cache wait.
 
@@ -710,13 +720,14 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 - Session lifecycle: when `state.rd_session` is `None`, lazily initializes `state.rd_pool = RealDebridSessionPool(max_size=16)` under `state.lock`, acquires `(pooled_session, pooled_gen)` via `pool.acquire()`, passes `session=pooled_session` and `deadline` to `_rd_client`, runs `client.close()` in `finally`, and returns the session via `pool.release(pooled_session, pooled_gen, broken=broken)` (evicting it on `RealDebridError` or unexpected exceptions).
 - Side effects: performs RD HTTP operations through `RealDebrid.process_magnet`; appends exactly one `event:"send"` row to the outcome log on **every** exit path once preconditions pass — completed, pending and error alike (precondition failures return before any RD call and log nothing). Dropping the error rows would bias the hit-rate tables upward, so failures are observations too.
 - Passes `observer=trail.append` into `process_magnet` to capture the RD status transitions; the returned dict only carries the terminal status, so without the callback there is no way to tell "queued behind other downloads" from "actively downloading".
-- Errors: catches `RealDebridError` and generic exceptions.
+- Bad-torrent callback & compatibility: checks `_accepts_kwarg(client.process_magnet, "on_bad_torrent")` via `inspect.signature`; when supported, passes `on_bad_torrent=lambda tid: _mark_rd_torrent_bad(state, tid, btih=RealDebrid.extract_btih_hex(magnet))` (plus `existing_torrents` if accepted) **without** wrapping the call in `except TypeError`, so an internal `TypeError` cannot be misclassified as a signature mismatch and rerun `process_magnet`. Legacy `except TypeError` fallback applies only on the `else` branch for minimal test fakes.
+- Errors: catches `RealDebridError` (classified; exhausted `select_files` 5xx maps to `rd_select_files_failed`) and generic exceptions.
 
-**Calls**: `_resolve_strategy`, `_resolve_int_setting`, `_btih8`, `_elapsed_ms`, `RealDebridSessionPool.acquire`, `_rd_client`, `RealDebrid.process_magnet`, `RealDebrid.close`, `RealDebridSessionPool.release`, `rd_outcome_log.log_send`, `_classify_rd_error`, `_ok`, `_err`.
+**Calls**: `_resolve_strategy`, `_resolve_int_setting`, `_btih8`, `_elapsed_ms`, `RealDebridSessionPool.acquire`, `_rd_client`, `_get_rd_existing_torrents`, `_accepts_kwarg`, `_mark_rd_torrent_bad`, `RealDebrid.extract_btih_hex`, `RealDebrid.process_magnet`, `RealDebrid.close`, `RealDebridSessionPool.release`, `rd_outcome_log.log_send`, `_classify_rd_error`, `_ok`, `_err`.
 
 **Called by**: Rust `commands::rd_send_magnet` (which persists the pending entry via `PendingStore::add`).
 
-### `cmd_rd_check_pending(state: DaemonState, req: dict) -> dict` ([sidecar.py:1546](../../../sidecar/sidecar.py#L1546))
+### `cmd_rd_check_pending(state: DaemonState, req: dict) -> dict` ([sidecar.py:1742](../../../sidecar/sidecar.py#L1742))
 
 **Purpose**: Poll one saved RD torrent id.
 
@@ -724,10 +735,10 @@ RD error codes (constants at [sidecar.py:887-894](../../../sidecar/sidecar.py#L8
 - Params: non-empty `torrent_id` string; optional `strategy`.
 - Preconditions: handshake done (`bad_request`), token present (`rd_no_token`).
 - Returns: success with `{status:"completed", torrent_id, name, links}`, `{status:"missing", torrent_id}`, or `{status:"pending", torrent_id, name, rd_status, progress}`; or stable error.
-- Side effects: performs RD HTTP requests through `RealDebrid.check_torrent(torrent_id, strategy=..., magnet="")` with a `time.monotonic() + 50.0` deadline (no magnet: pending records never store it, so `smart` cannot code-match on retry); appends one `event:"check"` row via `rd_outcome_log.log_check` on every exit path after the precondition checks.
+- Side effects: performs RD HTTP requests through `RealDebrid.check_torrent(torrent_id, strategy=..., magnet="")` with a `time.monotonic() + 50.0` deadline (no magnet: pending records never store it, so `smart` cannot code-match on retry); appends one `event:"check"` row via `rd_outcome_log.log_check` on every exit path after the precondition checks. If `_classify_rd_error` returns `rd_select_files_failed`, calls `_mark_rd_torrent_bad(state, torrent_id)` so subsequent `rd_send_magnet` calls will not reuse that bad torrent.
 - Errors: catches `RealDebridError` (classified) and generic exceptions (`rd_internal`).
 
-**Calls**: `_resolve_strategy`, `_rd_client`, `RealDebrid.check_torrent`, `RealDebrid.close`, `rd_outcome_log.log_check`, `_elapsed_ms`, `_classify_rd_error`, `_ok`, `_err`.
+**Calls**: `_resolve_strategy`, `_rd_client`, `RealDebrid.check_torrent`, `RealDebrid.close`, `_mark_rd_torrent_bad`, `rd_outcome_log.log_check`, `_elapsed_ms`, `_classify_rd_error`, `_ok`, `_err`.
 
 **Called by**: Rust `commands::rd_check_pending`.
 

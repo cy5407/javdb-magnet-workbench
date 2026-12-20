@@ -1196,5 +1196,345 @@ class MagnetReuseAndBtihExtraction(unittest.TestCase):
         self.assertEqual(out["torrent_id"], "NEW-404")
 
 
+class SelectFiles5xxRetryAndRebuild(unittest.TestCase):
+    _HEX_LOWER = "0123456789abcdef0123456789abcdef01234567"
+    _MAGNET = "magnet:?xt=urn:btih:0123456789abcdef0123456789abcdef01234567&dn=SNOS-192"
+    _FILES = [
+        {"id": 1, "path": "/x/SNOS-192.mp4", "bytes": 3 * 1024**3},
+        {"id": 2, "path": "/x/readme.txt", "bytes": 100},
+    ]
+
+    def setUp(self):
+        self.rd = RealDebrid("tok")
+
+    def test_select_files_retries_5xx_and_succeeds(self):
+        r500 = _resp(500, json_body={"error": "internal_error"}, content=b'{"error":"internal_error"}')
+        r204 = _resp(204, content=b"")
+        with mock.patch.object(self.rd.session, "request", side_effect=[r500, r500, r204]) as mock_req, \
+             mock.patch("realdebrid.time.sleep") as mock_sleep:
+            self.rd.select_files("T-1", [1])
+        self.assertEqual(mock_req.call_count, 3)
+        self.assertEqual(mock_sleep.call_args_list, [mock.call(1.0), mock.call(2.0)])
+
+    def test_select_files_5xx_exhausted_raises_select_files_error(self):
+        resps = [
+            _resp(500, json_body={"error": "internal_error"}, content=b'{"error":"internal_error"}')
+            for _ in range(4)
+        ]
+        with mock.patch.object(self.rd.session, "request", side_effect=resps) as mock_req, \
+             mock.patch("realdebrid.time.sleep") as mock_sleep:
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.select_files("T-1", [1])
+        self.assertTrue(str(cm.exception).startswith("RD 選檔失敗 ("), repr(str(cm.exception)))
+        self.assertIn("HTTP 500: internal_error", str(cm.exception))
+        self.assertEqual(getattr(cm.exception, "status_code", None), 500)
+        self.assertEqual(mock_req.call_count, 4)
+        self.assertEqual(mock_sleep.call_args_list, [mock.call(1.0), mock.call(2.0), mock.call(4.0)])
+
+    def test_select_files_5xx_respects_deadline_budget(self):
+        self.rd.deadline = 10.5
+        r500 = _resp(500, json_body={"error": "internal_error"}, content=b'{"error":"internal_error"}')
+        with mock.patch.object(self.rd.session, "request", return_value=r500) as mock_req, \
+             mock.patch("realdebrid.time.monotonic", return_value=10.0), \
+             mock.patch("realdebrid.time.sleep") as mock_sleep:
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.select_files("T-1", [1])
+        self.assertTrue(str(cm.exception).startswith("RD 選檔失敗 ("), repr(str(cm.exception)))
+        self.assertEqual(mock_req.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_select_files_does_not_retry_4xx(self):
+        r400 = _resp(400, json_body={"error": "bad_request"}, content=b'{"error":"bad_request"}')
+        with mock.patch.object(self.rd.session, "request", return_value=r400) as mock_req, \
+             mock.patch("realdebrid.time.sleep") as mock_sleep:
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.select_files("T-1", [1])
+        self.assertEqual(str(cm.exception), "HTTP 400: bad_request")
+        self.assertEqual(getattr(cm.exception, "status_code", None), 400)
+        self.assertEqual(mock_req.call_count, 1)
+        mock_sleep.assert_not_called()
+
+    def test_process_magnet_rebuilds_once_after_select_files_5xx_and_succeeds(self):
+        clk = _FakeClock(sleep_advance=0.0)
+        bad_ids: list[str] = []
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+        info_done = {"status": "downloaded", "filename": "SNOS-192.mp4", "links": ["https://l/ok"], "progress": 100}
+        unrestrict_resp = {"download": "https://dl/ok", "filename": "SNOS-192.mp4", "filesize": 100, "streamable": 1}
+
+        def fake_request(method, path, **kwargs):
+            if method == "POST" and path == "/torrents/selectFiles/T-BAD":
+                raise RealDebridError("HTTP 500: internal_error", status_code=500)
+            if method == "POST" and path == "/torrents/selectFiles/T-GOOD":
+                return None
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.time", new=clk.time), \
+             mock.patch("realdebrid.time.sleep", new=clk.sleep), \
+             mock.patch.object(self.rd, "add_magnet", side_effect=["T-BAD", "T-GOOD"]) as mock_add, \
+             mock.patch.object(self.rd, "torrent_info", side_effect=[info_wait, info_wait, info_done]), \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "unrestrict_link", return_value=unrestrict_resp), \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            out = self.rd.process_magnet(
+                self._MAGNET,
+                cache_wait=15,
+                on_bad_torrent=bad_ids.append,
+            )
+
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["torrent_id"], "T-GOOD")
+        self.assertEqual(mock_add.call_count, 2)
+        self.assertEqual(bad_ids, ["T-BAD"])
+        mock_del.assert_called_once_with("T-BAD")
+
+    def test_process_magnet_reuse_waiting_selection_5xx_deletes_and_rebuilds(self):
+        clk = _FakeClock(sleep_advance=0.0)
+        bad_ids: list[str] = []
+        existing = {
+            self._HEX_LOWER: {"id": "EX-BAD", "hash": self._HEX_LOWER, "status": "waiting_files_selection"},
+        }
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+        info_done = {"status": "downloaded", "filename": "SNOS-192.mp4", "links": ["https://l/new"], "progress": 100}
+        unrestrict_resp = {"download": "https://dl/new", "filename": "SNOS-192.mp4", "filesize": 100, "streamable": 1}
+
+        def fake_request(method, path, **kwargs):
+            if method == "POST" and path == "/torrents/selectFiles/EX-BAD":
+                raise RealDebridError("HTTP 500: internal_error", status_code=500)
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.time", new=clk.time), \
+             mock.patch("realdebrid.time.sleep", new=clk.sleep), \
+             mock.patch.object(self.rd, "add_magnet", return_value="T-NEW") as mock_add, \
+             mock.patch.object(self.rd, "torrent_info", side_effect=[info_wait, info_done]), \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "unrestrict_link", return_value=unrestrict_resp), \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            out = self.rd.process_magnet(
+                self._MAGNET,
+                cache_wait=15,
+                existing_torrents=existing,
+                on_bad_torrent=bad_ids.append,
+            )
+
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["torrent_id"], "T-NEW")
+        self.assertEqual(bad_ids, ["EX-BAD"])
+        mock_del.assert_called_once_with("EX-BAD")
+        mock_add.assert_called_once_with(self._MAGNET)
+
+    def test_process_magnet_rebuild_also_5xx_deletes_both_and_raises(self):
+        clk = _FakeClock(sleep_advance=0.0)
+        bad_ids: list[str] = []
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+
+        def fake_request(method, path, **kwargs):
+            if method == "POST" and path.startswith("/torrents/selectFiles/"):
+                raise RealDebridError("HTTP 500: internal_error", status_code=500)
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.time", new=clk.time), \
+             mock.patch("realdebrid.time.sleep", new=clk.sleep), \
+             mock.patch.object(self.rd, "add_magnet", side_effect=["T-BAD-1", "T-BAD-2"]) as mock_add, \
+             mock.patch.object(self.rd, "torrent_info", side_effect=[info_wait, info_wait]), \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.process_magnet(
+                    self._MAGNET,
+                    cache_wait=15,
+                    on_bad_torrent=bad_ids.append,
+                )
+
+        self.assertTrue(str(cm.exception).startswith("RD 選檔失敗 ("), repr(str(cm.exception)))
+        self.assertEqual(mock_add.call_count, 2)
+        self.assertEqual(bad_ids, ["T-BAD-1", "T-BAD-2"])
+        self.assertEqual(mock_del.call_args_list, [mock.call("T-BAD-1"), mock.call("T-BAD-2")])
+
+    def test_check_torrent_select_files_5xx_retries_without_deleting(self):
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+        select_attempts = 0
+
+        def fake_request(method, path, **kwargs):
+            nonlocal select_attempts
+            if method == "GET" and path == "/torrents/info/T-PEND":
+                return info_wait
+            if method == "POST" and path == "/torrents/selectFiles/T-PEND":
+                select_attempts += 1
+                raise RealDebridError("HTTP 500: internal_error", status_code=500)
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.sleep") as mock_sleep, \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.check_torrent("T-PEND", strategy="largest")
+
+        self.assertTrue(str(cm.exception).startswith("RD 選檔失敗 ("), repr(str(cm.exception)))
+        self.assertEqual(select_attempts, 4)
+        self.assertEqual(mock_sleep.call_count, 3)
+        mock_del.assert_not_called()
+
+    def test_process_magnet_swallows_on_bad_torrent_exception(self):
+        clk = _FakeClock(sleep_advance=0.0)
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+        info_done = {"status": "downloaded", "filename": "SNOS-192.mp4", "links": ["https://l/ok"], "progress": 100}
+        unrestrict_resp = {"download": "https://dl/ok", "filename": "SNOS-192.mp4", "filesize": 100, "streamable": 1}
+
+        def failing_cb(_tid: str) -> None:
+            raise RuntimeError("callback boom")
+
+        def fake_request(method, path, **kwargs):
+            if method == "POST" and path == "/torrents/selectFiles/T-BAD":
+                raise RealDebridError("HTTP 500: internal_error")
+            if method == "POST" and path == "/torrents/selectFiles/T-GOOD":
+                return None
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.time", new=clk.time), \
+             mock.patch("realdebrid.time.sleep", new=clk.sleep), \
+             mock.patch.object(self.rd, "add_magnet", side_effect=["T-BAD", "T-GOOD"]), \
+             mock.patch.object(self.rd, "torrent_info", side_effect=[info_wait, info_wait, info_done]), \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "unrestrict_link", return_value=unrestrict_resp), \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            out = self.rd.process_magnet(self._MAGNET, cache_wait=15, on_bad_torrent=failing_cb)
+
+        self.assertEqual(out["status"], "completed")
+        self.assertEqual(out["torrent_id"], "T-GOOD")
+        mock_del.assert_called_once_with("T-BAD")
+
+    def test_process_magnet_skips_rebuild_when_deadline_remaining_too_low(self):
+        clk = _FakeClock(sleep_advance=0.0)
+        bad_ids: list[str] = []
+        self.rd.deadline = 15.0  # remaining = 5.0 when monotonic() == 10.0 -> NOT > 5.0
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+
+        def fake_request(method, path, **kwargs):
+            if method == "POST" and path == "/torrents/selectFiles/T-BAD":
+                raise RealDebridError("HTTP 500: internal_error", status_code=500)
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.time", new=clk.time), \
+             mock.patch("realdebrid.time.sleep", new=clk.sleep), \
+             mock.patch("realdebrid.time.monotonic", return_value=10.0), \
+             mock.patch.object(self.rd, "add_magnet", return_value="T-BAD") as mock_add, \
+             mock.patch.object(self.rd, "torrent_info", return_value=info_wait), \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.process_magnet(self._MAGNET, cache_wait=15, on_bad_torrent=bad_ids.append)
+
+        self.assertTrue(str(cm.exception).startswith("RD 選檔失敗 ("), repr(str(cm.exception)))
+        self.assertEqual(mock_add.call_count, 1)
+        self.assertEqual(bad_ids, ["T-BAD"])
+        mock_del.assert_called_once_with("T-BAD")
+
+    def test_process_magnet_select_files_4xx_does_not_delete_or_rebuild(self):
+        clk = _FakeClock(sleep_advance=0.0)
+        bad_ids: list[str] = []
+        select_attempts = 0
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+
+        def fake_request(method, path, **kwargs):
+            nonlocal select_attempts
+            if method == "POST" and path == "/torrents/selectFiles/T-1":
+                select_attempts += 1
+                raise RealDebridError("HTTP 400: bad_request", status_code=400)
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.time", new=clk.time), \
+             mock.patch("realdebrid.time.sleep", new=clk.sleep), \
+             mock.patch.object(self.rd, "add_magnet", return_value="T-1") as mock_add, \
+             mock.patch.object(self.rd, "torrent_info", return_value=info_wait), \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.process_magnet(
+                    self._MAGNET,
+                    cache_wait=15,
+                    on_bad_torrent=bad_ids.append,
+                )
+
+        self.assertFalse(str(cm.exception).startswith("RD 選檔失敗 ("), repr(str(cm.exception)))
+        self.assertEqual(str(cm.exception), "HTTP 400: bad_request")
+        self.assertEqual(cm.exception.status_code, 400)
+        self.assertEqual(select_attempts, 1)
+        mock_del.assert_not_called()
+        mock_add.assert_called_once_with(self._MAGNET)
+        self.assertEqual(bad_ids, [])
+
+    def test_process_magnet_reuse_waiting_selection_4xx_does_not_delete_or_rebuild(self):
+        clk = _FakeClock(sleep_advance=0.0)
+        bad_ids: list[str] = []
+        select_attempts = 0
+        existing = {
+            self._HEX_LOWER: {"id": "EX-400", "hash": self._HEX_LOWER, "status": "waiting_files_selection"},
+        }
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+
+        def fake_request(method, path, **kwargs):
+            nonlocal select_attempts
+            if method == "POST" and path == "/torrents/selectFiles/EX-400":
+                select_attempts += 1
+                raise RealDebridError("HTTP 400: bad_request", status_code=400)
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.time", new=clk.time), \
+             mock.patch("realdebrid.time.sleep", new=clk.sleep), \
+             mock.patch.object(self.rd, "add_magnet", return_value="T-NEW") as mock_add, \
+             mock.patch.object(self.rd, "torrent_info", return_value=info_wait), \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.process_magnet(
+                    self._MAGNET,
+                    cache_wait=15,
+                    existing_torrents=existing,
+                    on_bad_torrent=bad_ids.append,
+                )
+
+        self.assertFalse(str(cm.exception).startswith("RD 選檔失敗 ("), repr(str(cm.exception)))
+        self.assertEqual(str(cm.exception), "HTTP 400: bad_request")
+        self.assertEqual(cm.exception.status_code, 400)
+        self.assertEqual(select_attempts, 1)
+        mock_del.assert_not_called()
+        mock_add.assert_not_called()
+        self.assertEqual(bad_ids, [])
+
+    def test_process_magnet_select_files_401_does_not_delete_or_rebuild(self):
+        clk = _FakeClock(sleep_advance=0.0)
+        bad_ids: list[str] = []
+        select_attempts = 0
+        info_wait = {"status": "waiting_files_selection", "files": self._FILES, "filename": "f", "progress": 0}
+
+        def fake_request(method, path, **kwargs):
+            nonlocal select_attempts
+            if method == "POST" and path == "/torrents/selectFiles/T-1":
+                select_attempts += 1
+                raise RealDebridError("API token 無效或已過期", status_code=401)
+            raise AssertionError(f"unexpected _request: {method} {path}")
+
+        with mock.patch("realdebrid.time.time", new=clk.time), \
+             mock.patch("realdebrid.time.sleep", new=clk.sleep), \
+             mock.patch.object(self.rd, "add_magnet", return_value="T-1") as mock_add, \
+             mock.patch.object(self.rd, "torrent_info", return_value=info_wait), \
+             mock.patch.object(self.rd, "delete_torrent") as mock_del, \
+             mock.patch.object(self.rd, "_request", side_effect=fake_request):
+            with self.assertRaises(RealDebridError) as cm:
+                self.rd.process_magnet(
+                    self._MAGNET,
+                    cache_wait=15,
+                    on_bad_torrent=bad_ids.append,
+                )
+
+        self.assertFalse(str(cm.exception).startswith("RD 選檔失敗 ("), repr(str(cm.exception)))
+        self.assertEqual(str(cm.exception), "API token 無效或已過期")
+        self.assertEqual(cm.exception.status_code, 401)
+        self.assertEqual(select_attempts, 1)
+        mock_del.assert_not_called()
+        mock_add.assert_called_once_with(self._MAGNET)
+        self.assertEqual(bad_ids, [])
+
+
 if __name__ == "__main__":
     unittest.main(verbosity=2)
