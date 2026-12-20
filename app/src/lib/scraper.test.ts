@@ -1344,16 +1344,32 @@ describe("scrapeBatch", () => {
       return fakeResult(url);
     });
 
+    // 固定 jitter 抽到區間下限：stagger 抽樣會透過 now() 影響 /13 之前累積幾次
+    // 成功，隨機抽樣下約 1/5 機率還沒縮到 <= 30 就撞 429（間歇失敗）。
+    // 抽下限時：初始 60 → 縮一半 30 才會 <= 30；429 後加倍下限 >= 120，
+    // 兩個 assertion 仍能分辨「有沒有縮小／加倍」。
+    const rngSpy = vi
+      .spyOn(globalThis.crypto, "getRandomValues")
+      .mockImplementation(<T extends ArrayBufferView | null>(arr: T): T => {
+        if (arr) new Uint8Array(arr.buffer, arr.byteOffset, arr.byteLength).fill(0);
+        return arr;
+      });
+
     const urls = Array.from({ length: 18 }, (_, i) => `https://javdb.com/v/${i + 1}`);
-    const out = await scrapeBatch(urls, () => {}, {
-      sleep,
-      fetcher,
-      concurrency: 4,
-      delayRange: [60, 180],
-      retryWaitRange: [0, 0],
-      maxRetries: 1,
-      now: () => clockMs,
-    });
+    let out;
+    try {
+      out = await scrapeBatch(urls, () => {}, {
+        sleep,
+        fetcher,
+        concurrency: 4,
+        delayRange: [60, 180],
+        retryWaitRange: [0, 0],
+        maxRetries: 1,
+        now: () => clockMs,
+      });
+    } finally {
+      rngSpy.mockRestore();
+    }
 
     expect(out.every((g) => g.status === "ok")).toBe(true);
 
