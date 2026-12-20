@@ -34,6 +34,8 @@ _REUSABLE_RD_STATUSES = frozenset({
     "uploading",
 })
 _TERMINAL_RD_STATUSES = frozenset({"error", "magnet_error", "virus", "dead"})
+# 尚未完成選檔的狀態：複用這類 torrent 時不能當作已選檔。
+_PRE_SELECTION_RD_STATUSES = frozenset({"magnet_conversion", "waiting_files_selection"})
 
 
 MAX_RETRY_AFTER_SECONDS = 10
@@ -701,7 +703,9 @@ class RealDebrid:
                             info = reused_info
                             last_status = cur_status
                             last_progress = reused_info.get("progress", 0)
-                            files_selected = cur_status != "waiting_files_selection"
+                            # magnet_conversion 也還沒選檔；之後轉成 waiting_files_selection
+                            # 時主輪詢要照常選檔。
+                            files_selected = cur_status not in _PRE_SELECTION_RD_STATUSES
                             observe(cur_status)
                             if cur_status == "waiting_files_selection":
                                 try:

@@ -1126,6 +1126,34 @@ class MagnetReuseAndBtihExtraction(unittest.TestCase):
         self.assertEqual(out["progress"], 42)
         self.assertTrue(out["files_selected"])
 
+    def test_process_magnet_reuse_magnet_conversion_still_selects_files_later(self):
+        # 複用仍在 magnet_conversion 的 torrent：之後轉成 waiting_files_selection
+        # 時必須照常選檔，不能因為複用當下不是 waiting_files_selection 就當作已選。
+        rd = RealDebrid("tok")
+        existing = {
+            self._HEX_LOWER: {"id": "EX-CONV", "hash": self._HEX_LOWER, "status": "magnet_conversion"},
+        }
+        files = [{"id": 1, "path": "/SNOS-192.mp4", "bytes": 3 * 1024 ** 3}]
+        infos = [
+            {"id": "EX-CONV", "status": "magnet_conversion", "progress": 0, "files": [], "links": []},
+            {"id": "EX-CONV", "status": "waiting_files_selection", "progress": 0, "files": files, "links": []},
+            {"id": "EX-CONV", "filename": "SNOS-192.mp4", "status": "downloaded",
+             "progress": 100, "files": files, "links": ["https://rd/x"]},
+        ]
+        with mock.patch.object(rd, "add_magnet") as mock_add, \
+             mock.patch.object(rd, "torrent_info", side_effect=infos), \
+             mock.patch.object(rd, "select_files") as mock_select, \
+             mock.patch.object(rd, "_collect_links", return_value=[{"url": "u"}]), \
+             mock.patch("realdebrid.time.sleep"):
+            out = rd.process_magnet(
+                self._MAGNET_LOWER,
+                cache_wait=30,
+                existing_torrents=existing,
+            )
+        mock_add.assert_not_called()
+        mock_select.assert_called_once_with("EX-CONV", [1])
+        self.assertEqual(out["status"], "completed")
+
     def test_process_magnet_ignores_error_and_dead_existing_torrents_and_calls_add_magnet(self):
         for bad_status in ("error", "dead"):
             with self.subTest(bad_status=bad_status):

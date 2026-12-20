@@ -238,6 +238,8 @@ class E2ECachedHit(unittest.TestCase):
 class E2EPendingAndError(unittest.TestCase):
     def test_pending_send_is_logged_with_rd_status(self):
         # 永遠停在 queued：cache_wait 到期後變 pending
+        # cache_wait 用 3 秒：1 秒時「第一次 info + selectFiles」在 Windows 上就可能
+        # 用完時間窗，迴圈來不及看到 queued（master 上交錯實測 3/10 失敗）。
         seq = [_info("waiting_files_selection"), _info("queued", progress=13)]
         with tempfile.TemporaryDirectory() as d:
             log_dir = Path(d)
@@ -245,7 +247,7 @@ class E2EPendingAndError(unittest.TestCase):
                 _handshake(sc)
                 hid = _register(sc)
                 resp = sc.call({"cmd": "rd_send_magnet", "request_id": "s1",
-                                "handle_id": hid, "cache_wait": 1})
+                                "handle_id": hid, "cache_wait": 3})
                 self.assertTrue(resp["ok"], resp)
                 self.assertEqual(resp["status"], "pending")
             rows = _read_log(log_dir)
