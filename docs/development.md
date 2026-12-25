@@ -163,6 +163,19 @@ cargo test --no-fail-fast --tests   # Rust lib 單元測試＋ tests\ 整合測�
 - `app\src-tauri\binaries\` 不進 git；沒先建 sidecar，Tauri 的 build script 會報
   `binaries/sidecar-x86_64-pc-windows-msvc.exe doesn't exist`。
 
+#### 共用測試與覆蓋率工具
+
+若本機已安裝共用工具（`~/.agents/skills/wsl-runner/` 與 `~/.agents/skills/check/`），
+可直接依專案設定檔執行：
+
+```powershell
+# 依 .agents/shared-run.json 在 WSL 執行 gui 分組（npm ci / vitest / svelte-check）
+pwsh -NoProfile -File "$env:USERPROFILE\.agents\skills\wsl-runner\scripts\wslgroups.ps1"
+
+# 依 .agents/coverage-gate.json 執行 Python 覆蓋率檢查
+python -X utf8 "$env:USERPROFILE\.agents\skills\check\scripts\check.py" coverage --all
+```
+
 ### CI
 
 `.github/workflows/sonarcloud.yml` 在 push 到 master 與 PR 時執行：前端

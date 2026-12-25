@@ -51,9 +51,11 @@ release/
 Thumbs.db
 .DS_Store
 
-# 本機 AI agent 設定、規則、技能與 hooks（保留於本機，不推送到 GitHub）
+# 本機 AI agent 設定、規則、技能與 hooks（保留於本機，不推送到 GitHub；僅追蹤共用工具設定檔）
 .agent-hooks/
-.agents/
+.agents/*
+!.agents/shared-run.json
+!.agents/coverage-gate.json
 .claude/
 .gemini/
 .codex/

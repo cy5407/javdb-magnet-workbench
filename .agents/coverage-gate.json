@@ -1,0 +1,37 @@
+{
+  "version": 1,
+  "project": "javdb-magnet-workbench",
+  "shared_paths": [
+    ".agents/coverage-gate.json"
+  ],
+  "python": {
+    "enabled": true,
+    "min_percent": 0.0,
+    "source": [
+      "."
+    ],
+    "exempt": [],
+    "exact_paths": [
+      "pyproject.toml",
+      "javdb_scraper.py",
+      "realdebrid.py",
+      "p115.py",
+      "sehuatang_scraper.py",
+      "app_logging.py",
+      "rd_outcome_log.py"
+    ],
+    "path_prefixes": [
+      "sidecar/",
+      "tests/"
+    ],
+    "runner": "command",
+    "command": [
+      "-m",
+      "pytest",
+      "-q"
+    ]
+  },
+  "rust": {
+    "enabled": false
+  }
+}

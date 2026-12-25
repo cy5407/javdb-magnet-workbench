@@ -1,0 +1,20 @@
+{
+  "version": 1,
+  "project": "javdb-magnet-workbench",
+  "wsl": {
+    "distro": "Ubuntu",
+    "user": "agent",
+    "target_root": "~/wslrun-target",
+    "cleanup": true
+  },
+  "groups": {
+    "gui": {
+      "command": [
+        "npm --prefix app ci --no-audit --no-fund",
+        "npm --prefix app run test",
+        "npm --prefix app run check"
+      ],
+      "timeout_sec": 300
+    }
+  }
+}
